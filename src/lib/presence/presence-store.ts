@@ -1,15 +1,20 @@
-export const PRESENCE_TTL_MS = 45_000;
+export const PRESENCE_TTL_MS = 30_000;
 
 const SHOW_KEY_RE = /^[a-z0-9:_-]{2,140}$/i;
 const SESSION_ID_RE = /^[a-z0-9_-]{6,96}$/i;
 
-const rooms = new Map<string, Map<string, number>>();
+interface WatcherEntry {
+  expiresAt: number;
+  seq: number;
+}
 
-function pruneRoom(showKey: string, now = Date.now()): Map<string, number> | null {
+const rooms = new Map<string, Map<string, WatcherEntry>>();
+
+function pruneRoom(showKey: string, now = Date.now()): Map<string, WatcherEntry> | null {
   const room = rooms.get(showKey);
   if (!room) return null;
-  for (const [sid, expiresAt] of room.entries()) {
-    if (expiresAt <= now) {
+  for (const [sid, entry] of room.entries()) {
+    if (entry.expiresAt <= now) {
       room.delete(sid);
     }
   }
@@ -28,24 +33,50 @@ export function isValidSessionId(raw: unknown): raw is string {
   return typeof raw === "string" && SESSION_ID_RE.test(raw);
 }
 
+function parseSeq(raw: unknown): number | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) {
+    return Math.floor(raw);
+  }
+  if (typeof raw === "string" && /^\d{1,12}$/.test(raw.trim())) {
+    return Number.parseInt(raw.trim(), 10);
+  }
+  return undefined;
+}
+
 export function touchWatcher(
   showKey: string,
   sessionId: string,
   now = Date.now(),
   ttlMs = PRESENCE_TTL_MS,
+  seq?: number,
 ): number {
   let room = pruneRoom(showKey, now);
   if (!room) {
-    room = new Map<string, number>();
+    room = new Map<string, WatcherEntry>();
     rooms.set(showKey, room);
   }
-  room.set(sessionId, now + ttlMs);
+  const existing = room.get(sessionId);
+  if (seq !== undefined && seq > 0 && existing && existing.seq > seq) {
+    return room.size;
+  }
+  const nextSeq =
+    seq !== undefined && seq > 0 ? Math.max(seq, existing?.seq ?? 0) : (existing?.seq ?? 0);
+  room.set(sessionId, { expiresAt: now + ttlMs, seq: nextSeq });
   return room.size;
 }
 
-export function leaveWatcher(showKey: string, sessionId: string, now = Date.now()): number {
+export function leaveWatcher(
+  showKey: string,
+  sessionId: string,
+  now = Date.now(),
+  seq?: number,
+): number {
   const room = pruneRoom(showKey, now);
   if (!room) return 0;
+  const existing = room.get(sessionId);
+  if (seq !== undefined && seq > 0 && existing && existing.seq > seq) {
+    return room.size;
+  }
   room.delete(sessionId);
   if (room.size === 0) {
     rooms.delete(showKey);
@@ -89,6 +120,7 @@ export async function handlePresenceRequest(request: Request): Promise<Response 
     let showKey: unknown = url.searchParams.get("showKey");
     let sessionId: unknown = url.searchParams.get("sessionId");
     let action: unknown = request.method === "DELETE" ? "leave" : "heartbeat";
+    let seq = parseSeq(url.searchParams.get("seq"));
 
     const contentType = request.headers.get("content-type") ?? "";
     if (contentType.includes("application/json") || contentType.includes("text/plain")) {
@@ -99,10 +131,12 @@ export async function handlePresenceRequest(request: Request): Promise<Response 
             showKey?: unknown;
             sessionId?: unknown;
             action?: unknown;
+            seq?: unknown;
           };
           showKey = parsed.showKey ?? showKey;
           sessionId = parsed.sessionId ?? sessionId;
           action = parsed.action ?? action;
+          seq = parseSeq(parsed.seq) ?? seq;
         }
       } catch {
         return jsonResponse({ ok: false, error: "Invalid presence payload" }, 400);
@@ -114,7 +148,9 @@ export async function handlePresenceRequest(request: Request): Promise<Response 
     }
 
     const count =
-      action === "leave" ? leaveWatcher(showKey, sessionId) : touchWatcher(showKey, sessionId);
+      action === "leave"
+        ? leaveWatcher(showKey, sessionId, Date.now(), seq)
+        : touchWatcher(showKey, sessionId, Date.now(), PRESENCE_TTL_MS, seq);
     return jsonResponse({ ok: true, showKey, count });
   }
 

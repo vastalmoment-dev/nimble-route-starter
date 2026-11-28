@@ -60,6 +60,7 @@ function LiveWatchingBadge({ count }: { count: number | null }) {
     <span
       data-testid="live-watching-count"
       aria-live="polite"
+      title={t("watch.watchingVideoTooltip")}
       className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-emerald-400/30 bg-scrim/80 px-3 py-1 text-xs font-semibold tabular-nums text-foreground backdrop-blur-md"
     >
       <span className="size-2 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
@@ -218,7 +219,6 @@ export function WatchPage({
 }: WatchPageProps) {
   const { lang, t } = useT();
   const settings = useUserSettings();
-  const liveWatchers = useLiveWatchers(`${source}:${id}`);
 
   const lastWatched =
     typeof window !== "undefined" ? playbackProgress.getLastWatched(source, id) : null;
@@ -619,6 +619,50 @@ export function WatchPage({
     detail.data?.tmdbId ?? (source === "tmdb" ? id.replace(/^(movie|tv)-/, "") : null);
 
   const rawTvmaze = source === "tvmaze" && /^\d{1,10}$/.test(id) ? id : null;
+
+  const videoRoomKey = useMemo(() => {
+    if (offlineId) return null;
+    if (useAnimePipeline && !streamUrl) {
+      if ((source !== "anilist" && bridgedAnilist.isPending) || waitingForSeasonTarget) {
+        return null;
+      }
+      if (targetAnilistId) {
+        return `anilist:${targetAnilistId}:ep${animeEpNumber}`.slice(0, 140);
+      }
+      return `${source}:${id}:ep${ep}`.slice(0, 140);
+    }
+    const waitingMediaType =
+      detail.isLoading &&
+      !rawImdb &&
+      !rawTmdb &&
+      source !== "tvmaze" &&
+      !id.startsWith("movie-") &&
+      !id.startsWith("series-") &&
+      !id.startsWith("tv-");
+    if (waitingMediaType) return null;
+    const base = rawImdb ? `imdb:${rawImdb}` : rawTmdb ? `tmdb:${rawTmdb}` : `${source}:${id}`;
+    return (inferredMediaType === "movie" ? `${base}:movie` : `${base}:s${season}:e${ep}`).slice(
+      0,
+      140,
+    );
+  }, [
+    offlineId,
+    useAnimePipeline,
+    streamUrl,
+    source,
+    id,
+    bridgedAnilist.isPending,
+    waitingForSeasonTarget,
+    targetAnilistId,
+    animeEpNumber,
+    ep,
+    detail.isLoading,
+    rawImdb,
+    rawTmdb,
+    inferredMediaType,
+    season,
+  ]);
+  const liveWatchers = useLiveWatchers(videoRoomKey);
 
   const mediaStream = useQuery({
     queryKey: [
@@ -1370,7 +1414,7 @@ export function WatchPage({
                 selectedSourceIndex={selectedSourceIndex}
                 onSelectSourceIndex={setSelectedSourceIndex}
                 skipIntroSeconds={settings.skipIntroSeconds}
-                preferSubtitles={settings.autoShowSubtitles && !(lang === "en" && audio === "dub")}
+                preferSubtitles={settings.autoShowSubtitles}
                 preferredAudioLang={audio === "dub" ? (lang === "fr" ? "fr" : "en") : "ja"}
                 topRight={animeControls}
               />

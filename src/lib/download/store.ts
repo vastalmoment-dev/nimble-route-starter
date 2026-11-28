@@ -19,6 +19,7 @@ export interface DownloadJob {
 let jobs: DownloadJob[] = [];
 const controllers = new Map<string, AbortController>();
 const cancelledQueued = new Set<string>();
+const requestsById = new Map<string, DownloadRequest>();
 const listeners = new Set<() => void>();
 
 const emit = () => listeners.forEach((l) => l());
@@ -34,7 +35,7 @@ function buildJobMeta(req: StreamRequest) {
   const includeSubs = Boolean(req.includeSubtitles);
   const seasonTag = req.season && req.mediaType !== "movie" ? `S${req.season}` : "";
   const isMovie = req.mediaType === "movie";
-  const subTag = isAnime ? (includeSubs ? " + Subs" : " · No Subs") : "";
+  const subTag = isAnime ? (includeSubs ? " + Subs in video" : " · No Subs") : "";
   const audioTag = isAnime ? ` (${audio.toUpperCase()}${subTag})` : lang === "fr" ? " (FR)" : "";
   const id = `${req.source}:${req.id}:${req.season ?? 1}:${req.episode}:${audio}:${lang}:${includeSubs ? "subs" : "nosubs"}`;
   const offlineId = offlineLibrary.buildId({
@@ -53,6 +54,7 @@ function buildJobMeta(req: StreamRequest) {
 async function runDownload(req: StreamRequest & { poster?: string | null }) {
   const { id, offlineId, title, audio, lang, includeSubs, seasonTag, isMovie, isAnime } =
     buildJobMeta(req);
+  requestsById.set(id, req);
   if (cancelledQueued.delete(id)) {
     update(id, { status: "cancelled" });
     return;
@@ -158,6 +160,7 @@ export const downloads = {
 
     for (const req of requests) {
       const { id, offlineId, title } = buildJobMeta(req);
+      requestsById.set(id, req);
       if (seenIds.has(id)) continue;
       seenIds.add(id);
       const existing = jobs.find((j) => j.id === id);
@@ -188,6 +191,11 @@ export const downloads = {
     });
     await Promise.all(workers);
   },
+  retry(id: string) {
+    const req = requestsById.get(id);
+    if (!req) return;
+    void runDownload(req);
+  },
   cancel(id: string) {
     const active = controllers.get(id);
     if (active) {
@@ -203,6 +211,12 @@ export const downloads = {
   dismiss(id: string) {
     cancelledQueued.delete(id);
     jobs = jobs.filter((j) => j.id !== id);
+    emit();
+  },
+  clearFinished() {
+    jobs = jobs.filter(
+      (j) => j.status === "queued" || j.status === "resolving" || j.status === "downloading",
+    );
     emit();
   },
 };

@@ -207,12 +207,6 @@ export const offlineLibrary = {
     const entry = await offlineLibrary.get(id);
     if (!entry) return false;
     triggerBlobDownload(entry.videoBlob, `${entry.filename}.${entry.ext}`);
-    if (entry.subtitleVtt) {
-      triggerBlobDownload(
-        new Blob([entry.subtitleVtt], { type: "text/vtt; charset=utf-8" }),
-        `${entry.filename}.vtt`,
-      );
-    }
     return true;
   },
 

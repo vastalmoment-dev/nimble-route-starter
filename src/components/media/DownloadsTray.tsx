@@ -1,27 +1,137 @@
 import { Link } from "@tanstack/react-router";
-import { CheckCircle2, Clock, Download, HardDrive, Loader2, X, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronUp,
+  Clock,
+  Download,
+  ExternalLink,
+  HardDrive,
+  Loader2,
+  Minus,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useState } from "react";
 import { Progress } from "@/components/ui/progress";
 import { downloads, useDownloads } from "@/lib/download/store";
 import { useT } from "@/lib/i18n";
 
+const MINIMIZE_STORAGE_KEY = "shadow:downloads-minimized";
+
+function readMinimizedPref(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(MINIMIZE_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 export function DownloadsTray() {
   const { t } = useT();
   const jobs = useDownloads();
+  const [minimized, setMinimized] = useState<boolean>(false);
+
+  useEffect(() => {
+    setMinimized(readMinimizedPref());
+  }, []);
+
+  const updateMinimized = (next: boolean) => {
+    setMinimized(next);
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(MINIMIZE_STORAGE_KEY, String(next));
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
   if (!jobs.length) return null;
-  return (
-    <div className="fixed bottom-4 right-4 z-[60] w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border bg-popover/95 shadow-card backdrop-blur-xl">
-      <div className="flex items-center justify-between gap-2 border-b px-4 py-2.5 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
-        <span className="flex items-center gap-2">
-          <Download className="size-3.5" /> {t("downloads.title")}
-        </span>
+
+  const activeJobs = jobs.filter(
+    (j) => j.status === "queued" || j.status === "resolving" || j.status === "downloading",
+  );
+  const finishedCount = jobs.length - activeJobs.length;
+  const avgPct =
+    activeJobs.length > 0
+      ? Math.round((activeJobs.reduce((sum, j) => sum + j.progress, 0) / activeJobs.length) * 100)
+      : 100;
+
+  if (minimized) {
+    return (
+      <div
+        data-testid="downloads-minimized-tab"
+        className="fixed bottom-3 right-3 z-[60] flex items-center gap-1.5 rounded-full border border-foreground/15 bg-popover/95 p-1 pl-3 shadow-card backdrop-blur-xl"
+      >
+        <button
+          type="button"
+          onClick={() => updateMinimized(false)}
+          aria-label={t("downloads.expandAria")}
+          className="inline-flex min-h-[34px] items-center gap-2 pr-1 text-xs font-semibold text-foreground transition hover:text-cerulean"
+        >
+          {activeJobs.length > 0 ? (
+            <Loader2 className="size-3.5 animate-spin text-cerulean" />
+          ) : (
+            <CheckCircle2 className="size-3.5 text-emerald-400" />
+          )}
+          <span className="tabular-nums">
+            {activeJobs.length > 0
+              ? `${activeJobs.length} · ${avgPct}%`
+              : `${jobs.length} ${t("downloads.title")}`}
+          </span>
+          <ChevronUp className="size-3.5 text-muted-foreground" />
+        </button>
         <Link
           to="/watchlist"
-          search={{ tab: "offline" }}
-          className="inline-flex items-center gap-1 text-[11px] font-semibold normal-case tracking-normal text-cerulean hover:underline"
+          search={{ tab: "downloads" }}
+          aria-label={t("downloads.openTab")}
+          title={t("downloads.openTab")}
+          className="inline-flex size-8 items-center justify-center rounded-full border border-foreground/10 bg-surface/80 text-cerulean transition hover:border-cerulean/50"
         >
-          <HardDrive className="size-3" />
-          <span>{t("downloads.openOffline")}</span>
+          <ExternalLink className="size-3.5" />
         </Link>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-testid="downloads-tray-expanded"
+      className="fixed bottom-4 right-4 z-[60] w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border bg-popover/95 shadow-card backdrop-blur-xl"
+    >
+      <div className="flex items-center justify-between gap-2 border-b px-3.5 py-2.5 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+        <span className="flex items-center gap-1.5">
+          <Download className="size-3.5 text-cerulean" /> {t("downloads.title")}
+        </span>
+        <div className="flex items-center gap-1.5 normal-case tracking-normal">
+          <Link
+            to="/watchlist"
+            search={{ tab: "downloads" }}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-semibold text-cerulean hover:bg-accent hover:underline"
+          >
+            <HardDrive className="size-3" />
+            <span>{t("downloads.openTab")}</span>
+          </Link>
+          {finishedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => downloads.clearFinished()}
+              className="rounded-md px-1.5 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              {t("downloads.clearDone")}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={t("downloads.minimizeAria")}
+            title={t("downloads.minimizeAria")}
+            onClick={() => updateMinimized(true)}
+            className="inline-flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <Minus className="size-3.5" />
+          </button>
+        </div>
       </div>
       <ul className="max-h-72 divide-y overflow-y-auto">
         {jobs.map((job) => {

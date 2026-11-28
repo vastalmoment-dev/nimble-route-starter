@@ -8,6 +8,7 @@ import {
   pickVariant,
   type MediaPlaylist,
 } from "./hls";
+import { embedSubtitlesInMp4, transmuxTsToMp4 } from "./mp4-subs";
 import { triggerBlobDownload } from "./offline-db";
 import { muxMpegTsVideoAndAudio } from "./ts-mux";
 
@@ -133,6 +134,26 @@ function buildIv(sequenceNumber: number, hexIv?: string): Uint8Array<ArrayBuffer
   return iv;
 }
 
+function concatBytes(
+  parts: readonly (BlobPart | ArrayBuffer | ArrayBufferView)[],
+): Uint8Array<ArrayBuffer> {
+  const views = parts.map((p) => {
+    if (p instanceof Uint8Array) return p;
+    if (ArrayBuffer.isView(p)) return new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+    if (p instanceof ArrayBuffer) return new Uint8Array(p);
+    return new TextEncoder().encode(String(p));
+  });
+  let total = 0;
+  for (const v of views) total += v.byteLength;
+  const merged = new Uint8Array(new ArrayBuffer(total));
+  let offset = 0;
+  for (const v of views) {
+    merged.set(v, offset);
+    offset += v.byteLength;
+  }
+  return merged;
+}
+
 async function fetchMediaSegments(
   playlist: MediaPlaylist,
   opts: {
@@ -178,10 +199,10 @@ async function fetchMediaSegments(
   return parts;
 }
 
-async function downloadHls(
+async function fetchHlsRawBytes(
   stream: ResolvedStream,
   opts: DownloadOptions,
-): Promise<{ blob: Blob; ext: string; mimeType: string }> {
+): Promise<{ bytes: Uint8Array; ext: string; mimeType: string }> {
   let playlistUrl = stream.url;
   let text = await fetchText(playlistUrl, opts.signal);
   let audioPlaylist: MediaPlaylist | null = null;
@@ -247,30 +268,31 @@ async function downloadHls(
       : Promise.resolve([] as ArrayBuffer[]),
   ]);
 
-  const finalParts: BlobPart[] =
+  const rawParts: BlobPart[] =
     audioParts.length > 0 ? muxMpegTsVideoAndAudio(videoParts, audioParts) : videoParts;
 
-  const ext = isFmp4 ? "mp4" : "ts";
-  const mimeType = isFmp4 ? "video/mp4" : "video/mp2t";
-  const blob = new Blob(finalParts, { type: mimeType });
-  if (!opts.skipSaveFile) {
-    saveBlob(blob, `${opts.filename}.${ext}`);
+  const bytes = concatBytes(rawParts);
+  if (!isFmp4) {
+    // Remux MPEG-TS to MP4 so downloaded episodes play natively across devices and support embedded subtitles.
+    const remuxed = transmuxTsToMp4(bytes);
+    if (remuxed) {
+      return { bytes: remuxed, ext: "mp4", mimeType: "video/mp4" };
+    }
+    return { bytes, ext: "ts", mimeType: "video/mp2t" };
   }
-  return { blob, ext, mimeType };
+  return { bytes, ext: "mp4", mimeType: "video/mp4" };
 }
 
-async function downloadFile(
+async function fetchFileRawBytes(
   stream: ResolvedStream,
   opts: DownloadOptions,
-): Promise<{ blob: Blob; ext: string; mimeType: string }> {
+): Promise<{ bytes: Uint8Array; ext: string; mimeType: string }> {
   const res = await fetchWithRetry(stream.url, opts.signal, 2);
   const mimeType = "video/mp4";
   if (!res.body) {
     const buf = await res.arrayBuffer();
-    const blob = new Blob([buf], { type: mimeType });
-    if (!opts.skipSaveFile) saveBlob(blob, `${opts.filename}.mp4`);
     opts.onProgress?.(1);
-    return { blob, ext: "mp4", mimeType };
+    return { bytes: new Uint8Array(buf), ext: "mp4", mimeType };
   }
   const total = Number(res.headers.get("content-length") ?? 0);
   const reader = res.body.getReader();
@@ -283,13 +305,11 @@ async function downloadFile(
     received += value.length;
     if (total) opts.onProgress?.(received / total);
   }
-  const blob = new Blob(chunks as BlobPart[], { type: mimeType });
-  if (!opts.skipSaveFile) saveBlob(blob, `${opts.filename}.mp4`);
   opts.onProgress?.(1);
-  return { blob, ext: "mp4", mimeType };
+  return { bytes: concatBytes(chunks), ext: "mp4", mimeType };
 }
 
-async function maybeDownloadSubtitle(
+async function fetchBestSubtitleVtt(
   stream: ResolvedStream,
   opts: DownloadOptions,
 ): Promise<string | null> {
@@ -297,7 +317,7 @@ async function maybeDownloadSubtitle(
   const targetLang = opts.lang ?? "en";
   const matchesTarget = (s: { lang: string; label: string }) =>
     targetLang === "fr"
-      ? s.lang.toLowerCase().startsWith("fr") || /french|français/i.test(s.label)
+      ? s.lang.toLowerCase().startsWith("fr") || /french|fran[cç]ais/i.test(s.label)
       : s.lang.toLowerCase().startsWith("en") || /english/i.test(s.label);
   const ordered = [
     ...stream.subtitles.filter(matchesTarget),
@@ -308,9 +328,6 @@ async function maybeDownloadSubtitle(
       const res = await fetchWithRetry(candidate.url, opts.signal, 2);
       const vtt = await res.text();
       if (!vtt.trim() || /^\s*(<!doctype|<html\b)/i.test(vtt)) continue;
-      if (!opts.skipSaveFile) {
-        saveBlob(new Blob([vtt], { type: "text/vtt; charset=utf-8" }), `${opts.filename}.vtt`);
-      }
       return vtt;
     } catch {
       /* try next subtitle candidate */
@@ -323,9 +340,24 @@ export async function downloadStream(
   stream: ResolvedStream,
   opts: DownloadOptions,
 ): Promise<DownloadedMediaResult> {
-  const video = await (stream.type === "hls"
-    ? downloadHls(stream, opts)
-    : downloadFile(stream, opts));
-  const subtitleVtt = await maybeDownloadSubtitle(stream, opts);
-  return { ...video, subtitleVtt };
+  const [video, subtitleVtt] = await Promise.all([
+    stream.type === "hls" ? fetchHlsRawBytes(stream, opts) : fetchFileRawBytes(stream, opts),
+    fetchBestSubtitleVtt(stream, opts),
+  ]);
+
+  let finalBytes = video.bytes;
+  if (opts.includeSubtitles && subtitleVtt && video.ext === "mp4") {
+    finalBytes = embedSubtitlesInMp4(finalBytes, subtitleVtt, opts.lang ?? "en");
+  }
+
+  const blob = new Blob([finalBytes as BlobPart], { type: video.mimeType });
+  if (!opts.skipSaveFile) {
+    saveBlob(blob, `${opts.filename}.${video.ext}`);
+  }
+  return {
+    blob,
+    ext: video.ext,
+    mimeType: video.mimeType,
+    subtitleVtt,
+  };
 }

@@ -12,6 +12,7 @@ import {
   resolveFrenchAnimeSources,
   type MegaplayExtractionResult,
 } from "./anime-fr";
+import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "./animotvslash";
 import { filterAvailableEmbeds, probeSingleEmbed } from "./embed-probe";
 import { signMediaProxyUrl } from "./media-proxy";
 import {
@@ -69,6 +70,22 @@ export function buildAnimeEmbedFallbacks(params: {
       push("vidlink.pro", `https://vidlink.pro/anime/${params.anilistId}/${params.episode}/dub`);
       push("vidnest.fun", `https://vidnest.fun/anime/${params.anilistId}/${params.episode}/dub`);
       push(
+        "animotvslash.ru",
+        `https://animotvslash.ru/watch/${params.anilistId}/${params.episode}?lang=dub&embed=1`,
+      );
+      push(
+        "megaplay.buzz (AniList)",
+        `https://megaplay.buzz/stream/ani/${params.anilistId}/${params.episode}/dub`,
+      );
+      push(
+        "tryembed",
+        `https://tryembed.us.cc/embed/anime/${params.anilistId}/${params.episode}/dub`,
+      );
+      push(
+        "vidnest.fun (Pahe)",
+        `https://vidnest.fun/animepahe/${params.anilistId}/${params.episode}/dub`,
+      );
+      push(
         "vidcore.io",
         `https://vidcore.io/embed/anime/${params.anilistId}/${params.episode}?dub=true`,
       );
@@ -97,6 +114,22 @@ export function buildAnimeEmbedFallbacks(params: {
     push(
       "vidlink.pro",
       `https://vidlink.pro/anime/${params.anilistId}/${params.episode}/${params.audio}`,
+    );
+    push(
+      "animotvslash.ru",
+      `https://animotvslash.ru/watch/${params.anilistId}/${params.episode}?lang=${params.audio}&embed=1`,
+    );
+    push(
+      "megaplay.buzz (AniList)",
+      `https://megaplay.buzz/stream/ani/${params.anilistId}/${params.episode}/${params.audio}`,
+    );
+    push(
+      "tryembed",
+      `https://tryembed.us.cc/embed/anime/${params.anilistId}/${params.episode}/${params.audio}`,
+    );
+    push(
+      "vidnest.fun (Pahe)",
+      `https://vidnest.fun/animepahe/${params.anilistId}/${params.episode}/${params.audio}`,
     );
   }
   return out;
@@ -390,7 +423,13 @@ export async function resolveAnimeStream(
         }).catch(() => null)
       : Promise.resolve(null);
 
-    const [settledInitial, ext, vostfrEmbeds, initialMp] = await Promise.all([
+    const animoPromise = fetchAnimoTvSlashSources({
+      anilistId: data.anilistId,
+      episode: data.episode,
+      audio: data.audio,
+    }).catch(() => ({ sources: [], subtitles: [] }));
+
+    const [settledInitial, ext, vostfrEmbeds, initialMp, animoResult] = await Promise.all([
       Promise.allSettled(
         candidates.map(async (lookupId) => ({
           lookupId,
@@ -400,6 +439,7 @@ export async function resolveAnimeStream(
       extPromise,
       vostfrPromise,
       megaplayPromise,
+      animoPromise,
     ]);
 
     const settled = [...settledInitial];
@@ -589,13 +629,33 @@ export async function resolveAnimeStream(
       });
     }
 
-    let extraExtractedSubs: SubtitleTrack[] = [];
-    if (rawSources.length === 0) {
-      const fallbackExtracted = await extractDirectStreamsAndSubsFromEmbeds(embedFallbacks, {
-        langLabel: data.lang === "fr" && data.audio === "sub" ? "VOSTFR" : data.audio.toUpperCase(),
-        streamLang: data.audio === "dub" ? "en" : "ja",
-        requestedAudio: data.audio,
+    for (const animoEntry of animoResult.sources) {
+      const canon = canonicalUpstreamPathKey(animoEntry.upstreamUrl);
+      if (canonicalSeen.has(canon)) continue;
+      canonicalSeen.add(canon);
+      rawSources.push({
+        source: animoEntry.source,
+        quality: animoEntry.quality,
+        priority: 2,
       });
+    }
+
+    let extraExtractedSubs: SubtitleTrack[] = [];
+    let resolvedEmbedFallbacks = embedFallbacks;
+    if (rawSources.length === 0) {
+      const [fallbackExtracted, animoOrgMirrors] = await Promise.all([
+        extractDirectStreamsAndSubsFromEmbeds(embedFallbacks, {
+          langLabel:
+            data.lang === "fr" && data.audio === "sub" ? "VOSTFR" : data.audio.toUpperCase(),
+          streamLang: data.audio === "dub" ? "en" : "ja",
+          requestedAudio: data.audio,
+        }),
+        resolveAnimoTvSlashOrgMirrors({
+          titles: [...titles, ext?.frTitle],
+          episode: data.episode,
+          audio: data.audio,
+        }).catch(() => []),
+      ]);
       extraExtractedSubs = fallbackExtracted.subtitles;
       fallbackExtracted.sources.forEach((src, i) => {
         const up = fallbackExtracted.upstreamUrls[i] ?? src.url;
@@ -604,7 +664,12 @@ export async function resolveAnimeStream(
         canonicalSeen.add(canon);
         rawSources.push({ source: src, quality: null, priority: 1 });
       });
+      if (animoOrgMirrors.length > 0) {
+        resolvedEmbedFallbacks = dedupeEmbeds([...embedFallbacks, ...animoOrgMirrors]);
+      }
     }
+
+    const finalPrimaryEmbed = resolvedEmbedFallbacks[0]?.url ?? primaryEmbed;
 
     if (rawSources.length === 0) {
       return {
@@ -614,8 +679,8 @@ export async function resolveAnimeStream(
         provider: "SHADOW Stream",
         quality: null,
         subtitles: [],
-        embedUrl: primaryEmbed,
-        embedFallbacks,
+        embedUrl: finalPrimaryEmbed,
+        embedFallbacks: resolvedEmbedFallbacks,
         hasFrenchSubtitles: vostfrEmbeds.length > 0,
         isFrenchAudio: false,
         dubFallbackToEnglish,
@@ -667,6 +732,7 @@ export async function resolveAnimeStream(
     const mergedRawSubs = [
       ...(megaplayResult?.subtitles ?? []),
       ...directHits.flatMap((h) => h.hit.subtitles ?? []),
+      ...animoResult.subtitles,
       ...extraExtractedSubs,
     ];
     const seenSubKeys = new Set<string>();
@@ -705,13 +771,8 @@ export async function resolveAnimeStream(
       }
     }
 
-    // In English + SUB, ensure English subtitles exist via OpenSubtitles backup if upstream omitted them.
-    if (
-      data.lang === "en" &&
-      data.audio === "sub" &&
-      !subtitles.some(isEnglishTrack) &&
-      ext?.imdbId
-    ) {
+    // In English mode (both SUB and DUB), ensure English subtitles exist via OpenSubtitles backup if upstream omitted them.
+    if (data.lang === "en" && !subtitles.some(isEnglishTrack) && ext?.imdbId) {
       const season = detectAnimeSeasonFromTitles(titles);
       const enSubs = await fetchEnglishOpenSubtitles({
         imdbId: ext.imdbId,
@@ -739,8 +800,8 @@ export async function resolveAnimeStream(
       quality: primaryQuality,
       subtitles,
       sources,
-      embedUrl: primaryEmbed,
-      embedFallbacks,
+      embedUrl: finalPrimaryEmbed,
+      embedFallbacks: resolvedEmbedFallbacks,
       hasFrenchSubtitles,
       isFrenchAudio: false,
       dubFallbackToEnglish,

@@ -1,27 +1,37 @@
 import { Link } from "@tanstack/react-router";
 import {
   Bookmark,
+  CheckCircle2,
   Clapperboard,
+  Clock,
   Download,
   HardDrive,
+  Loader2,
   Play,
+  RefreshCw,
   Smile,
   Sparkles,
   Trash2,
+  X,
+  XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { MediaCard } from "@/components/media/MediaCard";
 import { MediaImage } from "@/components/media/MediaImage";
 import { Button } from "@/components/ui/button";
+import { Progress } from "@/components/ui/progress";
 import { offlineLibrary, useOfflineLibrary } from "@/lib/download/offline-db";
+import { downloads, useDownloads } from "@/lib/download/store";
 import { useT, type TranslationKey } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import { useWatchlist, watchlist } from "@/lib/watchlist/store";
 
-export type WatchlistFilter = "all" | "anime" | "cartoons" | "movies" | "series" | "offline";
+export type WatchlistFilter =
+  "all" | "downloads" | "offline" | "anime" | "cartoons" | "movies" | "series";
 
 const FILTERS: { id: WatchlistFilter; labelKey: TranslationKey }[] = [
   { id: "all", labelKey: "watchlist.filterAll" },
+  { id: "downloads", labelKey: "watchlist.filterDownloads" },
   { id: "offline", labelKey: "watchlist.filterOffline" },
   { id: "anime", labelKey: "watchlist.filterAnime" },
   { id: "cartoons", labelKey: "watchlist.filterCartoons" },
@@ -38,6 +48,7 @@ function formatBytes(bytes: number): string {
 export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | undefined }) {
   const { t } = useT();
   const entries = useWatchlist();
+  const downloadJobs = useDownloads();
   const offlineEntries = useOfflineLibrary();
   const [filter, setFilter] = useState<WatchlistFilter>(initialTab ?? "all");
 
@@ -63,7 +74,16 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
     }
   }, [entries, filter]);
 
-  const showTabs = entries.length > 0 || offlineEntries.length > 0;
+  const activeJobsCount = downloadJobs.filter(
+    (j) => j.status === "queued" || j.status === "resolving" || j.status === "downloading",
+  ).length;
+  const finishedJobsCount = downloadJobs.length - activeJobsCount;
+  const showTabs =
+    entries.length > 0 ||
+    offlineEntries.length > 0 ||
+    downloadJobs.length > 0 ||
+    filter === "downloads" ||
+    filter === "offline";
   const totalOfflineBytes = offlineEntries.reduce((sum, e) => sum + e.byteSize, 0);
 
   return (
@@ -74,42 +94,61 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
             {t("watchlist.title")}
           </h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
-            {filter === "offline"
-              ? offlineEntries.length === 0
-                ? t("watchlist.offlineEmpty")
-                : `${offlineEntries.length} ${t("watchlist.offlineStored")} · ${formatBytes(totalOfflineBytes)}`
-              : entries.length === 0
-                ? t("watchlist.emptySubtitle")
-                : `${entries.length} ${
-                    entries.length === 1 ? t("watchlist.titleSingular") : t("watchlist.titlePlural")
-                  } ${t("watchlist.savedCountSuffix")}`}
+            {filter === "downloads"
+              ? downloadJobs.length === 0
+                ? t("watchlist.downloadsEmpty")
+                : `${activeJobsCount} ${t("watchlist.downloadsActive")} · ${downloadJobs.length} total`
+              : filter === "offline"
+                ? offlineEntries.length === 0
+                  ? t("watchlist.offlineEmpty")
+                  : `${offlineEntries.length} ${t("watchlist.offlineStored")} · ${formatBytes(totalOfflineBytes)}`
+                : entries.length === 0
+                  ? t("watchlist.emptySubtitle")
+                  : `${entries.length} ${
+                      entries.length === 1
+                        ? t("watchlist.titleSingular")
+                        : t("watchlist.titlePlural")
+                    } ${t("watchlist.savedCountSuffix")}`}
           </p>
         </div>
-        {filter === "offline"
-          ? offlineEntries.length > 0 && (
+        {filter === "downloads"
+          ? finishedJobsCount > 0 && (
               <Button
                 type="button"
                 variant="glass"
                 size="sm"
-                onClick={() => void offlineLibrary.clear()}
+                onClick={() => downloads.clearFinished()}
                 className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
               >
                 <Trash2 className="size-3.5" />
-                <span>{t("watchlist.offlineClear")}</span>
+                <span>{t("watchlist.downloadsClearDone")}</span>
               </Button>
             )
-          : entries.length > 0 && (
-              <Button
-                type="button"
-                variant="glass"
-                size="sm"
-                onClick={() => watchlist.clear()}
-                className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
-              >
-                <Trash2 className="size-3.5" />
-                <span>{t("watchlist.clear")}</span>
-              </Button>
-            )}
+          : filter === "offline"
+            ? offlineEntries.length > 0 && (
+                <Button
+                  type="button"
+                  variant="glass"
+                  size="sm"
+                  onClick={() => void offlineLibrary.clear()}
+                  className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>{t("watchlist.offlineClear")}</span>
+                </Button>
+              )
+            : entries.length > 0 && (
+                <Button
+                  type="button"
+                  variant="glass"
+                  size="sm"
+                  onClick={() => watchlist.clear()}
+                  className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>{t("watchlist.clear")}</span>
+                </Button>
+              )}
       </div>
 
       {showTabs && (
@@ -132,8 +171,14 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
                   : "border-foreground/10 bg-surface text-muted-foreground hover:text-foreground",
               )}
             >
+              {tab.id === "downloads" && <Download className="size-3.5" />}
               {tab.id === "offline" && <HardDrive className="size-3.5" />}
               <span>{t(tab.labelKey)}</span>
+              {tab.id === "downloads" && downloadJobs.length > 0 && (
+                <span className="ml-0.5 rounded-full bg-background/25 px-1.5 py-0.5 text-[10px] tabular-nums">
+                  {activeJobsCount > 0 ? activeJobsCount : downloadJobs.length}
+                </span>
+              )}
               {tab.id === "offline" && offlineEntries.length > 0 && (
                 <span className="ml-0.5 rounded-full bg-background/25 px-1.5 py-0.5 text-[10px] tabular-nums">
                   {offlineEntries.length}
@@ -144,7 +189,118 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
         </div>
       )}
 
-      {filter === "offline" ? (
+      {filter === "downloads" ? (
+        downloadJobs.length === 0 ? (
+          <div className="mt-12 flex flex-col items-center justify-center rounded-2xl border border-foreground/10 bg-surface/40 px-6 py-16 text-center">
+            <div className="flex size-14 items-center justify-center rounded-2xl bg-cerulean/15 text-cerulean">
+              <Download className="size-7" />
+            </div>
+            <p className="mt-4 max-w-md text-sm text-muted-foreground">
+              {t("watchlist.downloadsEmpty")}
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <Button asChild variant="brand" size="lg">
+                <Link to="/anime">
+                  <Sparkles /> {t("watchlist.browseAnime")}
+                </Link>
+              </Button>
+              {offlineEntries.length > 0 && (
+                <Button
+                  type="button"
+                  variant="glass"
+                  size="lg"
+                  onClick={() => setFilter("offline")}
+                >
+                  <HardDrive /> {t("watchlist.filterOffline")} ({offlineEntries.length})
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <ul data-testid="downloads-tab-list" className="mt-8 space-y-3">
+            {downloadJobs.map((job) => {
+              const active =
+                job.status === "queued" ||
+                job.status === "resolving" ||
+                job.status === "downloading";
+              return (
+                <li
+                  key={job.id}
+                  className="rounded-2xl border border-foreground/10 bg-surface/60 p-4 transition hover:border-cerulean/35"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      {job.status === "queued" && (
+                        <Clock className="size-5 shrink-0 text-muted-foreground" />
+                      )}
+                      {(job.status === "resolving" || job.status === "downloading") && (
+                        <Loader2 className="size-5 shrink-0 animate-spin text-cerulean" />
+                      )}
+                      {job.status === "done" && (
+                        <CheckCircle2 className="size-5 shrink-0 text-emerald-400" />
+                      )}
+                      {(job.status === "error" || job.status === "cancelled") && (
+                        <XCircle className="size-5 shrink-0 text-destructive" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-display text-sm font-semibold">{job.title}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {job.status === "queued" && t("downloads.queued")}
+                          {job.status === "resolving" && t("downloads.resolving")}
+                          {job.status === "downloading" &&
+                            `${t("downloads.saving")} · ${Math.round(job.progress * 100)}%`}
+                          {job.status === "done" && t("downloads.done")}
+                          {job.status === "cancelled" && t("downloads.cancelled")}
+                          {job.status === "error" && (job.error || "Download failed")}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {job.status === "done" && (
+                        <Button
+                          type="button"
+                          variant="brand"
+                          size="sm"
+                          onClick={() => setFilter("offline")}
+                          className="min-h-9 gap-1.5 rounded-full px-3 text-xs"
+                        >
+                          <HardDrive className="size-3.5" />
+                          <span>{t("downloads.openOffline")}</span>
+                        </Button>
+                      )}
+                      {(job.status === "error" || job.status === "cancelled") && (
+                        <Button
+                          type="button"
+                          variant="glass"
+                          size="sm"
+                          onClick={() => downloads.retry(job.id)}
+                          className="min-h-9 gap-1.5 rounded-full px-3 text-xs"
+                        >
+                          <RefreshCw className="size-3.5" />
+                          <span>{t("watchlist.downloadsRetry")}</span>
+                        </Button>
+                      )}
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={active ? t("downloads.cancelAria") : t("downloads.dismissAria")}
+                        onClick={() =>
+                          active ? downloads.cancel(job.id) : downloads.dismiss(job.id)
+                        }
+                        className="min-h-9 rounded-full px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="size-4" />
+                      </Button>
+                    </div>
+                  </div>
+                  {active && <Progress value={job.progress * 100} className="mt-3 h-1.5" />}
+                </li>
+              );
+            })}
+          </ul>
+        )
+      ) : filter === "offline" ? (
         offlineEntries.length === 0 ? (
           <div className="mt-12 flex flex-col items-center justify-center rounded-2xl border border-foreground/10 bg-surface/40 px-6 py-16 text-center">
             <div className="flex size-14 items-center justify-center rounded-2xl bg-cerulean/15 text-cerulean">

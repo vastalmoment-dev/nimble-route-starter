@@ -979,10 +979,10 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
       try {
         if (/^https?:\/\/(?:www\.)?megaplay\.buzz\//i.test(emb.url)) {
           const mp = await extractMegaplayDirectStream(emb.url, {
-            requestedAudio: opts?.requestedAudio,
+            ...(opts?.requestedAudio ? { requestedAudio: opts.requestedAudio } : {}),
             label: emb.label,
-            langLabel: opts?.langLabel,
-            streamLang: opts?.streamLang,
+            ...(opts?.langLabel ? { langLabel: opts.langLabel } : {}),
+            ...(opts?.streamLang ? { streamLang: opts.streamLang } : {}),
           });
           if (mp.source && mp.rawUpstreamUrl && !seen.has(mp.rawUpstreamUrl)) {
             seen.add(mp.rawUpstreamUrl);
