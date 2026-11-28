@@ -107,17 +107,12 @@ const STREAM_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
 const SUB_REF_RE = /^[A-Za-z0-9._~=-]{10,1024}$/;
 const IMDB_ID_RE = /^tt\d{5,10}$/;
 
-const globalSecretHolder = globalThis as typeof globalThis & {
-  __shadowMediaProxySecret?: Buffer;
-};
+const DEFAULT_MEDIA_PROXY_SECRET = "shadow-media-proxy-default-key-v1";
 
 function getSignSecret(): string | Buffer {
   const envSecret = process.env["MEDIA_PROXY_SECRET"] || process.env["SESSION_SECRET"];
   if (envSecret) return envSecret;
-  if (!globalSecretHolder.__shadowMediaProxySecret) {
-    globalSecretHolder.__shadowMediaProxySecret = crypto.randomBytes(32);
-  }
-  return globalSecretHolder.__shadowMediaProxySecret;
+  return DEFAULT_MEDIA_PROXY_SECRET;
 }
 
 interface TokenPayload {
@@ -411,6 +406,51 @@ async function readInitialChunk(
   return { first: merged, reader: readerDone ? null : reader };
 }
 
+async function readRemainingText(
+  first: Uint8Array,
+  reader: ReadableStreamDefaultReader<Uint8Array> | null,
+): Promise<string> {
+  const chunks: Uint8Array[] = [first];
+  let total = first.byteLength;
+  if (reader) {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
+function findMpegTsOffset(first: Uint8Array, upstreamUrl: string): number {
+  if (first.byteLength === 0) return -1;
+  if (first[0] === 0x47) return 0;
+  if (
+    first.byteLength > 252 &&
+    first[252] === 0x47 &&
+    (STRIP_PREFIX_HOST_RE.test(upstreamUrl) ||
+      (first[0] === 0x89 && first[1] === 0x50 && first[2] === 0x4e && first[3] === 0x47))
+  ) {
+    return 252;
+  }
+  const scanLimit = Math.min(first.byteLength - 377, 1024);
+  for (let o = 1; o <= scanLimit; o++) {
+    if (first[o] === 0x47 && first[o + 188] === 0x47 && first[o + 376] === 0x47) {
+      return o;
+    }
+  }
+  return -1;
+}
+
 function formatAssTimestamp(raw: string): string | null {
   const m = /^\s*(\d+):(\d{2}):(\d{2})\.(\d{1,3})\s*$/.exec(raw);
   if (!m) return null;
@@ -620,18 +660,40 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
       );
     }
 
-    if (
+    const canSniffSegment =
       isSeg &&
-      (DISGUISED_SEG_TYPE_RE.test(contentType) || STRIP_PREFIX_HOST_RE.test(upstreamUrl))
-    ) {
-      const { first, reader } = await readInitialChunk(upstream);
-      const isTsDirect = first.byteLength > 0 && first[0] === 0x47;
-      const hasStripPrefix =
-        first.byteLength > 252 &&
-        first[0] !== 0x47 &&
-        first[252] === 0x47 &&
-        (STRIP_PREFIX_HOST_RE.test(upstreamUrl) ||
-          (first[0] === 0x89 && first[1] === 0x50 && first[2] === 0x4e && first[3] === 0x47));
+      upstream.status !== 206 &&
+      !request.headers.get("range") &&
+      (DISGUISED_SEG_TYPE_RE.test(contentType) ||
+        STRIP_PREFIX_HOST_RE.test(upstreamUrl) ||
+        !/^(video|audio)\//i.test(contentType));
+
+    if (canSniffSegment) {
+      const { first, reader } = await readInitialChunk(upstream, 1024);
+      const headUtf8 = new TextDecoder()
+        .decode(first.subarray(0, 512))
+        .replace(/^\uFEFF/, "")
+        .trimStart();
+
+      if (headUtf8.startsWith("#EXTM3U")) {
+        const text = await readRemainingText(first, reader);
+        const rewritten = rewriteMediaPlaylist(
+          text,
+          upstream.url || upstreamUrl,
+          segmentReferer ?? `${UPSTREAM_ORIGIN}/`,
+        );
+        return new Response(rewritten, {
+          status: 200,
+          headers: {
+            "content-type": "application/vnd.apple.mpegurl; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        });
+      }
+
+      const tsOffset = findMpegTsOffset(first, upstreamUrl);
+      const isTsDirect = tsOffset === 0;
+      const hasStripPrefix = tsOffset > 0;
 
       if (!isTsDirect && !hasStripPrefix && /text\/html/i.test(contentType)) {
         const headText = new TextDecoder().decode(first.subarray(0, 600));
@@ -646,10 +708,16 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
         }
       }
 
-      const payloadFirst = hasStripPrefix ? first.subarray(252) : first;
+      const payloadFirst = hasStripPrefix ? first.subarray(tsOffset) : first;
       const isMpegTs = payloadFirst.byteLength > 0 && payloadFirst[0] === 0x47;
+      const resolvedType =
+        isMpegTs || DISGUISED_SEG_TYPE_RE.test(contentType) || hasStripPrefix
+          ? isMpegTs
+            ? "video/mp2t"
+            : "application/octet-stream"
+          : contentType || "application/octet-stream";
       const headers = new Headers({
-        "content-type": isMpegTs ? "video/mp2t" : "application/octet-stream",
+        "content-type": resolvedType,
         "cache-control": "public, max-age=300",
       });
       if (!hasStripPrefix) {

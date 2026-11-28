@@ -623,4 +623,154 @@ describe("AniLast anime integration", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("sniffs disguised extensionless HLS playlists, strips arbitrary-offset MPEG-TS prefixes, validates tokens without env secrets, and binds per-server subtitles", async () => {
+    const { handleMediaProxyRequest, signMediaProxyUrl, verifyMediaProxyToken } =
+      await import("@/lib/stream/media-proxy");
+    const { resolveAnimeStream } = await import("@/lib/stream/anilast.functions");
+
+    // 1. Deterministic HMAC secret verification even when env secrets are unset
+    const signed = signMediaProxyUrl(
+      "https://cdn.example.net/stream/720/playlist",
+      "https://megaplay.buzz/",
+    );
+    const token = decodeURIComponent(signed.split("token=")[1]!);
+    expect(verifyMediaProxyToken(token)?.u).toBe("https://cdn.example.net/stream/720/playlist");
+
+    // 2. Arbitrary 64-byte prefix + 3 MPEG-TS sync bytes (0x47 every 188 bytes)
+    const offset = 64;
+    const customPrefixTs = new Uint8Array(offset + 564);
+    customPrefixTs[0] = 0xaa;
+    customPrefixTs[offset] = 0x47;
+    customPrefixTs[offset + 188] = 0x47;
+    customPrefixTs[offset + 376] = 0x47;
+    const signedOffsetSeg = signMediaProxyUrl(
+      "https://cdn.example.net/seg-offset.bin",
+      "https://megaplay.buzz/",
+    );
+
+    const disguisedVariant = [
+      "#EXTM3U",
+      "#EXT-X-TARGETDURATION:4",
+      "#EXTINF:4.0,",
+      "chunk-01.png",
+      "#EXT-X-ENDLIST",
+    ].join("\n");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://cdn.example.net/stream/720/playlist") {
+        return new Response(disguisedVariant, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+      if (url === "https://cdn.example.net/seg-offset.bin") {
+        return new Response(customPrefixTs, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+      if (
+        url ===
+        "https://anilast.xyz/api/proxy/hls?url=https%3A%2F%2Fcdn.example.net%2Fanilast-variant"
+      ) {
+        return new Response(disguisedVariant, {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      }
+      if (url.includes("api.ani.zip") || url.includes("arm.haglund.dev")) {
+        return new Response(JSON.stringify({ mappings: { mal_id: 34572 } }), { status: 200 });
+      }
+      if (url === "https://megaplay.buzz/stream/mal/34572/5/sub") {
+        return new Response(
+          `<html><div data-id="555001"></div><script>const settings = { type: "sub" };</script></html>`,
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("https://megaplay.buzz/stream/getSources?id=555001")) {
+        return new Response(
+          JSON.stringify({
+            sources: { file: "https://cdn.example.net/mp-ep5/master.m3u8" },
+            tracks: [
+              {
+                file: "https://subs.example.net/megaplay-en.vtt",
+                label: "English (MP)",
+                kind: "captions",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("https://cdn.example.net/mp-ep5/master.m3u8")) {
+        return new Response("#EXTM3U\n#EXT-X-TARGETDURATION:10\n", { status: 200 });
+      }
+      if (url.includes("anilast.xyz/api/anime/stream/")) {
+        return new Response(
+          JSON.stringify({
+            provider: "backup-cdn",
+            type: "hls",
+            url: "/api/proxy/hls?url=https%3A%2F%2Fbackup.example.net%2Fep5.m3u8",
+            subtitles: [
+              {
+                url: "/api/proxy/subtitle?url=https%3A%2F%2Fsubs.example.net%2Fbackup-en.vtt",
+                lang: "en",
+                label: "English (Backup)",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      const playlistRes = await handleMediaProxyRequest(
+        new Request(`http://localhost:3000${signed}`),
+      );
+      expect(playlistRes?.status).toBe(200);
+      expect(playlistRes?.headers.get("content-type")).toContain("mpegurl");
+      const rewrittenPlaylist = await playlistRes!.text();
+      expect(rewrittenPlaylist).toContain("/api/media/segment?token=");
+      expect(rewrittenPlaylist).not.toContain("\nchunk-01.png");
+
+      const anilastRes = await handleAniLastProxyRequest(
+        new Request(
+          "http://localhost:3000/api/anilast/hls?url=https%3A%2F%2Fcdn.example.net%2Fanilast-variant",
+        ),
+      );
+      expect(anilastRes?.status).toBe(200);
+      expect(anilastRes?.headers.get("content-type")).toContain("mpegurl");
+      const rewrittenAniLast = await anilastRes!.text();
+      expect(rewrittenAniLast).toContain("/api/media/segment?token=");
+
+      const strippedRes = await handleMediaProxyRequest(
+        new Request(`http://localhost:3000${signedOffsetSeg}`),
+      );
+      expect(strippedRes?.status).toBe(200);
+      expect(strippedRes?.headers.get("content-type")).toBe("video/mp2t");
+      const outTs = new Uint8Array(await strippedRes!.arrayBuffer());
+      expect(outTs.byteLength).toBe(564);
+      expect(outTs[0]).toBe(0x47);
+      expect(outTs[188]).toBe(0x47);
+
+      const anime = await resolveAnimeStream({
+        anilistId: "97940",
+        malId: 34572,
+        episode: 5,
+        audio: "sub",
+        lang: "en",
+        title: "Black Clover",
+      });
+      expect(anime.ok).toBe(true);
+      expect(anime.sources?.length).toBeGreaterThanOrEqual(2);
+      expect(anime.sources?.[0]?.subtitles?.[0]?.label).toBe("English (MP)");
+      expect(anime.sources?.[1]?.subtitles?.[0]?.label).toBe("English (Backup)");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

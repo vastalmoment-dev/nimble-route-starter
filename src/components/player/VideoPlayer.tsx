@@ -295,6 +295,8 @@ export default function VideoPlayer({
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [vttCues, setVttCues] = useState<SubtitleCue[]>([]);
   const [nativeCueText, setNativeCueText] = useState("");
+  const [rafCueText, setRafCueText] = useState("");
+  const [subOffset, setSubOffset] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [osdMessage, setOsdMessage] = useState<string | null>(null);
   const osdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -305,7 +307,10 @@ export default function VideoPlayer({
     osdTimer.current = setTimeout(() => setOsdMessage(null), 1100);
   }, []);
 
-  const subtitles = useMemo(() => stream.subtitles ?? [], [stream.subtitles]);
+  const subtitles = useMemo(
+    () => (currentSource.subtitles?.length ? currentSource.subtitles : (stream.subtitles ?? [])),
+    [currentSource.subtitles, stream.subtitles],
+  );
   const [subTrack, setSubTrack] = useState<number>(() =>
     pickPreferredSubTrack(subtitles, lang, preferSubtitles),
   );
@@ -335,6 +340,7 @@ export default function VideoPlayer({
 
   useEffect(() => {
     setSubTrack(pickPreferredSubTrack(subtitles, lang, preferSubtitles));
+    setSubOffset(0);
   }, [stream.url, stream.sources, subtitles, lang, preferSubtitles]);
 
   const switchToSource = useCallback(
@@ -457,6 +463,35 @@ export default function VideoPlayer({
       });
     return () => ctrl.abort();
   }, [subTrack, subtitles]);
+
+  // Frame-accurate subtitle cue synchronization using requestAnimationFrame (avoids 250-500ms onTimeUpdate lag).
+  useEffect(() => {
+    if (subTrack < 0 || vttCues.length === 0) {
+      setRafCueText("");
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+
+    let lastCue = activeCueText(vttCues, v.currentTime + subOffset);
+    setRafCueText(lastCue);
+
+    if (!playing) return;
+
+    let rafId = 0;
+    const tick = () => {
+      const vid = videoRef.current;
+      if (!vid) return;
+      const nextCue = activeCueText(vttCues, vid.currentTime + subOffset);
+      if (nextCue !== lastCue) {
+        lastCue = nextCue;
+        setRafCueText(nextCue);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [playing, subTrack, vttCues, subOffset]);
 
   // Keep native <track> elements hidden (so browser never renders inside viewport black bars) while listening to cuechange fallback.
   useEffect(() => {
@@ -589,7 +624,7 @@ export default function VideoPlayer({
 
     if (activeType === "hls" && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: true,
+        enableWorker: false,
         backBufferLength: 60,
         startPosition: startTarget > 0.5 ? startTarget : -1,
       });
@@ -621,12 +656,11 @@ export default function VideoPlayer({
       hls.on(Hls.Events.ERROR, (_e, data) => {
         if (!data.fatal || disposed) return;
         const statusCode = (data.response as { code?: number } | undefined)?.code ?? 0;
-        const hardBlocked =
-          statusCode === 403 || statusCode === 404 || statusCode === 502 || statusCode === 503;
-        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 1 && !hardBlocked) {
+        const hardBlocked = statusCode === 403 || statusCode === 404 || statusCode === 410;
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2 && !hardBlocked) {
           networkRetries += 1;
           hls.startLoad();
-        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 1) {
+        } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
           mediaRetries += 1;
           hls.recoverMediaError();
         } else {
@@ -1012,7 +1046,14 @@ export default function VideoPlayer({
 
   const videoBox = fitAspectBox(containerSize.width, containerSize.height, videoAspect);
   const controlsTouchBottom = !videoBox || containerSize.height - videoBox.height < 140;
-  const captionText = subTrack >= 0 ? activeCueText(vttCues, current) || nativeCueText : "";
+  const captionText =
+    subTrack >= 0
+      ? vttCues.length > 0
+        ? playing
+          ? rafCueText
+          : activeCueText(vttCues, current + subOffset)
+        : nativeCueText
+      : "";
   const hasServerMenu = activeSources.length > 1 || Boolean(onSwitchEmbed);
 
   return (
@@ -1117,7 +1158,9 @@ export default function VideoPlayer({
             if (autoNext) setUpNextIn(3);
             else setEndedManual(true);
           }}
-          onError={() => triggerFallback()}
+          onError={() => {
+            if (!hlsRef.current) triggerFallback();
+          }}
         >
           {subtitles.map((track, i) => (
             <track
@@ -1673,6 +1716,38 @@ export default function VideoPlayer({
                           <span className="truncate">{track.label}</span>
                         </MenuItem>
                       ))}
+                      {subTrack >= 0 && (
+                        <div className="mt-1 flex items-center justify-between gap-1 px-2 py-1 text-xs">
+                          <span className="text-muted-foreground">{t("player.subtitleSync")}</span>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSubOffset((o) => Math.round((o - 0.25) * 100) / 100)
+                              }
+                              className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-foreground/10"
+                            >
+                              -0.25s
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSubOffset(0)}
+                              className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] tabular-nums hover:bg-foreground/10"
+                            >
+                              {subOffset === 0 ? "0s" : `${subOffset > 0 ? "+" : ""}${subOffset}s`}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSubOffset((o) => Math.round((o + 0.25) * 100) / 100)
+                              }
+                              className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-foreground/10"
+                            >
+                              +0.25s
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       <div className="my-1.5 h-px bg-foreground/10" />
                     </>
                   )}

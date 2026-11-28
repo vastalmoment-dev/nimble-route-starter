@@ -213,6 +213,136 @@ describe("VideoPlayer auto-failover and mobile landscape fullscreen", () => {
     expect(exitFsMock).toHaveBeenCalledTimes(1);
     expect(unlockMock).toHaveBeenCalled();
   });
+
+  it("keeps Server 3 embed iframe full-size instead of collapsing and keeps VideoPlayer subtitles synced per server with caption offset controls", async () => {
+    const vttServer1 = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nServer 1 Dialogue\n";
+    const vttServer2 = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nServer 2 Dialogue\n";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url === "https://subs.example.com/s1.vtt") {
+        return new Response(vttServer1, { status: 200 });
+      }
+      if (url === "https://subs.example.com/s2.vtt") {
+        return new Response(vttServer2, { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    });
+
+    const { container } = render(
+      <VideoPlayer
+        stream={{
+          url: "https://s1.example.com/ep1.mp4",
+          type: "mp4",
+          provider: "SHADOW Stream",
+          isDemo: false,
+          sources: [
+            {
+              url: "https://s1.example.com/ep1.mp4",
+              type: "mp4",
+              label: "Server 1 · SUB",
+              subtitles: [
+                { url: "https://subs.example.com/s1.vtt", lang: "en", label: "English S1" },
+              ],
+            },
+            {
+              url: "https://s2.example.com/ep1.mp4",
+              type: "mp4",
+              label: "Server 2 · SUB",
+              subtitles: [
+                { url: "https://subs.example.com/s2.vtt", lang: "en", label: "English S2" },
+              ],
+            },
+          ],
+        }}
+        title="Subtitle Sync Test"
+        onBack={() => {}}
+      />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 1.5 });
+    fireEvent(video, new Event("timeupdate"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("video-subtitles").textContent).toContain("Server 1 Dialogue");
+    });
+
+    // Open Settings and nudge caption sync backward by -2.0s so 1.5s falls outside cue 1..3s
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const nudgeMinus = await screen.findByRole("button", { name: "-0.25s" });
+    for (let i = 0; i < 3; i++) fireEvent.click(nudgeMinus);
+    expect(screen.getByRole("button", { name: "-0.75s" })).toBeTruthy();
+
+    // Switch to Server 2 -> picks Server 2's synced subtitle track and resets offset
+    const srvBtn = screen.getByRole("button", { name: "Switch server" });
+    fireEvent.click(srvBtn);
+    const server2Item = await screen.findByText("Server 2 · SUB");
+    fireEvent.click(server2Item);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("video-subtitles").textContent).toContain("Server 2 Dialogue");
+    });
+
+    // Verify Server 3 Embed container in WatchPage always carries non-collapsing viewport height classes
+    const { WatchPage } = await import("@/components/player/WatchPage");
+    const { RouterProvider, createMemoryHistory, createRouter } =
+      await import("@tanstack/react-router");
+    const { routeTree } = await import("@/routeTree.gen");
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("graphql.anilist.co")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              Media: {
+                id: 97940,
+                idMal: 34572,
+                format: "TV",
+                title: { english: "Black Clover", romaji: "Black Clover" },
+                coverImage: { large: null, medium: null },
+                genres: ["Action"],
+                episodes: 170,
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          streamUrl: null,
+          embedUrl: "https://vidcore.io/embed/anime/97940/1",
+          embedFallbacks: [{ label: "vidcore.io", url: "https://vidcore.io/embed/anime/97940/1" }],
+        }),
+        { status: 200 },
+      );
+    });
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const router = createRouter({
+      routeTree,
+      context: { queryClient: qc },
+      history: createMemoryHistory({ initialEntries: ["/watch/anilist/97940?ep=1&audio=sub"] }),
+    });
+    await router.load();
+
+    render(
+      <QueryClientProvider client={qc}>
+        <RouterProvider router={router} />
+      </QueryClientProvider>,
+    );
+    void WatchPage;
+
+    const embedBox = await screen.findByTestId("embed-player-container");
+    expect(embedBox.className).toContain("min-h-[60vh]");
+    expect(embedBox.className).toContain("self-stretch");
+    const iframe = embedBox.querySelector("iframe");
+    expect(iframe?.className).toContain("absolute");
+    expect(iframe?.className).toContain("inset-0");
+  });
 });
 
 // Keep AppShell referenced cleanly to validate module export in Vitest

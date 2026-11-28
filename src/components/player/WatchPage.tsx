@@ -94,15 +94,17 @@ function EmbedPlayerFrame({
       ref={containerRef}
       data-testid="embed-player-container"
       className={cn(
-        "group/embed relative overflow-hidden rounded-xl border border-foreground/10 bg-background",
-        fullscreen ? "fixed inset-0 z-[70] h-full w-full max-w-none rounded-none" : className,
+        "group/embed relative min-h-[60vh] w-full overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[72vh]",
+        fullscreen
+          ? "fixed inset-0 z-[70] h-full min-h-0 w-full max-w-none rounded-none"
+          : className,
       )}
     >
       <iframe
         key={src}
         src={src}
         title={title}
-        className="size-full border-0"
+        className="absolute inset-0 size-full border-0"
         allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
         allowFullScreen
         referrerPolicy={referrerPolicy}
@@ -1521,9 +1523,9 @@ export function WatchPage({
             )}
           </div>
         )}
-        <div className="flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
+        <div className="flex min-h-0 flex-1 items-stretch justify-center p-2 sm:p-4">
           {detail.isLoading || waitingForAnimeResolve ? (
-            <div className="flex flex-col items-center gap-3 text-center">
+            <div className="m-auto flex flex-col items-center gap-3 text-center">
               <Loader2 className="size-12 animate-spin text-cerulean" />
               <p className="text-sm text-muted-foreground">
                 {t("watch.loadingAudioEp")
@@ -1538,12 +1540,12 @@ export function WatchPage({
             <EmbedPlayerFrame
               src={aniEmbedUrl}
               title={`${title || "Anime"} — ${t("detail.episode")} ${ep}`}
-              className="h-full w-full max-w-7xl"
+              className="h-full w-full max-w-7xl flex-1 self-stretch"
               onLoad={() => setIframeLoaded(true)}
               onError={() => advanceEmbedServer(aniEmbedUrl, aniEmbedFallbacks)}
             />
           ) : (
-            <div className="flex max-w-md flex-col items-center gap-4 text-center">
+            <div className="m-auto flex max-w-md flex-col items-center gap-4 text-center">
               <p className="font-display text-xl font-semibold">
                 {isFrenchDub
                   ? t("watch.vfUnavailable")
@@ -2012,11 +2014,11 @@ export function WatchPage({
               )}
             </div>
           )}
-        <div className="flex min-h-0 flex-1 items-center justify-center p-2 sm:p-4">
+        <div className="flex min-h-0 flex-1 items-stretch justify-center p-2 sm:p-4">
           {detail.isLoading ||
           (!mediaEmbedUrl && mediaStream.isPending) ||
           (playerMode === "native" && mediaStream.isPending) ? (
-            <div className="flex flex-col items-center gap-3 text-center">
+            <div className="m-auto flex flex-col items-center gap-3 text-center">
               <Loader2 className="size-12 animate-spin text-cerulean" />
               <p className="text-sm text-muted-foreground">
                 {isMovie
@@ -2030,12 +2032,12 @@ export function WatchPage({
             <EmbedPlayerFrame
               src={mediaEmbedUrl}
               title={isMovie ? `${title || "Movie"}` : `${title || "Series"} — S${season} E${ep}`}
-              className="h-full w-full max-w-7xl"
+              className="h-full w-full max-w-7xl flex-1 self-stretch"
               onLoad={() => setIframeLoaded(true)}
               onError={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
             />
           ) : (
-            <div className="flex max-w-md flex-col items-center gap-4 text-center">
+            <div className="m-auto flex max-w-md flex-col items-center gap-4 text-center">
               <p className="font-display text-xl font-semibold">
                 {mediaStream.data?.error || t("watch.streamUnavailable")}
               </p>

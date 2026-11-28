@@ -175,6 +175,32 @@ export async function fetchAnimoTvSlashSources(params: {
           rawCandidates.push({ url: json.url, quality: null });
         }
 
+        const rawSubs = [...(json.subtitles ?? []), ...(json.tracks ?? [])];
+        const srvSubs: SubtitleTrack[] = [];
+        const seenSrvSubs = new Set<string>();
+        for (const s of rawSubs) {
+          const subUrl = s.url ?? s.file;
+          if (!isSafeHttpUrl(subUrl) || isUnsupportedBinaryOrThumbnailSub(s, subUrl)) continue;
+          if (seenSrvSubs.has(subUrl)) continue;
+          seenSrvSubs.add(subUrl);
+          const meta = normalizeSubtitleLang(s.language ?? s.lang ?? "", s.label ?? "");
+          const signedTrack: SubtitleTrack = {
+            url: signSubtitleProxyUrl(subUrl, `${ANIMOTVSLASH_RU_ORIGIN}/`),
+            lang: meta.lang,
+            label: meta.label,
+          };
+          srvSubs.push(signedTrack);
+          if (!seenSubs.has(subUrl)) {
+            seenSubs.add(subUrl);
+            subtitles.push(signedTrack);
+          }
+        }
+        srvSubs.sort((a, b) => {
+          const aSigns = /\bsigns?\b|\bsongs?\b/i.test(a.label) ? 1 : 0;
+          const bSigns = /\bsigns?\b|\bsongs?\b/i.test(b.label) ? 1 : 0;
+          return aSigns - bSigns;
+        });
+
         for (const cand of rawCandidates.slice(0, 3)) {
           if (seenStreams.has(cand.url)) continue;
           const verifiedKind = await verifyStreamPlayable(cand.url, ANIMOTVSLASH_RU_ORIGIN);
@@ -186,25 +212,12 @@ export async function fetchAnimoTvSlashSources(params: {
               type: inferStreamType(cand.url, verifiedKind),
               label: `Backup (${srv}) · ${params.audio.toUpperCase()}`,
               lang: params.audio === "dub" ? "en" : "ja",
+              ...(srvSubs.length > 0 ? { subtitles: srvSubs } : {}),
             },
             upstreamUrl: cand.url,
             quality: cand.quality ?? null,
           });
           break;
-        }
-
-        const rawSubs = [...(json.subtitles ?? []), ...(json.tracks ?? [])];
-        for (const s of rawSubs) {
-          const subUrl = s.url ?? s.file;
-          if (!isSafeHttpUrl(subUrl) || isUnsupportedBinaryOrThumbnailSub(s, subUrl)) continue;
-          if (seenSubs.has(subUrl)) continue;
-          seenSubs.add(subUrl);
-          const meta = normalizeSubtitleLang(s.language ?? s.lang ?? "", s.label ?? "");
-          subtitles.push({
-            url: signSubtitleProxyUrl(subUrl, `${ANIMOTVSLASH_RU_ORIGIN}/`),
-            lang: meta.lang,
-            label: meta.label,
-          });
         }
       } catch {
         /* try other servers cleanly */

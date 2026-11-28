@@ -588,6 +588,49 @@ export async function resolveAnimeStream(
     const embedFallbacks = dedupeEmbeds([...vostfrEmbeds, ...mirrorList, ...resolvedBaseEmbeds]);
     const primaryEmbed = embedFallbacks[0]?.url ?? null;
 
+    const canonicalSubtitleKey = (rawUrl: string): string => {
+      if (rawUrl.startsWith("/api/media/sub?token=")) {
+        try {
+          const tok = new URL(rawUrl, "http://localhost").searchParams.get("token");
+          const body = tok?.split(".")[0];
+          if (body) {
+            const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
+              u?: string;
+            };
+            if (parsed.u) return canonicalUpstreamPathKey(parsed.u);
+          }
+        } catch {
+          /* fall back to URL key */
+        }
+      }
+      return canonicalUpstreamPathKey(rawUrl);
+    };
+
+    const normalizeSourceSubs = (
+      rawSubs: { url?: string; lang?: string; label?: string }[] | undefined,
+    ): SubtitleTrack[] => {
+      if (!rawSubs?.length) return [];
+      const seenLocal = new Set<string>();
+      const out: SubtitleTrack[] = [];
+      for (const s of rawSubs) {
+        if (!s.url || isNonDialogueSubtitle(s)) continue;
+        const url =
+          s.url.startsWith("/api/media/") || s.url.startsWith("/api/anilast/")
+            ? s.url
+            : rewriteAnimeProxyPath(s.url, "subtitle");
+        const subKey = canonicalSubtitleKey(url);
+        if (seenLocal.has(subKey)) continue;
+        seenLocal.add(subKey);
+        out.push({
+          url,
+          lang: s.lang ?? "en",
+          label: s.label ?? "Subtitles",
+        });
+      }
+      out.sort((a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang));
+      return out;
+    };
+
     // Collect combined direct StreamSources (direct MegaPlay 1080p stream + AniLast direct hits + other extractable embeds).
     const canonicalSeen = new Set<string>();
     const rawSources: { source: StreamSource; quality?: string | null; priority: number }[] = [];
@@ -596,8 +639,12 @@ export async function resolveAnimeStream(
       const canon = canonicalUpstreamPathKey(megaplayResult.rawUpstreamUrl);
       if (!canonicalSeen.has(canon)) {
         canonicalSeen.add(canon);
+        const mpSubs = normalizeSourceSubs(megaplayResult.subtitles);
         rawSources.push({
-          source: megaplayResult.source,
+          source: {
+            ...megaplayResult.source,
+            ...(mpSubs.length > 0 ? { subtitles: mpSubs } : {}),
+          },
           quality: "HD",
           priority: 4,
         });
@@ -617,12 +664,14 @@ export async function resolveAnimeStream(
           ? "mp4"
           : inferStreamType(rewritten, hit.type);
       const isAnikoto = hit.provider === "anikoto" || hit.url.includes("fetch.nexabloom.top");
+      const hitSubs = normalizeSourceSubs(hit.subtitles);
       rawSources.push({
         source: {
           url: rewritten,
           type: streamType,
           label: `Server ${rawSources.length + 1} · ${data.audio.toUpperCase()}`,
           lang: data.audio,
+          ...(hitSubs.length > 0 ? { subtitles: hitSubs } : {}),
         },
         quality: hit.quality ?? null,
         priority: isAnikoto ? 3 : 1,
@@ -633,8 +682,12 @@ export async function resolveAnimeStream(
       const canon = canonicalUpstreamPathKey(animoEntry.upstreamUrl);
       if (canonicalSeen.has(canon)) continue;
       canonicalSeen.add(canon);
+      const animoSubs = normalizeSourceSubs(animoEntry.source.subtitles);
       rawSources.push({
-        source: animoEntry.source,
+        source: {
+          ...animoEntry.source,
+          ...(animoSubs.length > 0 ? { subtitles: animoSubs } : {}),
+        },
         quality: animoEntry.quality,
         priority: 2,
       });
@@ -656,13 +709,20 @@ export async function resolveAnimeStream(
           audio: data.audio,
         }).catch(() => []),
       ]);
-      extraExtractedSubs = fallbackExtracted.subtitles;
+      extraExtractedSubs = normalizeSourceSubs(fallbackExtracted.subtitles);
       fallbackExtracted.sources.forEach((src, i) => {
         const up = fallbackExtracted.upstreamUrls[i] ?? src.url;
         const canon = canonicalUpstreamPathKey(up);
         if (canonicalSeen.has(canon)) return;
         canonicalSeen.add(canon);
-        rawSources.push({ source: src, quality: null, priority: 1 });
+        rawSources.push({
+          source: {
+            ...src,
+            ...(extraExtractedSubs.length > 0 ? { subtitles: extraExtractedSubs } : {}),
+          },
+          quality: null,
+          priority: 1,
+        });
       });
       if (animoOrgMirrors.length > 0) {
         resolvedEmbedFallbacks = dedupeEmbeds([...embedFallbacks, ...animoOrgMirrors]);
@@ -711,25 +771,9 @@ export async function resolveAnimeStream(
     const primaryQuality =
       rawSources.find((r) => r.source.url === primarySource.url)?.quality ?? null;
 
-    const canonicalSubtitleKey = (rawUrl: string): string => {
-      if (rawUrl.startsWith("/api/media/sub?token=")) {
-        try {
-          const tok = new URL(rawUrl, "http://localhost").searchParams.get("token");
-          const body = tok?.split(".")[0];
-          if (body) {
-            const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
-              u?: string;
-            };
-            if (parsed.u) return canonicalUpstreamPathKey(parsed.u);
-          }
-        } catch {
-          /* fall back to URL key */
-        }
-      }
-      return canonicalUpstreamPathKey(rawUrl);
-    };
-
     const mergedRawSubs = [
+      ...(primarySource.subtitles ?? []),
+      ...sources.slice(1).flatMap((s) => s.subtitles ?? []),
       ...(megaplayResult?.subtitles ?? []),
       ...directHits.flatMap((h) => h.hit.subtitles ?? []),
       ...animoResult.subtitles,
@@ -769,6 +813,14 @@ export async function resolveAnimeStream(
           subtitles.push(fs);
         }
       }
+      if (frSubs.length > 0) {
+        for (const src of sources) {
+          if (!src.subtitles?.some(isFrenchTrack)) {
+            src.subtitles = [...(src.subtitles ?? []), ...frSubs];
+            src.subtitles.sort((a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang));
+          }
+        }
+      }
     }
 
     // In English mode (both SUB and DUB), ensure English subtitles exist via OpenSubtitles backup if upstream omitted them.
@@ -785,6 +837,14 @@ export async function resolveAnimeStream(
         if (!seenSubKeys.has(subKey)) {
           seenSubKeys.add(subKey);
           subtitles.push(es);
+        }
+      }
+      if (enSubs.length > 0) {
+        for (const src of sources) {
+          if (!src.subtitles?.some(isEnglishTrack)) {
+            src.subtitles = [...(src.subtitles ?? []), ...enSubs];
+            src.subtitles.sort((a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang));
+          }
         }
       }
     }

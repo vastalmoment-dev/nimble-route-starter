@@ -15,6 +15,7 @@ export interface StreamSource {
   type: StreamType;
   label: string;
   lang?: string | null | undefined;
+  subtitles?: SubtitleTrack[] | undefined;
 }
 
 export interface ResolvedStream {

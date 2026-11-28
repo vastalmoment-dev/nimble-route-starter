@@ -111,6 +111,94 @@ export function rewriteHlsPlaylist(body: string, playlistBaseUrl?: string): stri
     .join("\n");
 }
 
+function prependChunkStream(
+  firstChunk: Uint8Array,
+  restReader: ReadableStreamDefaultReader<Uint8Array> | null,
+): ReadableStream<Uint8Array> {
+  let sentFirst = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!sentFirst) {
+        sentFirst = true;
+        if (firstChunk.byteLength > 0) {
+          controller.enqueue(firstChunk);
+          return;
+        }
+      }
+      if (!restReader) {
+        controller.close();
+        return;
+      }
+      const { done, value } = await restReader.read();
+      if (done) {
+        controller.close();
+        return;
+      }
+      if (value) controller.enqueue(value);
+    },
+    cancel() {
+      void restReader?.cancel().catch(() => {});
+    },
+  });
+}
+
+async function readInitialChunk(
+  res: Response,
+  minBytes = 512,
+): Promise<{ first: Uint8Array; reader: ReadableStreamDefaultReader<Uint8Array> | null }> {
+  if (!res.body) {
+    const ab = await res.arrayBuffer();
+    return { first: new Uint8Array(ab), reader: null };
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let readerDone = false;
+  while (total < minBytes) {
+    const { done, value } = await reader.read();
+    if (done) {
+      readerDone = true;
+      break;
+    }
+    if (value && value.byteLength > 0) {
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { first: merged, reader: readerDone ? null : reader };
+}
+
+async function readRemainingText(
+  first: Uint8Array,
+  reader: ReadableStreamDefaultReader<Uint8Array> | null,
+): Promise<string> {
+  const chunks: Uint8Array[] = [first];
+  let total = first.byteLength;
+  if (reader) {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        chunks.push(value);
+        total += value.byteLength;
+      }
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 async function fetchWithRetry(
   url: string,
   init: Omit<RequestInit, "signal">,
@@ -285,6 +373,63 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
         upstream.status,
         { blocked: true },
       );
+    }
+
+    if (
+      isHls &&
+      upstream.status !== 206 &&
+      !request.headers.get("range") &&
+      !/^(video|audio)\//i.test(contentType)
+    ) {
+      const { first, reader } = await readInitialChunk(upstream, 512);
+      const headUtf8 = new TextDecoder()
+        .decode(first.subarray(0, 512))
+        .replace(/^\uFEFF/, "")
+        .trimStart();
+
+      if (headUtf8.startsWith("#EXTM3U")) {
+        const text = await readRemainingText(first, reader);
+        const rewritten = rewriteHlsPlaylist(text, target ?? upstreamUrl);
+        return new Response(rewritten, {
+          status: 200,
+          headers: {
+            "content-type": "application/vnd.apple.mpegurl; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        });
+      }
+
+      if (/text\/html/i.test(contentType) && !isDisguisedBinaryExt) {
+        void reader?.cancel().catch(() => {});
+        return proxyJsonError(
+          "Upstream returned an HTML error or challenge page",
+          upstream.status,
+          {
+            blocked: true,
+          },
+        );
+      }
+
+      const isMpegTs = first.byteLength > 0 && first[0] === 0x47;
+      const resolvedType =
+        isMpegTs || /(text\/|javascript|ecmascript|css|image\/)/i.test(contentType)
+          ? "video/mp2t"
+          : contentType || "video/mp2t";
+      const respHeaders = new Headers({
+        "content-type": resolvedType,
+        "cache-control": "public, max-age=300",
+      });
+      const cl = upstream.headers.get("content-length");
+      if (cl) respHeaders.set("content-length", cl);
+      const cr = upstream.headers.get("content-range");
+      if (cr) respHeaders.set("content-range", cr);
+      const ar = upstream.headers.get("accept-ranges");
+      if (ar) respHeaders.set("accept-ranges", ar);
+
+      return new Response(prependChunkStream(first, reader), {
+        status: 200,
+        headers: respHeaders,
+      });
     }
 
     if (/text\/html/i.test(contentType) && !isDisguisedBinaryExt) {
