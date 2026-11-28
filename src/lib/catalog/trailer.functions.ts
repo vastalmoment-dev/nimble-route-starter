@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { fetchTmdbVideosWithKey, searchTmdbTrailerWithKey } from "./tmdb-shared";
 
@@ -39,6 +40,14 @@ export const getTrailer = createServerFn({ method: "GET" })
       .parse(input),
   )
   .handler(async ({ data }): Promise<{ youtubeId: string | null }> => {
+    try {
+      setResponseHeader(
+        "Cache-Control",
+        "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
+      );
+    } catch {
+      /* ignore outside HTTP context */
+    }
     const key = process.env["TMDB_API_KEY"];
     try {
       if (data.source === "anilist") {

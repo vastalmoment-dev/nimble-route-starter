@@ -1,6 +1,17 @@
 import { createServerFn } from "@tanstack/react-start";
+import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { fetchMangaChapterPageUrls, fetchMangaChaptersList, fetchMangaList } from "./mangadex";
+
+const EDGE_CACHE = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
+
+function applyEdgeCacheHeader() {
+  try {
+    setResponseHeader("Cache-Control", EDGE_CACHE);
+  } catch {
+    /* ignore outside HTTP context */
+  }
+}
 
 export const getMangaCatalog = createServerFn({ method: "GET" })
   .inputValidator((input) =>
@@ -15,6 +26,7 @@ export const getMangaCatalog = createServerFn({ method: "GET" })
       .parse(input),
   )
   .handler(async ({ data }) => {
+    applyEdgeCacheHeader();
     return fetchMangaList({
       feed: data.feed,
       q: data.q,
@@ -37,6 +49,7 @@ export const getMangaChapters = createServerFn({ method: "GET" })
       .parse(input),
   )
   .handler(async ({ data }) => {
+    applyEdgeCacheHeader();
     return fetchMangaChaptersList(data.mangaId, data.lang);
   });
 
@@ -51,5 +64,6 @@ export const getMangaChapterPages = createServerFn({ method: "GET" })
       .parse(input),
   )
   .handler(async ({ data }) => {
+    applyEdgeCacheHeader();
     return fetchMangaChapterPageUrls(data.chapterId);
   });

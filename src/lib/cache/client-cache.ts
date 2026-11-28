@@ -1,7 +1,7 @@
 const SESSION_PREFIX = "shadow:api-cache:v1:";
 const LOCAL_PREFIX = "shadow:api-cache:v2:";
-const MAX_MEMORY_ENTRIES = 80;
-const MAX_LOCAL_ENTRIES = 24;
+const MAX_MEMORY_ENTRIES = 120;
+const MAX_LOCAL_ENTRIES = 80;
 
 export type CachePersistence = "session" | "local";
 

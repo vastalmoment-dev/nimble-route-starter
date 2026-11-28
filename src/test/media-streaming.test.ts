@@ -276,4 +276,129 @@ describe("Media streaming & live catalog helpers", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("rejects Hindi/foreign dubs for cartoons/Hollywood in EN mode while preserving them for Bollywood", async () => {
+    const { detectExplicitServerLanguage, filterServersByLanguage } =
+      await import("@/lib/stream/media.functions");
+
+    expect(detectExplicitServerLanguage("VRH1-Hindi", null)).toBe("hi");
+    expect(detectExplicitServerLanguage("VRS2", "English")).toBe("en");
+    expect(detectExplicitServerLanguage("Frembed-VFF", "fr")).toBe("fr");
+    expect(detectExplicitServerLanguage("VRH1", "")).toBeNull();
+
+    const sampleServers = [
+      { ref: "1", name: "VRH1-Hindi", lang: "Hindi" },
+      { ref: "2", name: "VRS1-French", lang: "French" },
+      { ref: "3", name: "VRS2-English", lang: "English" },
+      { ref: "4", name: "XPK", lang: "" },
+    ];
+
+    const cartoonEn = filterServersByLanguage(sampleServers, "en", "cartoons");
+    expect(cartoonEn.map((s) => s.ref)).toEqual(["3", "4"]);
+
+    const hindiOnly = [{ ref: "1", name: "VRH1-Hindi", lang: "Hindi" }];
+    expect(filterServersByLanguage(hindiOnly, "en", "cartoons")).toEqual([]);
+    expect(filterServersByLanguage(hindiOnly, "en", "bollywood").map((s) => s.ref)).toEqual(["1"]);
+  });
+
+  it("keeps 403/timeout/Cloudflare-challenged embed servers while dropping confirmed 404/XFO blockers", async () => {
+    const { filterAndRankEmbeds } = await import("@/lib/stream/embed-probe");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("Cloudflare Forbidden", { status: 403 }))
+      .mockResolvedValueOnce(new Response("Not Found", { status: 404 }))
+      .mockResolvedValueOnce(
+        new Response(
+          "<html><body><iframe src='player'></iframe>" + "x".repeat(200) + "</body></html>",
+          {
+            status: 200,
+          },
+        ),
+      );
+
+    try {
+      const ranked = await filterAndRankEmbeds([
+        { label: "bingeapi.st", url: "https://bingeapi.st/embed/movie/123" },
+        { label: "dead-host", url: "https://dead.example/embed/movie/123" },
+        { label: "primesrc.me", url: "https://primesrc.me/embed/movie?tmdb=123" },
+      ]);
+      expect(ranked).toEqual([
+        {
+          label: "bingeapi.st",
+          url: "https://bingeapi.st/embed/movie/123",
+          available: false,
+        },
+        {
+          label: "primesrc.me",
+          url: "https://primesrc.me/embed/movie?tmdb=123",
+          available: true,
+        },
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("expands French embed servers even for IMDb-only titles and passes season to anime-sama FR resolver", async () => {
+    const { buildMediaEmbedFallbacks } = await import("@/lib/stream/media.functions");
+    const { resolveAnimeSamaEmbeds } = await import("@/lib/stream/anime-fr");
+
+    const frImdbOnly = buildMediaEmbedFallbacks({
+      mediaType: "tv",
+      imdbId: "tt10919420",
+      season: 2,
+      episode: 4,
+      lang: "fr",
+    });
+    const labels = frImdbOnly.map((f) => f.label);
+    expect(labels[0]).toBe("frembed.one · VF/VOSTFR");
+    expect(labels).toContain("frembed.com · VF/VOSTFR");
+    expect(labels).toContain("frembed.pics · VF/VOSTFR");
+    expect(labels).toContain("fsapi.xyz · VF/Multi");
+    expect(labels).toContain("nontongo.win · VF/Multi");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("/template-php/defaut/fetch.php")) {
+        return new Response(
+          '<a href="https://anime-sama.to/catalogue/jujutsu-kaisen/"><h3>Jujutsu Kaisen</h3></a>',
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/catalogue/jujutsu-kaisen/")) {
+        return new Response(
+          `<script>
+            panneauAnime("Saison 1", "saison1/vostfr");
+            panneauAnime("Saison 2", "saison2/vostfr");
+          </script>`,
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/saison2/vf/")) {
+        return new Response(
+          `<script>
+            var epsJeton = "tok123";
+            var eps1 = ["https://vidmoly.to/embed-s2ep3vf.html"];
+          </script>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("vidmoly.to/embed-s2ep3vf.html")) {
+        return new Response("<html><body>" + "ok".repeat(120) + "</body></html>", { status: 200 });
+      }
+      return new Response("", { status: 404 });
+    });
+
+    try {
+      const embeds = await resolveAnimeSamaEmbeds({
+        titles: ["Jujutsu Kaisen"],
+        episode: 1,
+        season: 2,
+        variant: "vf",
+      });
+      expect(embeds.some((e) => e.url.includes("vidmoly.to/embed-s2ep3vf.html"))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

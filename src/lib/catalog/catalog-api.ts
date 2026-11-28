@@ -13,7 +13,8 @@ const VALID_SECTIONS = new Set<SectionId>([
 
 const SERVER_CATALOG_FRESH_MS = 90_000;
 const SERVER_CATALOG_TTL_MS = 1000 * 60 * 10;
-const CATALOG_EDGE_CACHE_CONTROL = "public, max-age=180, s-maxage=600, stale-while-revalidate=3600";
+const CATALOG_EDGE_CACHE_CONTROL =
+  "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
 
 const serverResponseCache = new Map<string, { ts: number; exp: number; body: string }>();
 const serverInflight = new Map<string, Promise<string>>();

@@ -1,7 +1,18 @@
 import { createServerFn } from "@tanstack/react-start";
+import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { fetchTmdbDetailWithKey, fetchTmdbSectionWithKey, TMDB_SECTIONS } from "./tmdb-shared";
 import type { MediaDetail, MediaItem } from "./types";
+
+const EDGE_CACHE = "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
+
+function applyEdgeCacheHeader() {
+  try {
+    setResponseHeader("Cache-Control", EDGE_CACHE);
+  } catch {
+    /* ignore outside HTTP context */
+  }
+}
 
 /**
  * TMDB integration. Keeps server-side TMDB_API_KEY out of the browser bundle.
@@ -17,6 +28,7 @@ export const getTmdbSection = createServerFn({ method: "GET" })
       .parse(input),
   )
   .handler(async ({ data }) => {
+    applyEdgeCacheHeader();
     const key = process.env["TMDB_API_KEY"];
     if (!key) return { enabled: false as const, items: [] as MediaItem[] };
     const result = await fetchTmdbSectionWithKey(data.section, data.lang, key);
@@ -33,6 +45,7 @@ export const getTmdbDetail = createServerFn({ method: "GET" })
       .parse(input),
   )
   .handler(async ({ data }): Promise<MediaDetail | null> => {
+    applyEdgeCacheHeader();
     const key = process.env["TMDB_API_KEY"];
     if (!key) return null;
     return fetchTmdbDetailWithKey(data.id, data.lang, key);

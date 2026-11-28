@@ -2,13 +2,15 @@ import { createServerFn } from "@tanstack/react-start";
 import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
 import { fetchFrenchOpenSubtitles } from "./anime-fr";
-import { filterAvailableEmbeds } from "./embed-probe";
+import { filterAndRankEmbeds } from "./embed-probe";
 import { signMediaProxyUrl } from "./media-proxy";
 import type { StreamSource, StreamType, SubtitleTrack } from "./resolver";
 
 const STREAM_ORIGIN = "https://vidsrc.buzz";
 const FREMBED_ORIGIN = "https://frembed.one";
+const FREMBED_COM_ORIGIN = "https://frembed.com";
 const FREMBED_PICS_ORIGIN = "https://frembed.pics";
+const FSAPI_ORIGIN = "https://fsapi.xyz";
 const NONTONGO_ORIGIN = "https://www.nontongo.win";
 const BINGEAPI_ORIGIN = "https://bingeapi.st";
 const PRIMESRC_ORIGIN = "https://primesrc.me";
@@ -72,6 +74,7 @@ const MediaStreamInputSchema = z.object({
   season: z.number().int().min(1).max(100).default(1),
   episode: z.number().int().min(1).max(2000).default(1),
   lang: z.enum(["en", "fr"]).default("en"),
+  section: z.string().max(40).nullable().optional(),
 });
 
 interface EmbeddedQ {
@@ -104,13 +107,15 @@ export function buildMediaEmbedFallbacks(params: {
   const mediaKey = params.tmdbId || params.imdbId || null;
   if (!mediaKey) return out;
 
-  // When viewer switches to French ("fr"), put French VF/VOSTFR streaming server first.
-  if (params.lang === "fr" && params.tmdbId) {
+  // When viewer switches to French ("fr"), put French VF/VOSTFR streaming server first
+  // (works with either numeric TMDB ID or IMDb ID).
+  const frKey = params.tmdbId || params.imdbId || null;
+  if (params.lang === "fr" && frKey) {
     push(
       "frembed.one · VF/VOSTFR",
       params.mediaType === "movie"
-        ? `${FREMBED_ORIGIN}/api/film.php?id=${params.tmdbId}`
-        : `${FREMBED_ORIGIN}/api/serie.php?id=${params.tmdbId}&sa=${params.season}&epi=${params.episode}`,
+        ? `${FREMBED_ORIGIN}/api/film.php?id=${frKey}`
+        : `${FREMBED_ORIGIN}/api/serie.php?id=${frKey}&sa=${params.season}&epi=${params.episode}`,
     );
   }
 
@@ -176,12 +181,26 @@ export function buildMediaEmbedFallbacks(params: {
 
   // Additional French & multi-audio fallback servers appended after default list so existing indices stay stable.
   if (params.lang === "fr") {
-    if (params.tmdbId) {
+    if (frKey) {
+      push(
+        "frembed.com · VF/VOSTFR",
+        params.mediaType === "movie"
+          ? `${FREMBED_COM_ORIGIN}/api/film.php?id=${frKey}`
+          : `${FREMBED_COM_ORIGIN}/api/serie.php?id=${frKey}&sa=${params.season}&epi=${params.episode}`,
+      );
       push(
         "frembed.pics · VF/VOSTFR",
         params.mediaType === "movie"
-          ? `${FREMBED_PICS_ORIGIN}/embed/movie/${params.tmdbId}?id=${params.tmdbId}`
-          : `${FREMBED_PICS_ORIGIN}/embed/serie/${params.tmdbId}?id=${params.tmdbId}&sa=${params.season}&epi=${params.episode}`,
+          ? `${FREMBED_PICS_ORIGIN}/embed/movie/${frKey}?id=${frKey}`
+          : `${FREMBED_PICS_ORIGIN}/embed/serie/${frKey}?id=${frKey}&sa=${params.season}&epi=${params.episode}`,
+      );
+    }
+    if (params.imdbId) {
+      push(
+        "fsapi.xyz · VF/Multi",
+        params.mediaType === "movie"
+          ? `${FSAPI_ORIGIN}/movie/${params.imdbId}`
+          : `${FSAPI_ORIGIN}/tv-imdb/${params.imdbId}-${params.season}-${params.episode}`,
       );
     }
     push(
@@ -203,99 +222,201 @@ async function resolveImdbByTitle(
   const cleanTitle = title.trim();
   if (cleanTitle.length < 2) return null;
 
-  try {
-    const cmType = mediaType === "movie" ? "movie" : "series";
-    const cmRes = await fetch(
-      `https://v3-cinemeta.strem.io/catalog/${cmType}/top/search=${encodeURIComponent(cleanTitle)}.json`,
-      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(4000) },
-    );
-    if (cmRes.ok) {
-      const json = (await cmRes.json()) as {
-        metas?: { id?: string; name?: string; releaseInfo?: string; year?: string | number }[];
-      };
-      const metas = (json.metas ?? []).filter((m) => m.id && /^tt\d{5,10}$/.test(m.id));
-      if (metas.length > 0) {
-        if (year) {
-          const yearMatch = metas.find((m) =>
-            String(m.releaseInfo ?? m.year ?? "").includes(String(year)),
-          );
-          if (yearMatch?.id) return yearMatch.id;
+  const shortTitle = cleanTitle.replace(/[:\-–—].*$/, "").trim();
+  const variants = Array.from(
+    new Set([cleanTitle, ...(shortTitle.length >= 3 ? [shortTitle] : [])]),
+  );
+
+  for (const variant of variants) {
+    try {
+      const cmType = mediaType === "movie" ? "movie" : "series";
+      const cmRes = await fetch(
+        `https://v3-cinemeta.strem.io/catalog/${cmType}/top/search=${encodeURIComponent(variant)}.json`,
+        { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(4000) },
+      );
+      if (cmRes.ok) {
+        const json = (await cmRes.json()) as {
+          metas?: { id?: string; name?: string; releaseInfo?: string; year?: string | number }[];
+        };
+        const metas = (json.metas ?? []).filter((m) => m.id && /^tt\d{5,10}$/.test(m.id));
+        if (metas.length > 0) {
+          if (year) {
+            const yearMatch = metas.find((m) =>
+              String(m.releaseInfo ?? m.year ?? "").includes(String(year)),
+            );
+            if (yearMatch?.id) return yearMatch.id;
+          }
+          return metas[0]!.id!;
         }
-        return metas[0]!.id!;
+      }
+    } catch {
+      /* try next variant or IMDb suggestions */
+    }
+  }
+
+  for (const variant of variants) {
+    try {
+      const clean = variant.toLowerCase().replace(/[^a-z0-9\s-]/g, " ");
+      const firstChar = /^[a-z0-9]/.test(clean) ? clean[0]! : "x";
+      const res = await fetch(
+        `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(variant)}.json`,
+        { signal: AbortSignal.timeout(4000) },
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        d?: { id?: string; qid?: string; y?: number }[];
+      };
+      const allowed =
+        mediaType === "movie" ? new Set(["movie"]) : new Set(["tvSeries", "tvMiniSeries"]);
+      const candidates = (json.d ?? []).filter(
+        (entry) =>
+          entry.id && /^tt\d{5,10}$/.test(entry.id) && (!entry.qid || allowed.has(entry.qid)),
+      );
+      if (year) {
+        const exact = candidates.find((c) => c.y === year);
+        if (exact?.id) return exact.id;
+      }
+      if (candidates[0]?.id) return candidates[0].id;
+    } catch {
+      /* try next source */
+    }
+  }
+
+  if (mediaType === "tv") {
+    for (const variant of variants) {
+      try {
+        const res = await fetch(
+          `https://api.tvmaze.com/search/shows?q=${encodeURIComponent(variant)}`,
+          { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3500) },
+        );
+        if (!res.ok) continue;
+        const hits = (await res.json()) as {
+          show?: { premiered?: string | null; externals?: { imdb?: string | null } | null };
+        }[];
+        const withImdb = hits
+          .map((h) => h.show)
+          .filter((s): s is { premiered?: string | null; externals: { imdb: string } } =>
+            Boolean(s?.externals?.imdb && /^tt\d{5,10}$/.test(s.externals.imdb)),
+          );
+        if (year) {
+          const yearHit = withImdb.find((s) => s.premiered?.startsWith(String(year)));
+          if (yearHit) return yearHit.externals.imdb;
+        }
+        if (withImdb[0]) return withImdb[0].externals.imdb;
+      } catch {
+        /* ignore TVmaze fallback errors */
       }
     }
-  } catch {
-    /* fall through to IMDb suggestions */
   }
 
-  try {
-    const clean = cleanTitle.toLowerCase().replace(/[^a-z0-9\s-]/g, " ");
-    const firstChar = /^[a-z0-9]/.test(clean) ? clean[0]! : "x";
-    const res = await fetch(
-      `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(cleanTitle)}.json`,
-      { signal: AbortSignal.timeout(4000) },
-    );
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      d?: { id?: string; qid?: string; y?: number }[];
-    };
-    const allowed =
-      mediaType === "movie" ? new Set(["movie"]) : new Set(["tvSeries", "tvMiniSeries"]);
-    const candidates = (json.d ?? []).filter(
-      (entry) =>
-        entry.id && /^tt\d{5,10}$/.test(entry.id) && (!entry.qid || allowed.has(entry.qid)),
-    );
-    if (year) {
-      const exact = candidates.find((c) => c.y === year);
-      if (exact?.id) return exact.id;
-    }
-    return candidates[0]?.id ?? null;
-  } catch {
-    return null;
+  return null;
+}
+
+const EXPLICIT_LANG_PATTERNS: { code: string; pattern: RegExp }[] = [
+  {
+    code: "fr",
+    pattern:
+      /(?:^|[^a-z])(?:fr|fre|fra|french|fran[cç]ais|francais|vf|vff|vfq|truefrench|subfrench|vostfr)(?:$|[^a-z])/i,
+  },
+  {
+    code: "en",
+    pattern: /(?:^|[^a-z])(?:en|eng|english|anglais|usa|us|uk)(?:$|[^a-z])/i,
+  },
+  { code: "hi", pattern: /(?:^|[^a-z])(?:hi|hin|hindi)(?:$|[^a-z])/i },
+  { code: "ta", pattern: /(?:^|[^a-z])(?:ta|tam|tamil)(?:$|[^a-z])/i },
+  { code: "te", pattern: /(?:^|[^a-z])(?:te|tel|telugu)(?:$|[^a-z])/i },
+  { code: "ml", pattern: /(?:^|[^a-z])(?:ml|mal|malayalam)(?:$|[^a-z])/i },
+  { code: "kn", pattern: /(?:^|[^a-z])(?:kn|kan|kannada)(?:$|[^a-z])/i },
+  { code: "bn", pattern: /(?:^|[^a-z])(?:bn|ben|bengali|bangla)(?:$|[^a-z])/i },
+  { code: "mr", pattern: /(?:^|[^a-z])(?:mr|mar|marathi)(?:$|[^a-z])/i },
+  { code: "ko", pattern: /(?:^|[^a-z])(?:ko|kor|korean|cor[eé]en)(?:$|[^a-z])/i },
+  { code: "ja", pattern: /(?:^|[^a-z])(?:ja|jp|jpn|japanese|japonais)(?:$|[^a-z])/i },
+  {
+    code: "es",
+    pattern: /(?:^|[^a-z])(?:es|esp|spa|spanish|latino|castellano|espagnol)(?:$|[^a-z])/i,
+  },
+  { code: "de", pattern: /(?:^|[^a-z])(?:de|ger|deu|german|deutsch|allemand)(?:$|[^a-z])/i },
+  { code: "it", pattern: /(?:^|[^a-z])(?:it|ita|italian|italien)(?:$|[^a-z])/i },
+  {
+    code: "pt",
+    pattern: /(?:^|[^a-z])(?:pt|por|portuguese|dublado|brasil|portugais)(?:$|[^a-z])/i,
+  },
+  { code: "ru", pattern: /(?:^|[^a-z])(?:ru|rus|russian|russe)(?:$|[^a-z])/i },
+  { code: "ar", pattern: /(?:^|[^a-z])(?:ar|ara|arabic|arabe)(?:$|[^a-z])/i },
+  { code: "tr", pattern: /(?:^|[^a-z])(?:tr|tur|turkish|turc)(?:$|[^a-z])/i },
+  { code: "th", pattern: /(?:^|[^a-z])(?:th|tha|thai)(?:$|[^a-z])/i },
+  { code: "vi", pattern: /(?:^|[^a-z])(?:vi|vie|vietnamese)(?:$|[^a-z])/i },
+  { code: "id", pattern: /(?:^|[^a-z])(?:id|ind|indonesian|bahasa)(?:$|[^a-z])/i },
+  {
+    code: "zh",
+    pattern: /(?:^|[^a-z])(?:zh|chi|zho|chinese|mandarin|cantonese|chinois)(?:$|[^a-z])/i,
+  },
+  { code: "multi", pattern: /(?:^|[^a-z])(?:multi|dual|dual[\s_-]?audio)(?:$|[^a-z])/i },
+];
+
+export function detectExplicitServerLanguage(
+  name: string | undefined,
+  lang: string | null | undefined,
+): string | null {
+  const combined = `${lang ?? ""} ${name ?? ""}`.trim();
+  if (!combined) return null;
+  for (const entry of EXPLICIT_LANG_PATTERNS) {
+    if (entry.pattern.test(combined)) return entry.code;
   }
+  return null;
 }
 
-function isFrenchServer(name: string | undefined, lang: string | null | undefined): boolean {
-  const n = (name ?? "").toLowerCase();
-  const l = (lang ?? "").toLowerCase();
-  return (
-    l === "fr" ||
-    l === "fre" ||
-    l === "fra" ||
-    l.includes("french") ||
-    l.includes("fran") ||
-    l.includes("vf") ||
-    /\b(french|fr|vf|vff|vfq|truefrench|subfrench|vostfr|multi-fr|multi-vf)\b/.test(n) ||
-    /(?:^|[-_\s])fr(?:$|[-_\s])/i.test(n)
-  );
+export function allowedExplicitLangs(
+  section: string | null | undefined,
+  prefLang: "en" | "fr",
+): Set<string> {
+  const allowed = new Set<string>(prefLang === "fr" ? ["fr", "en", "multi"] : ["en", "multi"]);
+  if (section === "bollywood" || section === "tollywood") {
+    for (const c of ["hi", "ta", "te", "ml", "kn", "bn", "mr"]) allowed.add(c);
+  } else if (section === "k-dramas") {
+    allowed.add("ko");
+  } else if (section === "anime") {
+    allowed.add("ja");
+  }
+  return allowed;
 }
 
-function isEnglishServer(name: string | undefined, lang: string | null | undefined): boolean {
-  const n = (name ?? "").toLowerCase();
-  const l = (lang ?? "").toLowerCase();
-  return l === "en" || l.includes("english") || /\b(english|eng|vo|usa|us)\b/.test(n);
+export function filterServersByLanguage<T extends { name?: string; lang?: string | null }>(
+  servers: T[],
+  prefLang: "en" | "fr",
+  section?: string | null,
+): T[] {
+  const allowed = allowedExplicitLangs(section, prefLang);
+  return servers.filter((s) => {
+    const explicit = detectExplicitServerLanguage(s.name, s.lang);
+    return explicit === null || allowed.has(explicit);
+  });
 }
 
 function scoreServer(
   name: string | undefined,
   lang: string | null | undefined,
   prefLang: "en" | "fr",
+  section?: string | null,
 ): number {
   const n = (name ?? "").toLowerCase();
-  const l = (lang ?? "").toLowerCase();
+  const explicit = detectExplicitServerLanguage(name, lang);
+  const allowed = allowedExplicitLangs(section, prefLang);
+  const isMkvOrMp4 = n.includes("mp4") || n.includes("vnz");
   let score = 0;
 
-  const isFrench = isFrenchServer(name, lang);
-  const isEnglish = isEnglishServer(name, lang);
-  const isMkvOrMp4 = n.includes("mp4") || n.includes("vnz");
-
   if (prefLang === "fr") {
-    if (isFrench) score += 260;
-    else if (isEnglish || l === "") score += 40;
+    if (explicit === "fr") score += 300;
+    else if (explicit === "multi") score += 140;
+    else if (explicit === "en") score += 90;
+    else if (explicit === null) score += 40;
+    else if (allowed.has(explicit)) score += 30;
+    else score -= 600;
   } else {
-    if (isEnglish) score += 300;
-    else if (isFrench) score -= 500;
-    else if (l === "") score += 80;
+    if (explicit === "en" || explicit === "multi") score += 300;
+    else if (explicit === null) score += 80;
+    else if (allowed.has(explicit)) score += 120;
+    else score -= 600;
   }
 
   // Prefer HLS streams (VRH1, VRS2, VRS1, XPK) over MP4/MKV so hls.js and offline downloader succeed everywhere.
@@ -470,15 +591,16 @@ async function resolveFromLookupId(
     }
   }
 
-  servers.sort(
-    (a, b) => scoreServer(b.name, b.lang, data.lang) - scoreServer(a.name, a.lang, data.lang),
+  const compatibleServers = filterServersByLanguage(servers, data.lang, data.section);
+  if (compatibleServers.length === 0) return null;
+
+  compatibleServers.sort(
+    (a, b) =>
+      scoreServer(b.name, b.lang, data.lang, data.section) -
+      scoreServer(a.name, a.lang, data.lang, data.section),
   );
 
-  // In English mode, keep non-French servers ahead and omit French-dubbed servers if non-French candidates exist.
-  const nonFrench =
-    data.lang === "en" ? servers.filter((s) => !isFrenchServer(s.name, s.lang)) : servers;
-  const candidatePool = nonFrench.length > 0 ? nonFrench : servers;
-  const candidates = candidatePool.slice(0, 8);
+  const candidates = compatibleServers.slice(0, 8);
   const settled = await Promise.allSettled(
     candidates.map(async (srv) => {
       const playRes = await fetch(
@@ -557,7 +679,7 @@ async function resolveTmdbIdFromImdb(
   imdbId: string,
   mediaType: "movie" | "tv",
 ): Promise<string | null> {
-  const key = process.env["TMDB_API_KEY"]?.trim();
+  const key = (process.env["TMDB_API_KEY"] || process.env["VITE_TMDB_API_KEY"])?.trim();
   if (key) {
     try {
       const isBearer = key.startsWith("eyJ");
@@ -583,20 +705,22 @@ async function resolveTmdbIdFromImdb(
     }
   }
 
-  try {
-    const cmType = mediaType === "movie" ? "movie" : "series";
-    const cmRes = await fetch(
-      `https://v3-cinemeta.strem.io/meta/${cmType}/${encodeURIComponent(imdbId)}.json`,
-      { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3000) },
-    );
-    if (cmRes.ok) {
-      const cmJson = (await cmRes.json()) as { meta?: { moviedb_id?: number | string | null } };
-      if (cmJson.meta?.moviedb_id != null) {
-        return String(cmJson.meta.moviedb_id);
+  const cmTypes = mediaType === "movie" ? ["movie", "series"] : ["series", "movie"];
+  for (const cmType of cmTypes) {
+    try {
+      const cmRes = await fetch(
+        `https://v3-cinemeta.strem.io/meta/${cmType}/${encodeURIComponent(imdbId)}.json`,
+        { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3000) },
+      );
+      if (cmRes.ok) {
+        const cmJson = (await cmRes.json()) as { meta?: { moviedb_id?: number | string | null } };
+        if (cmJson.meta?.moviedb_id != null) {
+          return String(cmJson.meta.moviedb_id);
+        }
       }
+    } catch {
+      /* try alternate Cinemeta type or Wikidata */
     }
-  } catch {
-    /* fall through to Wikidata */
   }
 
   try {
@@ -652,7 +776,7 @@ async function resolveImdbFromTmdb(
   tmdbId: string,
   mediaType: "movie" | "tv",
 ): Promise<string | null> {
-  const key = process.env["TMDB_API_KEY"]?.trim();
+  const key = (process.env["TMDB_API_KEY"] || process.env["VITE_TMDB_API_KEY"])?.trim();
   if (key) {
     try {
       const isBearer = key.startsWith("eyJ");
@@ -792,7 +916,7 @@ export const getMediaStream = createServerFn({ method: "GET" })
       lang: data.lang,
     });
 
-    const lookupIds = [resolvedImdb, resolvedTmdb].filter((x): x is string => Boolean(x));
+    const lookupIds = [resolvedTmdb, resolvedImdb].filter((x): x is string => Boolean(x));
     if (!lookupIds.length) {
       return {
         ok: false,
@@ -806,7 +930,7 @@ export const getMediaStream = createServerFn({ method: "GET" })
       };
     }
 
-    const embedProbePromise = filterAvailableEmbeds(rawEmbedFallbacks);
+    const embedProbePromise = filterAndRankEmbeds(rawEmbedFallbacks);
     const nativePromise = (async () => {
       for (const lookupId of lookupIds) {
         try {

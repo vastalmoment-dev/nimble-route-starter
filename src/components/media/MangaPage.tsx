@@ -264,7 +264,7 @@ export function MangaPage() {
             });
           }
         },
-        { persist: "session" },
+        { persist: "local", swrMs: 1000 * 60 * 15 },
       ),
     staleTime: 1000 * 60 * 15,
     gcTime: 1000 * 60 * 60,
@@ -284,7 +284,7 @@ export function MangaPage() {
             return getMangaChapters({ data: { mangaId: selectedManga!.id, lang } });
           }
         },
-        { persist: "session" },
+        { persist: "local", swrMs: 1000 * 60 * 15 },
       ),
     enabled: Boolean(selectedManga),
     staleTime: 1000 * 60 * 15,
@@ -305,7 +305,7 @@ export function MangaPage() {
             return getMangaChapterPages({ data: { chapterId: readingChapter!.id } });
           }
         },
-        { persist: "session" },
+        { persist: "local", swrMs: 1000 * 60 * 15 },
       ),
     enabled: Boolean(readingChapter),
     staleTime: 1000 * 60 * 15,

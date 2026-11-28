@@ -591,7 +591,7 @@ describe("Race-to-load secondary provider failover & live airing server catalog"
     );
     expect(res?.status).toBe(200);
     expect(res?.headers.get("cache-control")).toBe(
-      "public, max-age=180, s-maxage=600, stale-while-revalidate=3600",
+      "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
     );
 
     const payload = (await res?.json()) as {

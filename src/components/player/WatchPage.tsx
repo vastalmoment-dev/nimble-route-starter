@@ -25,7 +25,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { DownloadButton } from "@/components/media/DownloadButton";
 import { LanguageToggle } from "@/components/media/LanguageToggle";
 import { Button } from "@/components/ui/button";
-import { detailQuery, isOngoingMediaDetail } from "@/lib/catalog";
+import { detailQuery } from "@/lib/catalog";
 import {
   isAnimeItem,
   resolveAniListIdForItem,
@@ -232,14 +232,7 @@ export function WatchPage({
 
   const navigate = useNavigate();
 
-  const detail = useQuery({
-    ...detailQuery(source, id, lang),
-    staleTime: 1000 * 60 * 2,
-    refetchOnMount: "always",
-    refetchOnWindowFocus: true,
-    refetchInterval: (query) => (isOngoingMediaDetail(query.state.data) ? 90_000 : false),
-    refetchIntervalInBackground: false,
-  });
+  const detail = useQuery(detailQuery(source, id, lang));
   const isAnime = source === "anilist" || isAnimeItem(detail.data);
   const bridgedAnilist = useQuery({
     queryKey: ["anime-bridge", source, id, detail.data?.imdbId ?? null, detail.data?.title ?? null],
@@ -360,7 +353,11 @@ export function WatchPage({
     setDrawerSeason(season);
   }, [season]);
 
+  const prevEpKeyRef = useRef<string>(epKey);
+
   useEffect(() => {
+    const sameEpisode = prevEpKeyRef.current === epKey;
+    prevEpKeyRef.current = epKey;
     setPlayerMode("native");
     setSelectedSourceIndex(0);
     setEmbedIndex(0);
@@ -373,6 +370,13 @@ export function WatchPage({
       return;
     }
     const saved = playbackProgress.get(source, id, season, ep);
+    if (sameEpisode) {
+      const keepTime = Math.max(liveProgressRef.current.time, saved?.currentTime ?? 0);
+      const keepDur = liveProgressRef.current.duration || saved?.duration || 0;
+      liveProgressRef.current = { time: keepTime, duration: keepDur };
+      setResumeTime(keepTime);
+      return;
+    }
     const t = saved?.currentTime ?? 0;
     liveProgressRef.current = { time: t, duration: saved?.duration ?? 0 };
     setResumeTime(t);
@@ -435,10 +439,17 @@ export function WatchPage({
         });
       }
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", flush);
     window.addEventListener("beforeunload", flush);
     window.addEventListener("pagehide", flush);
     return () => {
       flush();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", flush);
       window.removeEventListener("beforeunload", flush);
       window.removeEventListener("pagehide", flush);
     };
@@ -510,6 +521,7 @@ export function WatchPage({
       "anime-stream",
       targetAnilistId,
       targetMalId,
+      season,
       animeEpNumber,
       audio,
       lang,
@@ -520,6 +532,7 @@ export function WatchPage({
         data: {
           anilistId: targetAnilistId!,
           malId: targetMalId,
+          ...(source !== "anilist" && season > 1 ? { season } : {}),
           episode: animeEpNumber,
           audio,
           lang,
@@ -540,10 +553,8 @@ export function WatchPage({
       !waitingForSeasonTarget &&
       !detail.isLoading &&
       !streamUrl,
-    staleTime: 1000 * 30,
-    refetchOnWindowFocus: true,
-    refetchInterval: (query) => (query.state.data && !query.state.data.ok ? 60_000 : false),
-    refetchIntervalInBackground: false,
+    staleTime: 1000 * 60 * 5,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 
@@ -677,6 +688,7 @@ export function WatchPage({
       rawTvmaze,
       detail.data?.title ?? null,
       detail.data?.year ?? null,
+      detail.data?.section ?? null,
       lang,
     ],
     queryFn: () =>
@@ -688,6 +700,7 @@ export function WatchPage({
           tvmazeId: rawTvmaze,
           title: detail.data?.title ?? null,
           year: detail.data?.year ?? null,
+          section: detail.data?.section ?? null,
           season: inferredMediaType === "movie" ? 1 : season,
           episode: inferredMediaType === "movie" ? 1 : ep,
           lang,
@@ -700,6 +713,7 @@ export function WatchPage({
       !streamUrl &&
       Boolean(rawImdb || rawTmdb || rawTvmaze || detail.data?.title),
     staleTime: 1000 * 60 * 5,
+    refetchOnWindowFocus: false,
     retry: false,
   });
 
@@ -872,6 +886,7 @@ export function WatchPage({
         <div className="relative min-h-0 flex-1">
           <Suspense fallback={<PlayerSpinner />}>
             <LazyVideoPlayer
+              key={epKey}
               stream={{
                 url: offlineState.videoUrl,
                 type: "mp4",
@@ -892,7 +907,7 @@ export function WatchPage({
               title={offEntry.title || title}
               subtitle={`${offSubLabel} · ${t("watch.offlineBadge")}`}
               poster={offEntry.poster ?? detail.data?.backdrop ?? detail.data?.poster ?? null}
-              initialTime={resumeTime}
+              initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
               preferSubtitles={Boolean(offlineState.subtitleUrl)}
               preferredAudioLang={
                 offEntry.audio === "dub" ? (offEntry.lang === "fr" ? "fr" : "en") : "ja"
@@ -927,6 +942,7 @@ export function WatchPage({
         <div className="relative min-h-0 flex-1">
           <Suspense fallback={<PlayerSpinner />}>
             <LazyVideoPlayer
+              key={epKey}
               stream={{
                 url: streamUrl,
                 type: inferStreamType(streamUrl),
@@ -935,7 +951,7 @@ export function WatchPage({
               }}
               title={title}
               poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
-              initialTime={resumeTime}
+              initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
               preferredAudioLang={lang}
               onTimeProgress={handleTimeProgress}
               onBack={goBack}
@@ -1389,6 +1405,7 @@ export function WatchPage({
           <div className="relative min-h-0 flex-1">
             <Suspense fallback={<PlayerSpinner />}>
               <LazyVideoPlayer
+                key={epKey}
                 stream={{
                   url: aniStream.data.streamUrl,
                   type: aniStream.data.type,
@@ -1404,7 +1421,7 @@ export function WatchPage({
                     : ""
                 }`}
                 poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
-                initialTime={resumeTime}
+                initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
                 onTimeProgress={handleTimeProgress}
                 onBack={goBack}
                 onPrev={hasPrev ? () => switchEpisode(ep - 1) : null}
@@ -1641,9 +1658,12 @@ export function WatchPage({
       episode: isMovie ? 1 : ep,
       lang,
     });
-    const rawEmbedFallbacks = mediaStream.data?.embedFallbacks?.length
-      ? mediaStream.data.embedFallbacks
-      : clientEmbedFallbacks;
+    const serverEmbeds = mediaStream.data?.embedFallbacks ?? [];
+    const seenEmbedUrls = new Set(serverEmbeds.map((fb) => fb.url));
+    const rawEmbedFallbacks =
+      serverEmbeds.length > 0
+        ? [...serverEmbeds, ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url))]
+        : clientEmbedFallbacks;
     const embedFallbacks = rawEmbedFallbacks.filter((fb) => !failedEmbedUrls.includes(fb.url));
     const safeEmbedIdx = embedFallbacks.length
       ? Math.min(embedIndex, embedFallbacks.length - 1)
@@ -1869,6 +1889,7 @@ export function WatchPage({
           <div className="relative min-h-0 flex-1">
             <Suspense fallback={<PlayerSpinner />}>
               <LazyVideoPlayer
+                key={epKey}
                 stream={{
                   url: mediaStream.data.streamUrl,
                   type: mediaStream.data.type,
@@ -1890,7 +1911,7 @@ export function WatchPage({
                       }`
                 }
                 poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
-                initialTime={resumeTime}
+                initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
                 onTimeProgress={handleTimeProgress}
                 onBack={goBack}
                 onPrev={prevTarget ? () => switchEpisode(prevTarget.ep, prevTarget.season) : null}

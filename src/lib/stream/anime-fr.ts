@@ -442,6 +442,7 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
 export async function resolveAnimeSamaEmbeds(params: {
   titles: (string | null | undefined)[];
   episode: number;
+  season?: number | undefined;
   variant: "vf" | "vostfr";
   isMovie?: boolean;
 }): Promise<ProbeableEmbed[]> {
@@ -459,7 +460,8 @@ export async function resolveAnimeSamaEmbeds(params: {
     if (!catRes.ok) return [];
     const catHtml = await catRes.text();
 
-    const seasonHint = detectAnimeSeasonFromTitles(cleanTitles);
+    const detectedSeason = detectAnimeSeasonFromTitles(cleanTitles);
+    const seasonHint = params.season && params.season > 1 ? params.season : detectedSeason;
     const panels = listCandidatePanels(
       catHtml,
       seasonHint,
@@ -537,11 +539,14 @@ function buildVostfreePlayerUrl(playerClass: string, contentId: string): string 
 export async function resolveVostfreeEmbeds(params: {
   titles: (string | null | undefined)[];
   episode: number;
+  season?: number | undefined;
   variant: "vf" | "vostfr";
   isMovie?: boolean;
 }): Promise<ProbeableEmbed[]> {
   const cleanTitles = params.titles.map((t) => t?.trim() ?? "").filter((t) => t.length >= 2);
   if (cleanTitles.length === 0) return [];
+  const detectedSeason = detectAnimeSeasonFromTitles(cleanTitles);
+  const seasonHint = params.season && params.season > 1 ? params.season : detectedSeason;
 
   const searchTerms: string[] = [];
   const seenTerms = new Set<string>();
@@ -607,6 +612,16 @@ export async function resolveVostfreeEmbeds(params: {
 
         const cleanCandTitle = hit.title.replace(/\b(vf|vostfr|french)\b/gi, "").trim();
         let score = scoreCatalogMatch(cleanCandTitle, searchTerms);
+        if (seasonHint > 1) {
+          if (new RegExp(`\\b(?:saison|season)\\s*0*${seasonHint}\\b`, "i").test(hay)) {
+            score += 140;
+          } else {
+            const otherSeason = /\b(?:saison|season)\s*0*(\d+)\b/i.exec(hay)?.[1];
+            if (otherSeason && Number(otherSeason) !== seasonHint) {
+              score -= 120;
+            }
+          }
+        }
         if (params.isMovie && isMovieHit) score += 120;
         if (!params.isMovie && isMovieHit) score -= 220;
         candidates.push({ url: hit.url, title: hit.title, isVf, score });
@@ -688,6 +703,7 @@ export async function resolveVostfreeEmbeds(params: {
 export async function resolveFrenchAnimeSources(params: {
   titles: (string | null | undefined)[];
   episode: number;
+  season?: number | undefined;
   variant: "vf" | "vostfr";
   isMovie?: boolean;
 }): Promise<ProbeableEmbed[]> {

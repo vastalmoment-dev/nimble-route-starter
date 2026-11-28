@@ -311,9 +311,11 @@ export default function VideoPlayer({
   );
 
   useEffect(() => {
+    const v = videoRef.current;
+    const preservedTime = v && v.currentTime > 1 ? v.currentTime : null;
     setReloadNonce(0);
     setSwitchingMessage(null);
-    resumeOverrideRef.current = null;
+    resumeOverrideRef.current = preservedTime;
     setIntroDismissed(false);
     setUpNextIn(null);
     setEndedManual(false);
@@ -1106,7 +1108,11 @@ export default function VideoPlayer({
             setMuted(e.currentTarget.muted);
           }}
           onEnded={(e) => {
-            onProgressRef.current?.(0, e.currentTarget.duration || 0);
+            const d = e.currentTarget.duration || 0;
+            const t = e.currentTarget.currentTime || 0;
+            if (d > 5 && t >= d - 5) {
+              onProgressRef.current?.(0, d);
+            }
             if (!onNext) return;
             if (autoNext) setUpNextIn(3);
             else setEndedManual(true);

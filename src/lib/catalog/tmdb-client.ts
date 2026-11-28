@@ -9,8 +9,8 @@ import {
 } from "./tmdb-shared";
 import type { MediaDetail, MediaItem } from "./types";
 
-const TMDB_LOCAL_CACHE_MS = 1000 * 60 * 10;
-const TMDB_SWR_MS = 1000 * 60 * 2;
+const TMDB_LOCAL_CACHE_MS = 1000 * 60 * 30;
+const TMDB_SWR_MS = 1000 * 60 * 15;
 
 function getPublicTmdbKey(): string | null {
   try {

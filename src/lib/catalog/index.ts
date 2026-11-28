@@ -21,43 +21,14 @@ import {
 
 type NonAnime = Exclude<SectionId, "anime">;
 
-const SECTION_CACHE_TTL_MS = 1000 * 60 * 2;
-const HOME_CACHE_TTL_MS = 1000 * 60 * 2;
-const DETAIL_CACHE_TTL_MS = 1000 * 60 * 3;
-const SEARCH_CACHE_TTL_MS = 1000 * 60 * 3;
-const TMDB_CACHE_TTL_MS = 1000 * 60 * 3;
-const CATALOG_SWR_MS = 1000 * 60;
+const SECTION_CACHE_TTL_MS = 1000 * 60 * 30;
+const HOME_CACHE_TTL_MS = 1000 * 60 * 30;
+const DETAIL_CACHE_TTL_MS = 1000 * 60 * 30;
+const SEARCH_CACHE_TTL_MS = 1000 * 60 * 30;
+const TMDB_CACHE_TTL_MS = 1000 * 60 * 30;
+const CATALOG_SWR_MS = 1000 * 60 * 15;
 const QUERY_STALE_TIME_MS = 1000 * 60 * 15;
 const QUERY_GC_TIME_MS = 1000 * 60 * 60;
-
-function shouldUseServerCatalog(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    if ((import.meta.env as Record<string, unknown> | undefined)?.["MODE"] === "test") {
-      return false;
-    }
-    return /^https?:/i.test(window.location.href);
-  } catch {
-    return false;
-  }
-}
-
-async function fetchServerCatalogJson<T>(path: string, timeoutMs = 12_000): Promise<T | null> {
-  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
-  try {
-    const res = await fetch(path, {
-      headers: { Accept: "application/json" },
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as T;
-  } catch {
-    return null;
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
 
 async function loadTmdbSection(
   section: NonAnime,
@@ -75,7 +46,7 @@ async function loadTmdbSection(
     `tmdb:section:${section}:${lang}`,
     TMDB_CACHE_TTL_MS,
     () => getTmdbSection({ data: { section, lang } }),
-    { persist: "session", swrMs: CATALOG_SWR_MS },
+    { persist: "local", swrMs: CATALOG_SWR_MS },
   );
 }
 
@@ -86,7 +57,7 @@ async function loadTmdbDetail(id: string, lang: SiteLanguage): Promise<MediaDeta
     `tmdb:detail:${id}:${lang}`,
     TMDB_CACHE_TTL_MS,
     () => getTmdbDetail({ data: { id, lang } }),
-    { persist: "session", swrMs: CATALOG_SWR_MS },
+    { persist: "local", swrMs: CATALOG_SWR_MS },
   );
 }
 
@@ -207,22 +178,10 @@ export function loadSection(
   lang: SiteLanguage = "en",
 ): Promise<SectionCatalog> {
   const key = `catalog:section:${section}:${lang}`;
-  return cachedAsync(
-    key,
-    SECTION_CACHE_TTL_MS,
-    async () => {
-      if (shouldUseServerCatalog()) {
-        const remote = await fetchServerCatalogJson<SectionCatalog>(
-          `/api/catalog/section?section=${encodeURIComponent(section)}&lang=${lang}`,
-        );
-        if (remote && Array.isArray(remote.items) && remote.items.length > 0) {
-          return remote;
-        }
-      }
-      return computeSectionCatalog(section, lang);
-    },
-    { persist: "session", swrMs: CATALOG_SWR_MS },
-  );
+  return cachedAsync(key, SECTION_CACHE_TTL_MS, () => computeSectionCatalog(section, lang), {
+    persist: "local",
+    swrMs: CATALOG_SWR_MS,
+  });
 }
 
 const settle = <T>(p: Promise<T>) =>
@@ -323,23 +282,10 @@ export async function computeHomeCatalog(
 }
 
 export async function loadHome(lang: SiteLanguage = "en"): Promise<SectionCatalog> {
-  return cachedAsync(
-    `catalog:home:${lang}`,
-    HOME_CACHE_TTL_MS,
-    async () => {
-      if (shouldUseServerCatalog()) {
-        const remote = await fetchServerCatalogJson<SectionCatalog>(
-          `/api/catalog/home?lang=${lang}`,
-          15_000,
-        );
-        if (remote && Array.isArray(remote.items) && remote.items.length > 0) {
-          return remote;
-        }
-      }
-      return computeHomeCatalog(lang);
-    },
-    { persist: "session", swrMs: CATALOG_SWR_MS },
-  );
+  return cachedAsync(`catalog:home:${lang}`, HOME_CACHE_TTL_MS, () => computeHomeCatalog(lang), {
+    persist: "local",
+    swrMs: CATALOG_SWR_MS,
+  });
 }
 
 export function isOngoingMediaDetail(
@@ -377,9 +323,9 @@ export async function loadDetail(
       return detail;
     },
     {
-      persist: "session",
-      swrMs: 1000 * 45,
-      dynamicTtlMs: (detail) => (isOngoingMediaDetail(detail) ? 60_000 : undefined),
+      persist: "local",
+      swrMs: CATALOG_SWR_MS,
+      dynamicTtlMs: (detail) => (isOngoingMediaDetail(detail) ? 1000 * 60 * 5 : undefined),
     },
   );
 }
@@ -405,18 +351,8 @@ export async function searchAll(q: string, lang: SiteLanguage = "en"): Promise<M
   return cachedAsync(
     `catalog:search:${lang}:${term.toLowerCase()}`,
     SEARCH_CACHE_TTL_MS,
-    async () => {
-      if (shouldUseServerCatalog()) {
-        const remote = await fetchServerCatalogJson<MediaItem[]>(
-          `/api/catalog/search?q=${encodeURIComponent(term)}&lang=${lang}`,
-        );
-        if (Array.isArray(remote) && remote.length > 0) {
-          return remote;
-        }
-      }
-      return computeSearchCatalog(term, lang);
-    },
-    { persist: "session", swrMs: CATALOG_SWR_MS },
+    () => computeSearchCatalog(term, lang),
+    { persist: "local", swrMs: CATALOG_SWR_MS },
   );
 }
 

@@ -148,4 +148,45 @@ describe("VideoPlayer Skip Intro & Auto-Play Next Episode", () => {
     fireEvent.click(screen.getByRole("button", { name: /play next/i }));
     expect(onNext).toHaveBeenCalledTimes(1);
   });
+
+  it("preserves current playback timestamp when stream object reference updates mid-playback", () => {
+    const { container, rerender } = render(
+      <VideoPlayer
+        stream={{
+          url: "https://example.com/movie.mp4",
+          type: "mp4",
+          provider: "SHADOW Stream",
+          isDemo: false,
+        }}
+        title="Miraculous"
+        subtitle="Episode 1"
+        initialTime={0}
+        onBack={() => {}}
+      />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video, "duration", { configurable: true, value: 1400 });
+    fireEvent(video, new Event("canplay"));
+    video.currentTime = 325;
+    fireEvent(video, new Event("timeupdate"));
+
+    rerender(
+      <VideoPlayer
+        stream={{
+          url: "https://example.com/movie-refreshed.mp4",
+          type: "mp4",
+          provider: "SHADOW Stream",
+          isDemo: false,
+        }}
+        title="Miraculous"
+        subtitle="Episode 1"
+        initialTime={0}
+        onBack={() => {}}
+      />,
+    );
+
+    fireEvent(video, new Event("canplay"));
+    expect(video.currentTime).toBe(325);
+  });
 });

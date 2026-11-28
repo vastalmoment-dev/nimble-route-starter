@@ -22,6 +22,7 @@ describe("Cloudflare Worker optimization & edge caching", () => {
     const defaults = router.options.context.queryClient.getDefaultOptions();
     expect(defaults.queries?.staleTime).toBe(1000 * 60 * 15);
     expect(defaults.queries?.gcTime).toBe(1000 * 60 * 60);
+    expect(defaults.queries?.refetchOnWindowFocus).toBe(false);
 
     const opts = sectionQuery("anime", "fr");
     expect(opts.staleTime).toBe(1000 * 60 * 15);
@@ -155,12 +156,19 @@ describe("Cloudflare Worker optimization & edge caching", () => {
   });
 
   it("sets Cloudflare edge Cache-Control headers on GET /_serverFn/* while preserving no-store on CBZ downloads", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
+      if (url.includes("images.metahub.space")) {
+        return new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
+          status: 200,
+          headers: { "Content-Type": "image/jpeg" },
+        });
+      }
+      return new Response(JSON.stringify({ metas: [] }), {
         status: 200,
-        headers: { "Content-Type": "image/jpeg" },
-      }),
-    );
+        headers: { "Content-Type": "application/json" },
+      });
+    });
 
     // /api/manga/download returns no-store when upstream metadata/chapter fails or succeeds; test invalid request vs cache policy
     const badDownload = await serverEntry.fetch(
@@ -181,6 +189,17 @@ describe("Cloudflare Worker optimization & edge caching", () => {
     );
     expect(imgRes.status).toBe(200);
     expect(imgRes.headers.get("Cache-Control")).toBe("public, max-age=86400, s-maxage=86400");
+
+    // Verify /api/catalog/section sets global CDN edge caching headers
+    const catalogRes = await serverEntry.fetch(
+      new Request("http://localhost/api/catalog/section?section=hollywood&lang=en"),
+      {},
+      {},
+    );
+    expect(catalogRes.status).toBe(200);
+    expect(catalogRes.headers.get("Cache-Control")).toBe(
+      "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400",
+    );
   });
 
   it("warms static route JS chunks once per route with zero fetch/Worker calls", () => {

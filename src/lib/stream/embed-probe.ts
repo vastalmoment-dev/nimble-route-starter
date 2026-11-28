@@ -18,15 +18,17 @@ function blocksFraming(res: Response): boolean {
   return false;
 }
 
-function looksLikeUnavailableHtml(text: string): boolean {
+function looksLikeEdgeChallengeHtml(text: string): boolean {
   const lower = text.slice(0, 16000).toLowerCase();
-  if (
+  return (
     lower.includes("just a moment") ||
     lower.includes("cf-browser-verification") ||
     lower.includes("attention required")
-  ) {
-    return true;
-  }
+  );
+}
+
+function looksPermanentlyUnavailableHtml(text: string): boolean {
+  const lower = text.slice(0, 16000).toLowerCase();
   if (
     lower.includes("sandbox not allowed") ||
     lower.includes("sandbox is not allowed") ||
@@ -59,7 +61,7 @@ function looksLikeUnavailableHtml(text: string): boolean {
   }
   const titleMatch = /<title[^>]*>([^<]{0,200})<\/title>/i.exec(lower)?.[1] ?? "";
   if (
-    /\b(404|410|not found|page introuvable|media unavailable|video unavailable|forbidden|file not found)\b/i.test(
+    /\b(404|410|not found|page introuvable|media unavailable|video unavailable|file not found)\b/i.test(
       titleMatch,
     ) ||
     /^error\s*[-–|]/i.test(titleMatch.trim())
@@ -67,6 +69,10 @@ function looksLikeUnavailableHtml(text: string): boolean {
     return true;
   }
   return false;
+}
+
+function looksLikeUnavailableHtml(text: string): boolean {
+  return looksLikeEdgeChallengeHtml(text) || looksPermanentlyUnavailableHtml(text);
 }
 
 function getProbeReferer(rawUrl: string): string | undefined {
@@ -78,6 +84,33 @@ function getProbeReferer(rawUrl: string): string | undefined {
     return `${parsed.origin}/`;
   } catch {
     return undefined;
+  }
+}
+
+export type EmbedProbeStatus = "ok" | "blocked_or_timeout" | "unavailable";
+
+export async function classifyEmbedProbe(url: string, timeoutMs = 2600): Promise<EmbedProbeStatus> {
+  try {
+    const referer = getProbeReferer(url);
+    const res = await fetch(url, {
+      headers: {
+        "User-Agent": BROWSER_UA,
+        ...(referer ? { Referer: referer } : {}),
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "en-US,en;q=0.9,fr;q=0.8",
+      },
+      redirect: "follow",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status === 404 || res.status === 410) return "unavailable";
+    if (!res.ok) return "blocked_or_timeout";
+    if (blocksFraming(res)) return "unavailable";
+    const text = await res.text();
+    if (looksPermanentlyUnavailableHtml(text)) return "unavailable";
+    if (text.length < 120 || looksLikeEdgeChallengeHtml(text)) return "blocked_or_timeout";
+    return "ok";
+  } catch {
+    return "blocked_or_timeout";
   }
 }
 
@@ -130,4 +163,38 @@ export async function filterAvailableEmbeds<T extends ProbeableEmbed>(
     return working;
   }
   return [...results, ...tail];
+}
+
+/**
+ * Probes candidate embed servers in parallel, dropping ONLY confirmed unavailable targets
+ * (404/410, X-Frame-Options/CSP blocks, sandbox blockers, deleted/restricted notices).
+ * Servers returning 403/429/5xx, Cloudflare JS challenges, or datacenter timeouts are kept in their
+ * original priority order (`available: false`) so client iframes still load preferred players like bingeapi.st / frembed.
+ */
+export async function filterAndRankEmbeds<T extends ProbeableEmbed>(
+  embeds: T[],
+  maxProbe = 10,
+): Promise<(T & { available: boolean })[]> {
+  if (embeds.length === 0) return [];
+  const head = embeds.slice(0, maxProbe);
+  const tail = embeds.slice(maxProbe).map((e) => ({ ...e, available: false }));
+
+  const probed = await Promise.all(
+    head.map(async (item) => {
+      const status = await classifyEmbedProbe(item.url);
+      return { item, status };
+    }),
+  );
+
+  const survivingHead = probed
+    .filter((p) => p.status !== "unavailable")
+    .map((p) => ({
+      ...p.item,
+      available: p.status === "ok",
+    }));
+
+  if (survivingHead.length > 0 || tail.length > 0) {
+    return [...survivingHead, ...tail];
+  }
+  return embeds.map((e) => ({ ...e, available: false }));
 }

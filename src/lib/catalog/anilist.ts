@@ -175,7 +175,7 @@ const shelfQuery = (alias: string, args: string) =>
 export async function fetchAnimeShelves(lang: SiteLanguage = "en") {
   return cachedAsync(
     `anilist:shelves:${lang}`,
-    1000 * 60 * 2,
+    1000 * 60 * 30,
     async () => {
       const nowSec = Math.floor(Date.now() / 1000);
       const query = `query {
@@ -243,7 +243,7 @@ export async function fetchAnimeShelves(lang: SiteLanguage = "en") {
         top: map("top"),
       };
     },
-    { persist: "local", swrMs: 1000 * 60 },
+    { persist: "local", swrMs: 1000 * 60 * 15 },
   );
 }
 
@@ -273,7 +273,7 @@ export async function fetchAllAnimePage({
   const q = search?.trim() ?? "";
   return cachedAsync(
     `anilist:page:${lang}:${sort}:${page}:${perPage}:${q.toLowerCase()}`,
-    1000 * 60 * 3,
+    1000 * 60 * 30,
     async () => {
       const data = await gql<{
         Page: {
@@ -303,14 +303,14 @@ export async function fetchAllAnimePage({
         total: data.Page.pageInfo.total,
       };
     },
-    { persist: "local", swrMs: 1000 * 90 },
+    { persist: "local", swrMs: 1000 * 60 * 15 },
   );
 }
 
 export async function searchAnime(search: string, lang: SiteLanguage = "en"): Promise<MediaItem[]> {
   return cachedAsync(
     `anilist:search:${lang}:${search.trim().toLowerCase()}`,
-    1000 * 60 * 3,
+    1000 * 60 * 30,
     async () => {
       const data = await gql<{ Page: { media: AniMedia[] } }>(
         `query ($search: String) { Page(perPage: 36) { media(type: ANIME, isAdult: false, search: $search, sort: SEARCH_MATCH) { ${MEDIA_FIELDS} } } }`,
@@ -318,7 +318,7 @@ export async function searchAnime(search: string, lang: SiteLanguage = "en"): Pr
       );
       return data.Page.media.map((m) => mapAniMedia(m, undefined, lang));
     },
-    { persist: "local", swrMs: 1000 * 90 },
+    { persist: "local", swrMs: 1000 * 60 * 15 },
   );
 }
 
@@ -479,7 +479,7 @@ export async function fetchAnimeDetail(
   let nextAiringTtlCap: number | undefined;
   return cachedAsync(
     `anilist:detail:${lang}:${id}`,
-    1000 * 60 * 15,
+    1000 * 60 * 30,
     async () => {
       type R = {
         Media: AniMedia & {
@@ -581,14 +581,14 @@ export async function fetchAnimeDetail(
     },
     {
       persist: "local",
-      swrMs: 1000 * 45,
+      swrMs: 1000 * 60 * 15,
       dynamicTtlMs: (detail) => {
         const isReleasing =
           detail.status === "releasing" ||
           detail.status === "en cours" ||
           (detail.relations?.some((r) => r.status === "releasing") ?? false);
         if (isReleasing) {
-          return nextAiringTtlCap ?? 90_000;
+          return nextAiringTtlCap ?? 1000 * 60 * 5;
         }
         return undefined;
       },

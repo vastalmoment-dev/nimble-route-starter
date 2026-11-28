@@ -13,7 +13,7 @@ import {
   type MegaplayExtractionResult,
 } from "./anime-fr";
 import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "./animotvslash";
-import { filterAvailableEmbeds, probeSingleEmbed } from "./embed-probe";
+import { filterAndRankEmbeds, probeSingleEmbed } from "./embed-probe";
 import { signMediaProxyUrl } from "./media-proxy";
 import {
   inferStreamType,
@@ -194,6 +194,7 @@ const StreamInputSchema = z.object({
   anilistId: z.string().regex(/^\d+$/),
   malId: z.number().int().positive().nullable().optional(),
   episode: z.number().int().min(1).max(5000),
+  season: z.number().int().min(1).max(100).optional(),
   audio: z.enum(["sub", "dub"]).default("sub"),
   lang: z.enum(["en", "fr"]).default("en"),
   isMovie: z.boolean().optional(),
@@ -362,6 +363,7 @@ export async function resolveAnimeStream(
       const vfEmbeds = await resolveFrenchAnimeSources({
         titles,
         episode: data.episode,
+        season: data.season,
         variant: "vf",
         isMovie: Boolean(data.isMovie || ext.isMovie),
       });
@@ -404,6 +406,7 @@ export async function resolveAnimeStream(
             resolveFrenchAnimeSources({
               titles: [...titles, ext?.frTitle],
               episode: data.episode,
+              season: data.season,
               variant: "vostfr",
               isMovie: Boolean(data.isMovie || ext?.isMovie),
             }),
@@ -553,23 +556,20 @@ export async function resolveAnimeStream(
       embedAlreadyKnown.set(megaplayUrl, megaplayResult.embedAlive);
     }
     const embedsToProbe = baseEmbeds.filter((e) => !embedAlreadyKnown.has(e.url));
-    const probedOtherEmbeds = await filterAvailableEmbeds(embedsToProbe);
+    const probedOtherEmbeds = await filterAndRankEmbeds(embedsToProbe);
     const probedBaseEmbeds = baseEmbeds
       .map((e) => {
         if (embedAlreadyKnown.has(e.url)) {
           return { ...e, available: embedAlreadyKnown.get(e.url)! };
         }
-        return (
-          probedOtherEmbeds.find((p) => p.url === e.url) ?? {
-            ...e,
-            available: false,
-          }
-        );
+        return probedOtherEmbeds.find((p) => p.url === e.url) ?? null;
       })
-      .filter((e) => e.available || probedOtherEmbeds.every((p) => !p.available));
+      .filter((e): e is AnimeEmbedFallback & { available: boolean } => e !== null);
 
-    const workingBaseEmbeds = probedBaseEmbeds.filter((e) => e.available);
-    const resolvedBaseEmbeds = workingBaseEmbeds.length > 0 ? workingBaseEmbeds : probedBaseEmbeds;
+    const resolvedBaseEmbeds =
+      probedBaseEmbeds.length > 0
+        ? probedBaseEmbeds
+        : baseEmbeds.map((e) => ({ ...e, available: false }));
 
     const isSandboxBlockedHost =
       Boolean(upstreamEmbedUrl) &&
@@ -755,7 +755,7 @@ export async function resolveAnimeStream(
 
     // Attach French subtitles for BOTH French SUB (VOSTFR) AND French DUB-to-EN-dub fallback!
     if (data.lang === "fr" && !subtitles.some(isFrenchTrack) && ext?.imdbId) {
-      const season = detectAnimeSeasonFromTitles([...titles, ext.frTitle]);
+      const season = data.season ?? detectAnimeSeasonFromTitles([...titles, ext.frTitle]);
       const frSubs = await fetchFrenchOpenSubtitles({
         imdbId: ext.imdbId,
         episode: data.episode,
@@ -773,7 +773,7 @@ export async function resolveAnimeStream(
 
     // In English mode (both SUB and DUB), ensure English subtitles exist via OpenSubtitles backup if upstream omitted them.
     if (data.lang === "en" && !subtitles.some(isEnglishTrack) && ext?.imdbId) {
-      const season = detectAnimeSeasonFromTitles(titles);
+      const season = data.season ?? detectAnimeSeasonFromTitles(titles);
       const enSubs = await fetchEnglishOpenSubtitles({
         imdbId: ext.imdbId,
         episode: data.episode,
@@ -808,7 +808,7 @@ export async function resolveAnimeStream(
     };
   } catch (error) {
     console.error("Anime stream lookup failed", error);
-    const probedBaseEmbeds = await filterAvailableEmbeds(baseEmbeds).catch(() => baseEmbeds);
+    const probedBaseEmbeds = await filterAndRankEmbeds(baseEmbeds).catch(() => baseEmbeds);
     return {
       ok: false,
       streamUrl: null,
