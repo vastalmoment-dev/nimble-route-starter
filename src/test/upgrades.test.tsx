@@ -182,7 +182,7 @@ describe("Adsterra script placement", () => {
 
     rerender(<AdsterraScript enabled={true} />);
     act(() => {
-      vi.advanceTimersByTime(6_000);
+      vi.advanceTimersByTime(2_000);
     });
     const script = document.getElementById("shadow-adsterra-loader");
     expect(script).toBeTruthy();
@@ -205,6 +205,28 @@ describe("Adsterra script placement", () => {
     expect(srcDoc).toContain("https://bauval.org/22/2a31814008f1846b736fd03f471f4beb");
     expect(srcDoc).toContain('"width":160');
     expect(srcDoc).toContain('"height":300');
+  });
+
+  it("renders the Bauval native banner in a modern dismissible card isolated without top-navigation", () => {
+    const { container } = render(<AdSlot slot="native" compact />);
+    const aside = container.querySelector('aside[data-ad-slot="native"]');
+    expect(aside).toBeTruthy();
+    const iframe = aside?.querySelector("iframe");
+    expect(iframe).toBeTruthy();
+    expect(iframe?.getAttribute("loading")).toBe("eager");
+    const sandbox = iframe?.getAttribute("sandbox") ?? "";
+    expect(sandbox).toContain("allow-scripts");
+    expect(sandbox).toContain("allow-popups");
+    expect(sandbox).not.toContain("allow-top-navigation");
+    const srcDoc = iframe?.getAttribute("srcdoc") ?? "";
+    expect(srcDoc).toContain('<base target="_blank" rel="noopener noreferrer">');
+    expect(srcDoc).toContain('<div id="container-2ee47ea27cf3ea2e4c24efd6cf7dacdd"></div>');
+    expect(srcDoc).toContain("https://bauval.org/21/2ee47ea27cf3ea2e4c24efd6cf7dacdd");
+    expect(srcDoc).toContain('fetchpriority="high"');
+
+    const hideBtn = screen.getByRole("button", { name: /hide advertisement/i });
+    fireEvent.click(hideBtn);
+    expect(container.querySelector('aside[data-ad-slot="native"]')).toBeNull();
   });
 });
 

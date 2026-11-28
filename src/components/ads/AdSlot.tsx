@@ -1,18 +1,44 @@
+import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { AD_SLOTS, adsterraDocument, BAUVAL_SIDEBAR_BANNER, type AdSlotId } from "@/lib/ads/config";
+import {
+  AD_SLOTS,
+  adsterraDocument,
+  BAUVAL_NATIVE_BANNER,
+  BAUVAL_SIDEBAR_BANNER,
+  nativeBannerDocument,
+  type AdSlotId,
+} from "@/lib/ads/config";
 import { PROMO_BANNERS } from "@/lib/promo/banners";
 import { cn } from "@/lib/utils";
 
+const AD_IFRAME_SANDBOX =
+  "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
+
 /**
  * Renders the isolated 160x300 Bauval banner script inside `sidebar` vertical slots,
+ * the modern sandboxed native banner card for `native` slots,
  * and the partner promo card for wide leaderboard / rectangle slots.
  */
-export function AdSlot({ slot, className }: { slot: AdSlotId; className?: string }) {
+export function AdSlot({
+  slot,
+  className,
+  compact = false,
+}: {
+  slot: AdSlotId;
+  className?: string;
+  compact?: boolean;
+}) {
   const cfg = AD_SLOTS[slot];
   const promo = PROMO_BANNERS[0]!;
   const [copied, setCopied] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [nearViewport, setNearViewport] = useState(false);
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const [nativeHeight, setNativeHeight] = useState<number>(compact ? 140 : cfg.height);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nativeContainerRef = useRef<HTMLElement | null>(null);
+  const nativeIframeRef = useRef<HTMLIFrameElement | null>(null);
   const wide = cfg.width > cfg.height * 2;
 
   useEffect(() => {
@@ -21,6 +47,54 @@ export function AdSlot({ slot, className }: { slot: AdSlotId; className?: string
       if (timerRef.current) clearTimeout(timerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (slot !== "native") return;
+    if (typeof IntersectionObserver === "undefined") {
+      setNearViewport(true);
+      return;
+    }
+    const el = nativeContainerRef.current;
+    if (!el) {
+      setNearViewport(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNearViewport(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [slot, dismissed]);
+
+  useEffect(() => {
+    if (slot !== "native") return;
+    const onMessage = (event: MessageEvent) => {
+      if (
+        nativeIframeRef.current?.contentWindow &&
+        event.source &&
+        event.source !== nativeIframeRef.current.contentWindow
+      ) {
+        return;
+      }
+      const data = event.data as { type?: string; id?: string; height?: number } | null;
+      if (
+        data?.type === "shadow-native-ad-resize" &&
+        data.id === BAUVAL_NATIVE_BANNER.containerId &&
+        typeof data.height === "number" &&
+        Number.isFinite(data.height)
+      ) {
+        setNativeHeight(Math.max(110, Math.min(compact ? 260 : 360, Math.ceil(data.height))));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [slot, compact]);
 
   if (slot === "sidebar") {
     return (
@@ -45,9 +119,74 @@ export function AdSlot({ slot, className }: { slot: AdSlotId; className?: string
             width={cfg.width}
             height={cfg.height}
             scrolling="no"
+            sandbox={AD_IFRAME_SANDBOX}
             className="block size-full border-0 bg-transparent"
           />
         )}
+      </aside>
+    );
+  }
+
+  if (slot === "native") {
+    if (dismissed) return null;
+    const shouldRenderFrame = mounted && nearViewport;
+    return (
+      <aside
+        ref={nativeContainerRef}
+        data-ad-slot={slot}
+        aria-label="Sponsored advertisement"
+        className={cn(
+          "overflow-hidden rounded-2xl border border-foreground/10 bg-surface/85 shadow-card backdrop-blur-sm",
+          className,
+        )}
+      >
+        <div
+          className={cn(
+            "flex items-center justify-between gap-2 border-b border-foreground/10 bg-background/40",
+            compact ? "px-3 py-1.5" : "px-4 py-2",
+          )}
+        >
+          <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+            Sponsored · 18+
+          </span>
+          <button
+            type="button"
+            onClick={() => setDismissed(true)}
+            aria-label="Hide advertisement"
+            className="inline-flex min-h-[32px] items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:bg-foreground/10 hover:text-foreground"
+          >
+            <X className="size-3.5" />
+            <span>Hide</span>
+          </button>
+        </div>
+        <div className={cn("relative", compact ? "p-2.5 sm:p-3" : "p-3 sm:p-4")}>
+          {!iframeLoaded && (
+            <div
+              aria-hidden="true"
+              style={{ height: nativeHeight }}
+              className="w-full rounded-xl skeleton-shimmer"
+            />
+          )}
+          {shouldRenderFrame && (
+            <iframe
+              ref={nativeIframeRef}
+              title={cfg.label}
+              srcDoc={nativeBannerDocument(
+                BAUVAL_NATIVE_BANNER.containerId,
+                BAUVAL_NATIVE_BANNER.scriptSrc,
+              )}
+              sandbox={AD_IFRAME_SANDBOX}
+              loading="eager"
+              referrerPolicy="no-referrer-when-downgrade"
+              onLoad={() => setIframeLoaded(true)}
+              style={{ height: nativeHeight }}
+              className={cn(
+                "block w-full border-0 bg-transparent transition-[height,opacity] duration-200",
+                !iframeLoaded && "pointer-events-none absolute inset-0 opacity-0",
+              )}
+            />
+          )}
+        </div>
       </aside>
     );
   }

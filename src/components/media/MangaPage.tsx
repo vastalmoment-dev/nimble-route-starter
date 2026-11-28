@@ -630,6 +630,9 @@ export function MangaPage() {
           <div className="mt-8 flex justify-center lg:hidden">
             <AdSlot slot="sidebar" />
           </div>
+          <div className="mt-8">
+            <AdSlot slot="native" />
+          </div>
         </>
       )}
 

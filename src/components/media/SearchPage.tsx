@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Loader2, SearchX } from "lucide-react";
 import { useMemo, type ReactNode } from "react";
+import { AdSlot } from "@/components/ads/AdSlot";
 import { GenreChips } from "@/components/media/GenreChips";
 import { LanguageToggle } from "@/components/media/LanguageToggle";
 import { MediaCard, MediaCardSkeleton } from "@/components/media/MediaCard";
@@ -95,11 +96,21 @@ export function SearchPage({ q: rawQ, genres: rawGenresProp }: SearchPageProps) 
           ))}
         </Grid>
       ) : results.length ? (
-        <Grid>
-          {results.map((item) => (
-            <MediaCard key={item.key} item={item} />
-          ))}
-        </Grid>
+        <>
+          <Grid>
+            {results.slice(0, 18).map((item) => (
+              <MediaCard key={item.key} item={item} />
+            ))}
+          </Grid>
+          {results.length >= 6 && <AdSlot slot="native" className="my-8" />}
+          {results.length > 18 && (
+            <Grid>
+              {results.slice(18).map((item) => (
+                <MediaCard key={item.key} item={item} />
+              ))}
+            </Grid>
+          )}
+        </>
       ) : (
         <div className="flex flex-col items-center gap-3 py-24 text-center text-muted-foreground">
           <SearchX className="size-10" />

@@ -6,6 +6,7 @@ import { filterByGenres, type GenreChipId } from "@/lib/catalog";
 import { fetchAllAnimePage, type AnimeBrowseSort } from "@/lib/catalog/anilist";
 import { useT, type TranslationKey } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import { AdSlot } from "@/components/ads/AdSlot";
 import { MediaCard, MediaCardSkeleton } from "./MediaCard";
 
 const SORTS: { id: AnimeBrowseSort; labelKey: TranslationKey }[] = [
@@ -99,6 +100,7 @@ export function AnimeCatalogGrid({ genres }: { genres: GenreChipId[] }) {
               <MediaCard key={item.key} item={item} />
             ))}
           </div>
+          {items.length >= 12 && <AdSlot slot="native" />}
           {hasNextPage && (
             <div className="flex justify-center pt-4">
               <Button

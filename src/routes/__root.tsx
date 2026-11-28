@@ -144,7 +144,8 @@ function RootComponent() {
   // The player owns the whole screen; every other page sits inside the app shell.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isPlayer = pathname.startsWith("/watch/");
-  const isAnime = pathname.startsWith("/anime");
+  const showFloatingPromo =
+    !isPlayer && !pathname.startsWith("/policy") && !pathname.startsWith("/settings");
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -164,7 +165,7 @@ function RootComponent() {
           {/* Polite delayed ads while browsing; never loaded inside the active /watch/* player. */}
           <AdsterraScript enabled={!isPlayer} />
           <Suspense fallback={null}>
-            {isAnime && !isPlayer && <LazyFloatingPromo />}
+            {showFloatingPromo && <LazyFloatingPromo />}
             <LazyDownloadsTray />
           </Suspense>
         </WatchNavigationProvider>

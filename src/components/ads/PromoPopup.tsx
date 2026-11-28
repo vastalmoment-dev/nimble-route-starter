@@ -172,7 +172,7 @@ export function FloatingPromo() {
         type="button"
         onClick={() => setMin(false)}
         aria-label={`Show ${promo.partner} offer`}
-        className="fixed right-0 top-1/2 z-40 -translate-y-1/2 rounded-l-lg bg-brand-gradient px-1.5 py-3 text-[11px] font-bold text-primary-foreground [writing-mode:vertical-rl]"
+        className="fixed right-0 top-1/2 z-40 hidden -translate-y-1/2 rounded-l-lg bg-brand-gradient px-1.5 py-3 text-[11px] font-bold text-primary-foreground [writing-mode:vertical-rl] md:block"
       >
         {promo.code}
       </button>
@@ -181,7 +181,7 @@ export function FloatingPromo() {
   return (
     <aside
       aria-label={`Sponsored: ${promo.partner}`}
-      className="fixed bottom-4 right-4 z-40 w-48 rounded-xl bg-brand-gradient p-px shadow-glow animate-in slide-in-from-right"
+      className="fixed bottom-4 right-4 z-40 hidden w-48 rounded-xl bg-brand-gradient p-px shadow-glow animate-in slide-in-from-right md:block"
     >
       <div className="relative space-y-2 rounded-[calc(0.75rem-1px)] bg-card p-2.5">
         <button

@@ -149,9 +149,9 @@ export function SectionPage({
             <Fragment key={shelf.id}>
               <Shelf title={shelf.title} items={shelf.items} />
               {i === 0 && <PromoBanner />}
-              {i === 1 && (
-                <div className="hidden justify-center px-4 md:flex">
-                  <AdSlot slot="leaderboard" />
+              {(i === 1 || (i === 4 && shelves.length > 4)) && (
+                <div className="px-4 sm:px-8 lg:px-12">
+                  <AdSlot slot="native" />
                 </div>
               )}
             </Fragment>

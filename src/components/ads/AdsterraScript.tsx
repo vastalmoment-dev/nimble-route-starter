@@ -20,7 +20,7 @@ export function AdsterraScript({ enabled }: { enabled: boolean }) {
       script.async = true;
       script.src = ADSTERRA_SRC;
       document.body.appendChild(script);
-    }, 5500);
+    }, 1500);
 
     return () => window.clearTimeout(timer);
   }, [enabled]);
