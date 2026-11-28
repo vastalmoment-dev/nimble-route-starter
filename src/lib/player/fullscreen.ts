@@ -103,29 +103,56 @@ export function useLandscapeFullscreen(
   containerRef: RefObject<HTMLElement | null>,
   videoRef?: RefObject<HTMLVideoElement | null>,
 ) {
-  const [fullscreen, setFullscreen] = useState(false);
+  const [nativeFullscreen, setNativeFullscreen] = useState(false);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
+
+  const fullscreen = nativeFullscreen || pseudoFullscreen;
 
   const toggleFullscreen = useCallback(async () => {
     if (getFullscreenElement()) {
+      setPseudoFullscreen(false);
       await exitLandscapeFullscreen();
       return;
     }
-    await enterLandscapeFullscreen(containerRef.current, videoRef?.current);
-  }, [containerRef, videoRef]);
+    if (pseudoFullscreen) {
+      setPseudoFullscreen(false);
+      unlockScreenOrientation();
+      return;
+    }
+    const entered = await enterLandscapeFullscreen(containerRef.current, videoRef?.current);
+    if (!entered) {
+      setPseudoFullscreen(true);
+      await lockLandscapeScreenOrientation();
+    }
+  }, [containerRef, pseudoFullscreen, videoRef]);
+
+  useEffect(() => {
+    if (!pseudoFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPseudoFullscreen(false);
+        unlockScreenOrientation();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pseudoFullscreen]);
 
   useEffect(() => {
     const v = videoRef?.current ?? null;
     const onFs = () => {
       const fs = Boolean(getFullscreenElement());
-      setFullscreen(fs);
+      setNativeFullscreen(fs);
+      if (fs) setPseudoFullscreen(false);
       if (!fs) unlockScreenOrientation();
     };
     const onWebkitBegin = () => {
-      setFullscreen(true);
+      setNativeFullscreen(true);
+      setPseudoFullscreen(false);
       void lockLandscapeScreenOrientation();
     };
     const onWebkitEnd = () => {
-      setFullscreen(false);
+      setNativeFullscreen(false);
       unlockScreenOrientation();
     };
     document.addEventListener("fullscreenchange", onFs);

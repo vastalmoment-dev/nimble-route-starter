@@ -214,6 +214,23 @@ export function buildMediaEmbedFallbacks(params: {
   return out;
 }
 
+const FRENCH_EMBED_HOST_OR_LABEL_RE =
+  /\b(vf|vff|vfq|vostfr|french|fran[cç]ais)\b|frembed\.|fsapi\.|nontongo\./i;
+
+export function prioritizeEmbedsForLanguage<T extends { label: string; url: string }>(
+  embeds: T[],
+  lang: "en" | "fr",
+): T[] {
+  if (lang === "fr") {
+    const frenchFirst = embeds.filter((e) =>
+      FRENCH_EMBED_HOST_OR_LABEL_RE.test(`${e.label} ${e.url}`),
+    );
+    const others = embeds.filter((e) => !FRENCH_EMBED_HOST_OR_LABEL_RE.test(`${e.label} ${e.url}`));
+    return [...frenchFirst, ...others];
+  }
+  return embeds.filter((e) => !/frembed\./i.test(e.url));
+}
+
 async function resolveImdbByTitle(
   title: string,
   mediaType: "movie" | "tv",
@@ -329,24 +346,39 @@ const EXPLICIT_LANG_PATTERNS: { code: string; pattern: RegExp }[] = [
   { code: "kn", pattern: /(?:^|[^a-z])(?:kn|kan|kannada)(?:$|[^a-z])/i },
   { code: "bn", pattern: /(?:^|[^a-z])(?:bn|ben|bengali|bangla)(?:$|[^a-z])/i },
   { code: "mr", pattern: /(?:^|[^a-z])(?:mr|mar|marathi)(?:$|[^a-z])/i },
+  { code: "pa", pattern: /(?:^|[^a-z])(?:pa|pan|punjabi)(?:$|[^a-z])/i },
+  { code: "ur", pattern: /(?:^|[^a-z])(?:ur|urd|urdu)(?:$|[^a-z])/i },
   { code: "ko", pattern: /(?:^|[^a-z])(?:ko|kor|korean|cor[eé]en)(?:$|[^a-z])/i },
   { code: "ja", pattern: /(?:^|[^a-z])(?:ja|jp|jpn|japanese|japonais)(?:$|[^a-z])/i },
   {
     code: "es",
-    pattern: /(?:^|[^a-z])(?:es|esp|spa|spanish|latino|castellano|espagnol)(?:$|[^a-z])/i,
+    pattern:
+      /(?:^|[^a-z])(?:es|esp|spa|spanish|espa[nñ]ol|espanol|latino|latam|lat|castellano|espagnol|mex)(?:$|[^a-z])/i,
   },
   { code: "de", pattern: /(?:^|[^a-z])(?:de|ger|deu|german|deutsch|allemand)(?:$|[^a-z])/i },
   { code: "it", pattern: /(?:^|[^a-z])(?:it|ita|italian|italien)(?:$|[^a-z])/i },
   {
     code: "pt",
-    pattern: /(?:^|[^a-z])(?:pt|por|portuguese|dublado|brasil|portugais)(?:$|[^a-z])/i,
+    pattern:
+      /(?:^|[^a-z])(?:pt|por|ptbr|portuguese|portugu[eê]s|portugues|dublado|brasil|brazil|portugais)(?:$|[^a-z])/i,
   },
   { code: "ru", pattern: /(?:^|[^a-z])(?:ru|rus|russian|russe)(?:$|[^a-z])/i },
+  { code: "pl", pattern: /(?:^|[^a-z])(?:pl|pol|polish|polonais|lektor|napisy)(?:$|[^a-z])/i },
+  { code: "nl", pattern: /(?:^|[^a-z])(?:nl|nld|dut|dutch|n[eé]erlandais)(?:$|[^a-z])/i },
+  { code: "cs", pattern: /(?:^|[^a-z])(?:cs|ces|cze|czech)(?:$|[^a-z])/i },
+  { code: "hu", pattern: /(?:^|[^a-z])(?:hu|hun|hungarian)(?:$|[^a-z])/i },
+  { code: "ro", pattern: /(?:^|[^a-z])(?:ro|ron|rum|romanian)(?:$|[^a-z])/i },
+  { code: "uk", pattern: /(?:^|[^a-z])(?:uk|ukr|ukrainian)(?:$|[^a-z])/i },
+  { code: "el", pattern: /(?:^|[^a-z])(?:el|ell|gre|greek)(?:$|[^a-z])/i },
+  { code: "he", pattern: /(?:^|[^a-z])(?:he|heb|hebrew)(?:$|[^a-z])/i },
+  { code: "fa", pattern: /(?:^|[^a-z])(?:fa|fas|per|persian|farsi)(?:$|[^a-z])/i },
   { code: "ar", pattern: /(?:^|[^a-z])(?:ar|ara|arabic|arabe)(?:$|[^a-z])/i },
   { code: "tr", pattern: /(?:^|[^a-z])(?:tr|tur|turkish|turc)(?:$|[^a-z])/i },
   { code: "th", pattern: /(?:^|[^a-z])(?:th|tha|thai)(?:$|[^a-z])/i },
   { code: "vi", pattern: /(?:^|[^a-z])(?:vi|vie|vietnamese)(?:$|[^a-z])/i },
   { code: "id", pattern: /(?:^|[^a-z])(?:id|ind|indonesian|bahasa)(?:$|[^a-z])/i },
+  { code: "tl", pattern: /(?:^|[^a-z])(?:tl|tgl|tagalog|filipino)(?:$|[^a-z])/i },
+  { code: "ms", pattern: /(?:^|[^a-z])(?:ms|msa|may|malay)(?:$|[^a-z])/i },
   {
     code: "zh",
     pattern: /(?:^|[^a-z])(?:zh|chi|zho|chinese|mandarin|cantonese|chinois)(?:$|[^a-z])/i,
@@ -354,16 +386,45 @@ const EXPLICIT_LANG_PATTERNS: { code: string; pattern: RegExp }[] = [
   { code: "multi", pattern: /(?:^|[^a-z])(?:multi|dual|dual[\s_-]?audio)(?:$|[^a-z])/i },
 ];
 
+function matchExplicitLangField(raw: string): string | null {
+  const sanitized = raw.replace(/\bmulti[\s_-]?subs?(?:titles)?\b/gi, " ").trim();
+  if (!sanitized) return null;
+  for (const entry of EXPLICIT_LANG_PATTERNS) {
+    if (entry.pattern.test(sanitized)) return entry.code;
+  }
+  return null;
+}
+
 export function detectExplicitServerLanguage(
   name: string | undefined,
   lang: string | null | undefined,
 ): string | null {
-  const combined = `${lang ?? ""} ${name ?? ""}`.trim();
-  if (!combined) return null;
-  for (const entry of EXPLICIT_LANG_PATTERNS) {
-    if (entry.pattern.test(combined)) return entry.code;
+  if (lang) {
+    const fromLang = matchExplicitLangField(lang);
+    if (fromLang) return fromLang;
+  }
+  if (name) {
+    const fromName = matchExplicitLangField(name);
+    if (fromName) return fromName;
   }
   return null;
+}
+
+export function extractHlsAudioLanguages(m3u8Text: string): string[] {
+  const langs: string[] = [];
+  const seen = new Set<string>();
+  for (const rawLine of m3u8Text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("#EXT-X-MEDIA:") || !/\bTYPE=AUDIO\b/i.test(line)) continue;
+    const langAttr = /\bLANGUAGE="([^"]+)"/i.exec(line)?.[1] ?? "";
+    const nameAttr = /\bNAME="([^"]+)"/i.exec(line)?.[1] ?? "";
+    const code = detectExplicitServerLanguage(nameAttr, langAttr);
+    if (code && code !== "multi" && !seen.has(code)) {
+      seen.add(code);
+      langs.push(code);
+    }
+  }
+  return langs;
 }
 
 export function allowedExplicitLangs(
@@ -440,7 +501,8 @@ function formatServerLabel(
   const cleaned = (rawLang || "").replace(/[-_]/g, " ").trim();
   const extractedLang =
     cleaned ||
-    (rawName && /-(hindi|english|french|telugu|tamil|korean|spanish)/i.exec(rawName)?.[1]) ||
+    (rawName &&
+      /-(hindi|english|french|telugu|tamil|korean|spanish|espa[nñ]ol)/i.exec(rawName)?.[1]) ||
     "";
   const langTag = extractedLang
     ? extractedLang.charAt(0).toUpperCase() + extractedLang.slice(1).toLowerCase()
@@ -473,7 +535,7 @@ async function verifyPlayableStream(
   rawUrl: string,
   hintType?: string,
   refererOrigin: string = STREAM_ORIGIN,
-): Promise<{ proxiedUrl: string; streamType: StreamType } | null> {
+): Promise<{ proxiedUrl: string; streamType: StreamType; audioLangs: string[] } | null> {
   const streamMatch = /_stream\?id=([a-zA-Z0-9_-]{8,128})/.exec(rawUrl);
   if (streamMatch?.[1]) {
     const checkUrl = `${STREAM_ORIGIN}/_stream?id=${encodeURIComponent(streamMatch[1])}`;
@@ -494,6 +556,7 @@ async function verifyPlayableStream(
       return {
         proxiedUrl: `/api/media/hls?id=${encodeURIComponent(streamMatch[1])}`,
         streamType: "hls",
+        audioLangs: extractHlsAudioLanguages(preview),
       };
     } catch {
       return null;
@@ -531,6 +594,7 @@ async function verifyPlayableStream(
       return {
         proxiedUrl: signMediaProxyUrl(absUrl, `${cleanRefOrigin}/`),
         streamType: "hls",
+        audioLangs: extractHlsAudioLanguages(text),
       };
     }
 
@@ -539,10 +603,21 @@ async function verifyPlayableStream(
     return {
       proxiedUrl: signMediaProxyUrl(absUrl, `${cleanRefOrigin}/`),
       streamType: "mp4",
+      audioLangs: [],
     };
   } catch {
     return null;
   }
+}
+
+function isFrenchOrMultiSource(src: {
+  lang?: string | null | undefined;
+  label?: string | undefined;
+}): boolean {
+  const hay = `${src.lang ?? ""} ${src.label ?? ""}`.toLowerCase();
+  return /(?:^|[^a-z])(?:fr|fre|fra|french|fran[cç]ais|vostfr|vf|vff|vfq|multi)(?:$|[^a-z])/i.test(
+    hay,
+  );
 }
 
 async function resolveFromLookupId(
@@ -600,6 +675,7 @@ async function resolveFromLookupId(
       scoreServer(a.name, a.lang, data.lang, data.section),
   );
 
+  const allowedLangs = allowedExplicitLangs(data.section, data.lang);
   const candidates = compatibleServers.slice(0, 8);
   const settled = await Promise.allSettled(
     candidates.map(async (srv) => {
@@ -615,28 +691,55 @@ async function resolveFromLookupId(
       if (!play.url) return null;
       const verified = await verifyPlayableStream(play.url, play.type);
       if (!verified) return null;
+      if (
+        verified.audioLangs.length > 0 &&
+        !verified.audioLangs.some((code) => allowedLangs.has(code))
+      ) {
+        return null;
+      }
+      let resolvedLang = srv.lang ?? null;
+      if (verified.audioLangs.includes("fr")) {
+        resolvedLang = verified.audioLangs.includes("en") ? "Multi" : "French";
+      } else if (!resolvedLang && verified.audioLangs.includes("en")) {
+        resolvedLang = "English";
+      }
       return {
         url: verified.proxiedUrl,
         type: verified.streamType,
-        lang: srv.lang ?? null,
+        lang: resolvedLang,
         name: srv.name,
       };
     }),
   );
 
   const seenUrls = new Set<string>();
-  const sources: StreamSource[] = [];
+  const collected: {
+    url: string;
+    type: StreamType;
+    lang: string | null;
+    name?: string | undefined;
+  }[] = [];
   for (const res of settled) {
     if (res.status !== "fulfilled" || !res.value) continue;
     if (seenUrls.has(res.value.url)) continue;
     seenUrls.add(res.value.url);
-    sources.push({
-      url: res.value.url,
-      type: res.value.type,
-      label: formatServerLabel(sources.length, res.value.lang, res.value.name),
-      lang: res.value.lang,
+    collected.push(res.value);
+  }
+
+  if (data.lang === "fr" && collected.length > 1) {
+    collected.sort((a, b) => {
+      const aFr = isFrenchOrMultiSource({ lang: a.lang, label: a.name }) ? 1 : 0;
+      const bFr = isFrenchOrMultiSource({ lang: b.lang, label: b.name }) ? 1 : 0;
+      return bFr - aFr;
     });
   }
+
+  const sources: StreamSource[] = collected.map((entry, idx) => ({
+    url: entry.url,
+    type: entry.type,
+    label: formatServerLabel(idx, entry.lang, entry.name),
+    lang: entry.lang,
+  }));
 
   if (!sources.length) return null;
 
@@ -824,7 +927,11 @@ async function resolveImdbFromTmdb(
   return null;
 }
 
-async function extractDirectMediaFromEmbeds(embeds: EmbedFallback[]): Promise<StreamSource[]> {
+export async function extractDirectMediaFromEmbeds(
+  embeds: EmbedFallback[],
+  prefLang: "en" | "fr" = "en",
+  section?: string | null,
+): Promise<StreamSource[]> {
   const candidates = embeds
     .filter(
       (e) =>
@@ -833,14 +940,17 @@ async function extractDirectMediaFromEmbeds(embeds: EmbedFallback[]): Promise<St
           e.url,
         ),
     )
-    .slice(0, 4);
+    .slice(0, 5);
   if (!candidates.length) return [];
 
-  const extracted: StreamSource[] = [];
+  const allowedLangs = allowedExplicitLangs(section, prefLang);
   const seen = new Set<string>();
+  const slots: (StreamSource | null)[] = new Array<StreamSource | null>(candidates.length).fill(
+    null,
+  );
 
   await Promise.allSettled(
-    candidates.map(async (emb) => {
+    candidates.map(async (emb, idx) => {
       try {
         const origin = new URL(emb.url).origin;
         const res = await fetch(emb.url, {
@@ -857,15 +967,30 @@ async function extractDirectMediaFromEmbeds(embeds: EmbedFallback[]): Promise<St
           if (seen.has(clean)) continue;
           seen.add(clean);
           const verified = await verifyPlayableStream(clean, undefined, origin);
-          if (verified) {
-            extracted.push({
-              url: verified.proxiedUrl,
-              type: verified.streamType,
-              label: `Server ${extracted.length + 1} · ${emb.label}`,
-              lang: "en",
-            });
-            return;
+          if (!verified) continue;
+          if (
+            verified.audioLangs.length > 0 &&
+            !verified.audioLangs.some((code) => allowedLangs.has(code))
+          ) {
+            continue;
           }
+          const isFrenchHost = FRENCH_EMBED_HOST_OR_LABEL_RE.test(`${emb.label} ${emb.url}`);
+          const srcLang = verified.audioLangs.includes("fr")
+            ? verified.audioLangs.includes("en")
+              ? "multi"
+              : "fr"
+            : prefLang === "fr" && isFrenchHost
+              ? "fr"
+              : verified.audioLangs.includes("en")
+                ? "en"
+                : (verified.audioLangs[0] ?? "en");
+          slots[idx] = {
+            url: verified.proxiedUrl,
+            type: verified.streamType,
+            label: emb.label,
+            lang: srcLang,
+          };
+          return;
         }
       } catch {
         /* ignore blocked embed extraction */
@@ -873,7 +998,14 @@ async function extractDirectMediaFromEmbeds(embeds: EmbedFallback[]): Promise<St
     }),
   );
 
-  return extracted;
+  const ordered = slots.filter((s): s is StreamSource => s !== null);
+  if (prefLang === "fr" && ordered.length > 1) {
+    ordered.sort((a, b) => Number(isFrenchOrMultiSource(b)) - Number(isFrenchOrMultiSource(a)));
+  }
+  return ordered.map((s, idx) => ({
+    ...s,
+    label: `Server ${idx + 1} · ${s.label}`,
+  }));
 }
 
 export const getMediaStream = createServerFn({ method: "GET" })
@@ -907,14 +1039,17 @@ export const getMediaStream = createServerFn({ method: "GET" })
       resolvedTmdb = await resolveTmdbIdFromImdb(resolvedImdb, data.mediaType);
     }
 
-    const rawEmbedFallbacks = buildMediaEmbedFallbacks({
-      mediaType: data.mediaType,
-      imdbId: resolvedImdb,
-      tmdbId: resolvedTmdb,
-      season: data.season,
-      episode: data.episode,
-      lang: data.lang,
-    });
+    const rawEmbedFallbacks = prioritizeEmbedsForLanguage(
+      buildMediaEmbedFallbacks({
+        mediaType: data.mediaType,
+        imdbId: resolvedImdb,
+        tmdbId: resolvedTmdb,
+        season: data.season,
+        episode: data.episode,
+        lang: data.lang,
+      }),
+      data.lang,
+    );
 
     const lookupIds = [resolvedTmdb, resolvedImdb].filter((x): x is string => Boolean(x));
     if (!lookupIds.length) {
@@ -930,7 +1065,9 @@ export const getMediaStream = createServerFn({ method: "GET" })
       };
     }
 
-    const embedProbePromise = filterAndRankEmbeds(rawEmbedFallbacks);
+    const embedProbePromise = filterAndRankEmbeds(rawEmbedFallbacks).then((ranked) =>
+      prioritizeEmbedsForLanguage(ranked, data.lang),
+    );
     const nativePromise = (async () => {
       for (const lookupId of lookupIds) {
         try {
@@ -952,13 +1089,22 @@ export const getMediaStream = createServerFn({ method: "GET" })
 
       let nativeHit = initialNativeHit;
       if (!nativeHit && embedFallbacks.length > 0) {
-        const directFromEmbeds = await extractDirectMediaFromEmbeds(embedFallbacks);
+        const directFromEmbeds = await extractDirectMediaFromEmbeds(
+          embedFallbacks,
+          data.lang,
+          data.section,
+        );
         if (directFromEmbeds.length > 0) {
           nativeHit = { sources: directFromEmbeds, subtitles: [] };
         }
       }
 
       if (nativeHit) {
+        if (data.lang === "fr" && nativeHit.sources.length > 1) {
+          nativeHit.sources.sort(
+            (a, b) => Number(isFrenchOrMultiSource(b)) - Number(isFrenchOrMultiSource(a)),
+          );
+        }
         let subtitles = [...nativeHit.subtitles];
         const hasFrenchSub = subtitles.some(
           (s) =>
@@ -974,13 +1120,12 @@ export const getMediaStream = createServerFn({ method: "GET" })
           });
           subtitles = [...frSubs, ...subtitles];
         }
-        const hasFrenchNativeSource = nativeHit.sources.some((s) =>
-          /\b(french|fr|vostfr|vf)\b/i.test(`${s.lang ?? ""} ${s.label}`),
-        );
+        const primarySource = nativeHit.sources[0]!;
+        const hasFrenchNativeSource = isFrenchOrMultiSource(primarySource);
         return {
           ok: true,
-          streamUrl: nativeHit.sources[0]!.url,
-          type: nativeHit.sources[0]!.type,
+          streamUrl: primarySource.url,
+          type: primarySource.type,
           provider: "SHADOW Stream",
           subtitles,
           embedUrl,

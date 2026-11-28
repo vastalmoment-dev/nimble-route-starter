@@ -110,9 +110,9 @@ export function pickPreferredAudioTrack(
 ): number {
   if (tracks.length <= 1 || !preferred) return tracks[0]?.id ?? -1;
   const matchers: Record<"en" | "fr" | "ja", RegExp> = {
-    en: /\b(en|eng|english|anglais|dub|us)\b/i,
-    fr: /\b(fr|fre|fra|french|fran[cç]ais|vf|vff|vfq)\b/i,
-    ja: /\b(ja|jp|jpn|japanese|japonais|orig|original)\b/i,
+    en: /(?:^|[^a-z])(?:en|eng|english|anglais|dub|us|usa)(?:$|[^a-z])/i,
+    fr: /(?:^|[^a-z])(?:fr|fre|fra|french|fran[cç]ais|francais|vf|vff|vfq|truefrench)(?:$|[^a-z])/i,
+    ja: /(?:^|[^a-z])(?:ja|jp|jpn|japanese|japonais|orig|original)(?:$|[^a-z])/i,
   };
   const re = matchers[preferred];
   const exact = tracks.find((tr) => re.test(tr.lang.trim()) || re.test(tr.name.trim()));
@@ -246,12 +246,32 @@ export default function VideoPlayer({
   onProgressRef.current = onTimeProgress;
   onSelectSourceRef.current = onSelectSourceIndex;
 
+  const sourcesSignature = JSON.stringify(
+    stream.sources?.length
+      ? stream.sources.map((s) => [
+          s.url,
+          s.type,
+          s.label,
+          s.lang ?? "",
+          s.subtitles?.map((t) => t.url) ?? [],
+        ])
+      : [[stream.url, stream.type, "Server 1", "", []]],
+  );
+
   const activeSources = useMemo<StreamSource[]>(() => {
     if (stream.sources?.length) {
       return stream.sources;
     }
     return [{ url: stream.url, type: stream.type, label: "Server 1" }];
-  }, [stream.sources, stream.url, stream.type]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourcesSignature]);
+
+  const activeSourcesRef = useRef(activeSources);
+  activeSourcesRef.current = activeSources;
+
+  const preferredAudioLangRef = useRef(preferredAudioLang);
+  preferredAudioLangRef.current = preferredAudioLang;
+  const manualAudioChoiceRef = useRef(false);
 
   const [sourceIndex, setSourceIndex] = useState(() =>
     typeof selectedSourceIndex === "number" &&
@@ -286,6 +306,8 @@ export default function VideoPlayer({
   );
   const [controlsVisible, setControlsVisible] = useState(true);
   const [menu, setMenu] = useState<null | "settings" | "servers">(null);
+  const menuRef = useRef(menu);
+  menuRef.current = menu;
   const [error, setError] = useState<string | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
   const [autoNext, setAutoNext] = useState<boolean>(readAutoNextPref);
@@ -307,13 +329,22 @@ export default function VideoPlayer({
     osdTimer.current = setTimeout(() => setOsdMessage(null), 1100);
   }, []);
 
+  const rawSubtitles = currentSource.subtitles?.length
+    ? currentSource.subtitles
+    : (stream.subtitles ?? []);
+  const subtitlesSignature = JSON.stringify(
+    rawSubtitles.map((s) => [s.url, s.lang ?? "", s.label ?? ""]),
+  );
   const subtitles = useMemo(
-    () => (currentSource.subtitles?.length ? currentSource.subtitles : (stream.subtitles ?? [])),
-    [currentSource.subtitles, stream.subtitles],
+    () => rawSubtitles,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [subtitlesSignature],
   );
   const [subTrack, setSubTrack] = useState<number>(() =>
     pickPreferredSubTrack(subtitles, lang, preferSubtitles),
   );
+
+  const streamResetKey = `${stream.url}::${sourcesSignature}`;
 
   useEffect(() => {
     const v = videoRef.current;
@@ -325,7 +356,7 @@ export default function VideoPlayer({
     setUpNextIn(null);
     setEndedManual(false);
     appliedSeekUrlRef.current = null;
-  }, [stream.url, stream.sources]);
+  }, [streamResetKey]);
 
   useEffect(() => {
     const nextIdx =
@@ -336,12 +367,12 @@ export default function VideoPlayer({
         : 0;
     setSourceIndex(nextIdx);
     appliedSeekUrlRef.current = null;
-  }, [stream.url, stream.sources, selectedSourceIndex, activeSources.length]);
+  }, [streamResetKey, selectedSourceIndex, activeSources.length]);
 
   useEffect(() => {
     setSubTrack(pickPreferredSubTrack(subtitles, lang, preferSubtitles));
     setSubOffset(0);
-  }, [stream.url, stream.sources, subtitles, lang, preferSubtitles]);
+  }, [streamResetKey, subtitles, lang, preferSubtitles]);
 
   const switchToSource = useCallback(
     (nextIdx: number, statusMessage?: string) => {
@@ -432,11 +463,13 @@ export default function VideoPlayer({
   }, []);
 
   const applyInitialSeek = useCallback(
-    (video: HTMLVideoElement) => {
+    (video: HTMLVideoElement, markApplied = true) => {
       const target = resumeOverrideRef.current ?? initialTimeRef.current;
       if (target <= 0.5 || appliedSeekUrlRef.current === activeUrl) return;
-      appliedSeekUrlRef.current = activeUrl;
-      resumeOverrideRef.current = null;
+      if (markApplied) {
+        appliedSeekUrlRef.current = activeUrl;
+        resumeOverrideRef.current = null;
+      }
       const maxTarget =
         Number.isFinite(video.duration) && video.duration > 2 ? video.duration - 1 : target;
       video.currentTime = Math.min(target, maxTarget);
@@ -445,11 +478,21 @@ export default function VideoPlayer({
     [activeUrl],
   );
 
+  const applyInitialSeekRef = useRef(applyInitialSeek);
+  applyInitialSeekRef.current = applyInitialSeek;
+
+  const sourceIndexRef = useRef(sourceIndex);
+  sourceIndexRef.current = sourceIndex;
+  const autoplayBlockedRef = useRef(false);
+  const userPausedRef = useRef(false);
+
   // Load parsed WebVTT cues for active subtitle track so captions always render inside the video frame.
   useEffect(() => {
+    setVttCues([]);
+    setRafCueText("");
+    setNativeCueText("");
     const active = subTrack >= 0 ? subtitles[subTrack] : null;
     if (!active?.url) {
-      setVttCues([]);
       return;
     }
     const ctrl = new AbortController();
@@ -549,6 +592,9 @@ export default function VideoPlayer({
     setLevel(-1);
     setAudioTracks([]);
     setAudioTrackIndex(-1);
+    manualAudioChoiceRef.current = false;
+    autoplayBlockedRef.current = false;
+    userPausedRef.current = false;
     preRacedOffsetRef.current = null;
     fallbackAttemptKeyRef.current = null;
     const myRaceSeq = ++raceSeqRef.current;
@@ -557,38 +603,59 @@ export default function VideoPlayer({
     let hasStarted = false;
     let networkRetries = 0;
     let mediaRetries = 0;
-    const preRaceCtrl = new AbortController();
+    let preRaceTimer: ReturnType<typeof setTimeout> | null = null;
+    let startupTimeout: ReturnType<typeof setTimeout> | null = null;
+    let preRaceCtrl = new AbortController();
 
-    const remainingSources = activeSources.slice(sourceIndex + 1);
-    const preRaceTimer =
-      remainingSources.length > 1
-        ? setTimeout(
-            () => {
-              if (disposed || hasStarted) return;
-              void raceSecondarySources(remainingSources, 3200, preRaceCtrl.signal).then(
-                (winnerOffset) => {
-                  if (!disposed && !hasStarted && raceSeqRef.current === myRaceSeq) {
-                    preRacedOffsetRef.current = winnerOffset;
-                  }
-                },
-              );
-            },
-            Math.max(1000, PRIMARY_SERVER_TIMEOUT_MS - 3500),
-          )
-        : null;
-
-    const startupTimeout = setTimeout(() => {
-      if (!disposed && !hasStarted) {
-        triggerFallbackRef.current();
+    const clearStartupWatchers = () => {
+      if (startupTimeout) {
+        clearTimeout(startupTimeout);
+        startupTimeout = null;
       }
-    }, PRIMARY_SERVER_TIMEOUT_MS);
+      if (preRaceTimer) {
+        clearTimeout(preRaceTimer);
+        preRaceTimer = null;
+      }
+      preRaceCtrl.abort();
+    };
+
+    const armStartupWatchers = () => {
+      clearStartupWatchers();
+      if (disposed || hasStarted) return;
+      preRaceCtrl = new AbortController();
+      const remainingSources = activeSourcesRef.current.slice(sourceIndexRef.current + 1);
+      if (remainingSources.length > 1) {
+        preRaceTimer = setTimeout(
+          () => {
+            if (disposed || hasStarted || autoplayBlockedRef.current || userPausedRef.current) {
+              return;
+            }
+            void raceSecondarySources(remainingSources, 3200, preRaceCtrl.signal).then(
+              (winnerOffset) => {
+                if (!disposed && !hasStarted && raceSeqRef.current === myRaceSeq) {
+                  preRacedOffsetRef.current = winnerOffset;
+                }
+              },
+            );
+          },
+          Math.max(1000, PRIMARY_SERVER_TIMEOUT_MS - 3500),
+        );
+      }
+      startupTimeout = setTimeout(() => {
+        if (!disposed && !hasStarted && !autoplayBlockedRef.current && !userPausedRef.current) {
+          triggerFallbackRef.current();
+        }
+      }, PRIMARY_SERVER_TIMEOUT_MS);
+    };
+
+    armStartupWatchers();
 
     const markPlayable = () => {
       if (hasStarted) return;
       hasStarted = true;
-      clearTimeout(startupTimeout);
-      if (preRaceTimer) clearTimeout(preRaceTimer);
-      preRaceCtrl.abort();
+      networkRetries = 0;
+      mediaRetries = 0;
+      clearStartupWatchers();
       setSwitchingMessage(null);
     };
 
@@ -598,9 +665,26 @@ export default function VideoPlayer({
       }
     };
 
+    const onVideoPlayIntent = () => {
+      autoplayBlockedRef.current = false;
+      userPausedRef.current = false;
+      if (!hasStarted && !startupTimeout) {
+        armStartupWatchers();
+      }
+    };
+
+    const onVideoPauseIntent = () => {
+      if (!hasStarted && !video.ended) {
+        userPausedRef.current = true;
+        clearStartupWatchers();
+      }
+    };
+
     video.addEventListener("loadedmetadata", onLoadedMetadata);
     video.addEventListener("canplay", markPlayable);
     video.addEventListener("playing", markPlayable);
+    video.addEventListener("play", onVideoPlayIntent);
+    video.addEventListener("pause", onVideoPauseIntent);
 
     const startTarget = resumeOverrideRef.current ?? initialTimeRef.current;
 
@@ -612,7 +696,11 @@ export default function VideoPlayer({
       }));
       setAudioTracks(tracks);
       if (tracks.length > 1) {
-        const chosen = pickPreferredAudioTrack(tracks, preferredAudioLang);
+        if (manualAudioChoiceRef.current && hls.audioTrack >= 0 && hls.audioTrack < tracks.length) {
+          setAudioTrackIndex(hls.audioTrack);
+          return;
+        }
+        const chosen = pickPreferredAudioTrack(tracks, preferredAudioLangRef.current);
         if (chosen >= 0 && hls.audioTrack !== chosen) {
           hls.audioTrack = chosen;
         }
@@ -632,10 +720,12 @@ export default function VideoPlayer({
       hls.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
         setLevels(data.levels);
         syncHlsAudioTracks(hls);
-        applyInitialSeek(video);
+        applyInitialSeekRef.current(video, video.readyState >= 1);
         const playPromise = video.play?.();
         if (playPromise && typeof playPromise.catch === "function") {
           playPromise.catch(() => {
+            autoplayBlockedRef.current = true;
+            clearStartupWatchers();
             setPlaying(false);
             setWaiting(false);
           });
@@ -645,6 +735,10 @@ export default function VideoPlayer({
         if (video.readyState >= 3) {
           markPlayable();
         }
+      });
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        networkRetries = 0;
+        mediaRetries = 0;
       });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
         syncHlsAudioTracks(hls);
@@ -662,6 +756,9 @@ export default function VideoPlayer({
           hls.startLoad();
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
           mediaRetries += 1;
+          if (mediaRetries === 2) {
+            hls.swapAudioCodec();
+          }
           hls.recoverMediaError();
         } else {
           triggerFallbackRef.current();
@@ -671,12 +768,12 @@ export default function VideoPlayer({
       hls.attachMedia(video);
       return () => {
         disposed = true;
-        clearTimeout(startupTimeout);
-        if (preRaceTimer) clearTimeout(preRaceTimer);
-        preRaceCtrl.abort();
+        clearStartupWatchers();
         video.removeEventListener("loadedmetadata", onLoadedMetadata);
         video.removeEventListener("canplay", markPlayable);
         video.removeEventListener("playing", markPlayable);
+        video.removeEventListener("play", onVideoPlayIntent);
+        video.removeEventListener("pause", onVideoPauseIntent);
         if (video.currentTime > 0) {
           onProgressRef.current?.(video.currentTime, video.duration || 0);
         }
@@ -686,12 +783,12 @@ export default function VideoPlayer({
     }
 
     if (activeType === "hls" && !video.canPlayType("application/vnd.apple.mpegurl")) {
-      clearTimeout(startupTimeout);
-      if (preRaceTimer) clearTimeout(preRaceTimer);
-      preRaceCtrl.abort();
+      clearStartupWatchers();
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
       video.removeEventListener("canplay", markPlayable);
       video.removeEventListener("playing", markPlayable);
+      video.removeEventListener("play", onVideoPlayIntent);
+      video.removeEventListener("pause", onVideoPauseIntent);
       triggerFallbackRef.current();
       return;
     }
@@ -699,20 +796,22 @@ export default function VideoPlayer({
     video.src = activeUrl;
     try {
       void video.play?.()?.catch?.(() => {
+        autoplayBlockedRef.current = true;
+        clearStartupWatchers();
         setPlaying(false);
-        if (video.readyState >= 1) setWaiting(false);
+        setWaiting(false);
       });
     } catch {
       setPlaying(false);
     }
     return () => {
       disposed = true;
-      clearTimeout(startupTimeout);
-      if (preRaceTimer) clearTimeout(preRaceTimer);
-      preRaceCtrl.abort();
+      clearStartupWatchers();
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
       video.removeEventListener("canplay", markPlayable);
       video.removeEventListener("playing", markPlayable);
+      video.removeEventListener("play", onVideoPlayIntent);
+      video.removeEventListener("pause", onVideoPauseIntent);
       if (video.currentTime > 0) {
         onProgressRef.current?.(video.currentTime, video.duration || 0);
       }
@@ -723,21 +822,29 @@ export default function VideoPlayer({
         /* ignore */
       }
     };
-  }, [activeUrl, activeType, reloadNonce, applyInitialSeek, activeSources, sourceIndex]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeUrl, activeType, reloadNonce]);
 
-  // Stall watchdog: if buffering stays stuck for > 16s mid-playback without user pausing, fail over cleanly.
+  // Stall watchdog: if buffering stays stuck for > 16s mid-playback without user pausing or progressing, fail over cleanly.
   useEffect(() => {
     if (!waiting || error) return;
+    const armedTime = videoRef.current?.currentTime ?? 0;
     const stallTimer = setTimeout(() => {
       const v = videoRef.current;
-      if (v && !v.paused && v.readyState < 3) {
-        triggerFallbackRef.current();
+      if (!v || v.paused || v.seeking || userPausedRef.current || autoplayBlockedRef.current) {
+        return;
       }
+      if (v.readyState >= 3 || Math.abs(v.currentTime - armedTime) >= 0.25) {
+        setWaiting(false);
+        return;
+      }
+      triggerFallbackRef.current();
     }, PRIMARY_SERVER_TIMEOUT_MS);
     return () => clearTimeout(stallTimer);
   }, [waiting, error, activeUrl, reloadNonce]);
 
   useEffect(() => {
+    manualAudioChoiceRef.current = false;
     if (audioTracks.length <= 1) return;
     const chosen = pickPreferredAudioTrack(audioTracks, preferredAudioLang);
     if (chosen < 0) return;
@@ -755,13 +862,25 @@ export default function VideoPlayer({
     setAudioTrackIndex(chosen);
   }, [preferredAudioLang, audioTracks]);
 
+  const syncSubtitlesAt = useCallback(
+    (timeSeconds: number) => {
+      if (subTrack >= 0 && vttCues.length > 0) {
+        setRafCueText(activeCueText(vttCues, timeSeconds + subOffset));
+      }
+    },
+    [subTrack, vttCues, subOffset],
+  );
+
   const togglePlay = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
     if (v.paused) {
+      autoplayBlockedRef.current = false;
+      userPausedRef.current = false;
       announce(t("player.play"));
       void v.play?.()?.catch?.(() => {});
     } else {
+      userPausedRef.current = true;
       announce(t("player.pause"));
       v.pause();
     }
@@ -775,9 +894,10 @@ export default function VideoPlayer({
       const next = Math.max(0, Math.min(max, v.currentTime + delta));
       v.currentTime = next;
       setCurrent(next);
+      syncSubtitlesAt(next);
       announce(delta > 0 ? `+${delta}s` : `${delta}s`);
     },
-    [announce],
+    [announce, syncSubtitlesAt],
   );
 
   const toggleFullscreen = useCallback(async () => {
@@ -821,12 +941,21 @@ export default function VideoPlayer({
     setControlsVisible(true);
     if (hideTimer.current) clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
-      if (!videoRef.current?.paused) {
+      if (!videoRef.current?.paused && !menuRef.current) {
         setControlsVisible(false);
         setMenu(null);
       }
     }, 3000);
   }, []);
+
+  useEffect(() => {
+    if (menu) {
+      setControlsVisible(true);
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    } else {
+      poke();
+    }
+  }, [menu, poke]);
 
   const skipIntro = useCallback(() => {
     const v = videoRef.current;
@@ -835,9 +964,10 @@ export default function VideoPlayer({
     const next = Math.min(maxTarget, v.currentTime + skipIntroSeconds);
     v.currentTime = next;
     setCurrent(next);
+    syncSubtitlesAt(next);
     setIntroDismissed(true);
     announce(t("player.skippedIntro"));
-  }, [skipIntroSeconds, announce, t]);
+  }, [skipIntroSeconds, announce, syncSubtitlesAt, t]);
 
   useEffect(() => {
     if (upNextIn === null) return;
@@ -966,6 +1096,7 @@ export default function VideoPlayer({
             const targetTime = (v.duration * pctJump) / 100;
             v.currentTime = targetTime;
             setCurrent(targetTime);
+            syncSubtitlesAt(targetTime);
             announce(`${t("player.jump")} ${pctJump}%`);
             break;
           }
@@ -982,6 +1113,7 @@ export default function VideoPlayer({
     toggleMute,
     cycleSubtitles,
     skipIntro,
+    syncSubtitlesAt,
     onNext,
     poke,
     announce,
@@ -1003,6 +1135,7 @@ export default function VideoPlayer({
     if (hlsRef.current) hlsRef.current.currentLevel = i;
   };
   const chooseAudioTrack = (idx: number) => {
+    manualAudioChoiceRef.current = true;
     setAudioTrackIndex(idx);
     if (hlsRef.current) {
       hlsRef.current.audioTrack = idx;
@@ -1130,14 +1263,26 @@ export default function VideoPlayer({
             applyInitialSeek(e.currentTarget);
           }}
           onTimeUpdate={(e) => {
-            const t = e.currentTarget.currentTime;
-            const d = e.currentTarget.duration || 0;
-            setCurrent(t);
+            const v = e.currentTarget;
+            const cur = v.currentTime;
+            const d = v.duration || 0;
+            setCurrent(cur);
+            if (!v.paused && v.readyState >= 3) {
+              setWaiting(false);
+            }
             const now = Date.now();
             if (now - lastReportRef.current >= 1500) {
               lastReportRef.current = now;
-              onProgressRef.current?.(t, d);
+              onProgressRef.current?.(cur, d);
             }
+          }}
+          onSeeked={(e) => {
+            const v = e.currentTarget;
+            setCurrent(v.currentTime);
+            if (v.readyState >= 3) {
+              setWaiting(false);
+            }
+            syncSubtitlesAt(v.currentTime);
           }}
           onDurationChange={(e) => setDuration(e.currentTarget.duration)}
           onProgress={(e) => {
@@ -1149,16 +1294,20 @@ export default function VideoPlayer({
             setMuted(e.currentTarget.muted);
           }}
           onEnded={(e) => {
+            setPlaying(false);
+            setWaiting(false);
             const d = e.currentTarget.duration || 0;
-            const t = e.currentTarget.currentTime || 0;
-            if (d > 5 && t >= d - 5) {
+            const cur = e.currentTarget.currentTime || 0;
+            if (d > 5 && cur >= d - 5) {
               onProgressRef.current?.(0, d);
             }
             if (!onNext) return;
             if (autoNext) setUpNextIn(3);
             else setEndedManual(true);
           }}
-          onError={() => {
+          onError={(e) => {
+            const mediaErr = e.currentTarget.error;
+            if (mediaErr?.code === 1 || !e.currentTarget.getAttribute("src")) return;
             if (!hlsRef.current) triggerFallback();
           }}
         >
@@ -1412,7 +1561,7 @@ export default function VideoPlayer({
         </div>
         {topRight && (
           <div
-            className="flex w-full min-w-0 flex-wrap items-center justify-start gap-1.5 sm:w-auto sm:shrink-0 sm:justify-end sm:gap-2"
+            className="flex w-full min-w-0 flex-nowrap items-center justify-start gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:shrink-0 sm:flex-wrap sm:justify-end sm:gap-2 sm:overflow-visible sm:pb-0"
             onClick={(e) => e.stopPropagation()}
           >
             {topRight}
@@ -1453,8 +1602,11 @@ export default function VideoPlayer({
             value={current}
             aria-label={t("player.seek")}
             onChange={(e) => {
+              const next = Number(e.target.value);
               const v = videoRef.current;
-              if (v) v.currentTime = Number(e.target.value);
+              if (v) v.currentTime = next;
+              setCurrent(next);
+              syncSubtitlesAt(next);
             }}
             className="range-brand relative h-full w-full cursor-pointer"
             style={{ "--fill": `${pct}%` } as React.CSSProperties}
@@ -1567,6 +1719,17 @@ export default function VideoPlayer({
               </button>
             )}
 
+            {menu && (
+              <div
+                aria-hidden="true"
+                className="fixed inset-0 z-30 bg-scrim/40 sm:hidden"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenu(null);
+                }}
+              />
+            )}
+
             {hasServerMenu && (
               <div className="relative">
                 <CtrlButton
@@ -1580,11 +1743,21 @@ export default function VideoPlayer({
                   <div
                     role="menu"
                     aria-label={t("player.streamServers")}
-                    className="absolute bottom-12 right-0 max-h-72 w-56 overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl"
+                    className="fixed inset-x-3 bottom-24 z-40 max-h-[min(60dvh,18rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-56"
                   >
-                    <p className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                      {t("player.streamServers")}
-                    </p>
+                    <div className="flex items-center justify-between px-2 pb-1 pt-1">
+                      <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                        {t("player.streamServers")}
+                      </p>
+                      <button
+                        type="button"
+                        aria-label={lang === "fr" ? "Fermer" : "Close"}
+                        onClick={() => setMenu(null)}
+                        className="flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground sm:hidden"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
                     {activeSources.map((src, idx) => (
                       <MenuItem
                         key={`${src.url}-${idx}`}
@@ -1634,7 +1807,20 @@ export default function VideoPlayer({
                 <Settings className={cn("transition", menu === "settings" && "rotate-45")} />
               </CtrlButton>
               {menu === "settings" && (
-                <div className="absolute bottom-12 right-0 max-h-72 w-60 overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl">
+                <div className="fixed inset-x-3 bottom-24 z-40 max-h-[min(65dvh,22rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-60">
+                  <div className="mb-1 flex items-center justify-between border-b border-foreground/10 px-2 pb-1.5 sm:hidden">
+                    <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <Settings className="size-3.5 text-cerulean" /> {t("player.settings")}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={lang === "fr" ? "Fermer" : "Close"}
+                      onClick={() => setMenu(null)}
+                      className="flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
                   {hasServerMenu && (
                     <>
                       <p className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">

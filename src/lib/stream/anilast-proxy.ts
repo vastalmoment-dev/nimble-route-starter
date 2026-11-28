@@ -1,4 +1,4 @@
-import { signMediaProxyUrl } from "./media-proxy";
+import { convertSubtitleToVtt, signMediaProxyUrl } from "./media-proxy";
 
 const ANILAST_ORIGIN = "https://anilast.xyz";
 
@@ -435,6 +435,32 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
     if (/text\/html/i.test(contentType) && !isDisguisedBinaryExt) {
       return proxyJsonError("Upstream returned an HTML error or challenge page", upstream.status, {
         blocked: true,
+      });
+    }
+
+    if (isSub) {
+      const rawText = await upstream.text();
+      const head = rawText.slice(0, 600).toLowerCase();
+      if (
+        head.includes("<!doctype") ||
+        head.includes("<html") ||
+        head.includes("just a moment") ||
+        head.includes("cf-browser-verification") ||
+        head.includes("attention required")
+      ) {
+        return proxyJsonError(
+          "Upstream subtitle host returned an HTML challenge instead of subtitles",
+          upstream.status,
+          { blocked: true },
+        );
+      }
+      const vttBody = convertSubtitleToVtt(rawText);
+      return new Response(vttBody, {
+        status: 200,
+        headers: {
+          "content-type": "text/vtt; charset=utf-8",
+          "cache-control": "public, max-age=3600",
+        },
       });
     }
 

@@ -461,6 +461,11 @@ function formatAssTimestamp(raw: string): string | null {
   return `${h}:${min}:${sec}.${ms}`;
 }
 
+function assTimestampSeconds(formatted: string): number {
+  const [h = "0", m = "0", s = "0"] = formatted.split(":");
+  return Number(h) * 3600 + Number(m) * 60 + Number(s);
+}
+
 export function convertSubtitleToVtt(rawText: string): string {
   const normalized = rawText.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   if (normalized.trimStart().startsWith("WEBVTT")) {
@@ -474,7 +479,9 @@ export function convertSubtitleToVtt(rawText: string): string {
     let endIdx = 2;
     let textIdx = 9;
     let fieldCount = 10;
-    const cues: string[] = [];
+    const cues: { startSec: number; endSec: number; start: string; end: string; text: string }[] =
+      [];
+    const seenCues = new Set<string>();
 
     for (const rawLine of lines) {
       const line = rawLine.trim();
@@ -509,6 +516,9 @@ export function convertSubtitleToVtt(rawText: string): string {
       const start = formatAssTimestamp(parts[startIdx] ?? "");
       const end = formatAssTimestamp(parts[endIdx] ?? "");
       if (!start || !end) continue;
+      const startSec = assTimestampSeconds(start);
+      const endSec = assTimestampSeconds(end);
+      if (endSec <= startSec) continue;
 
       const rawCue = parts[textIdx] ?? "";
       // Skip vector drawing commands {\p1}...
@@ -520,15 +530,24 @@ export function convertSubtitleToVtt(rawText: string): string {
         .replace(/\\h/g, " ")
         .trim();
       if (!cleaned) continue;
-      cues.push(`${start} --> ${end}\n${cleaned}`);
+      const key = `${start}|${end}|${cleaned}`;
+      if (seenCues.has(key)) continue;
+      seenCues.add(key);
+      cues.push({ startSec, endSec, start, end, text: cleaned });
     }
 
     if (cues.length > 0) {
-      return `WEBVTT\n\n${cues.join("\n\n")}\n`;
+      cues.sort((a, b) => a.startSec - b.startSec || a.endSec - b.endSec);
+      return `WEBVTT\n\n${cues.map((c) => `${c.start} --> ${c.end}\n${c.text}`).join("\n\n")}\n`;
     }
   }
 
-  return `WEBVTT\n\n${normalized.replace(/(\d{1,2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")}`;
+  const vttTimestamps = normalized.replace(
+    /(^|[^\d])(\d{1,2}):(\d{2}):(\d{2}),(\d{3})/g,
+    (_m, prefix: string, h: string, m: string, s: string, ms: string) =>
+      `${prefix}${h.padStart(2, "0")}:${m}:${s}.${ms}`,
+  );
+  return `WEBVTT\n\n${vttTimestamps}`;
 }
 
 export async function handleMediaProxyRequest(request: Request): Promise<Response | null> {
@@ -735,7 +754,7 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
       });
     }
 
-    if (isSub && url.searchParams.get("token")) {
+    if (isSub) {
       const rawText = await upstream.text();
       if (isHtmlOrChallengeBody(rawText, contentType)) {
         return proxyJsonError(

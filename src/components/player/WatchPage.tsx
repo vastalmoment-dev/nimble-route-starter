@@ -40,7 +40,11 @@ import { playbackProgress } from "@/lib/player/progress";
 import { useLiveWatchers } from "@/lib/presence/use-live-watchers";
 import { buildAnimeEmbedFallbacks, getAniLastAnimeStream } from "@/lib/stream/anilast.functions";
 import { customStreamUrl, isDirectVideo } from "@/lib/stream/custom-streams";
-import { buildMediaEmbedFallbacks, getMediaStream } from "@/lib/stream/media.functions";
+import {
+  buildMediaEmbedFallbacks,
+  getMediaStream,
+  prioritizeEmbedsForLanguage,
+} from "@/lib/stream/media.functions";
 import { inferStreamType, type AudioOption } from "@/lib/stream/resolver";
 import { resolvePreferredAnimeAudio, useUserSettings } from "@/lib/settings/store";
 import { cn } from "@/lib/utils";
@@ -94,35 +98,40 @@ function EmbedPlayerFrame({
       ref={containerRef}
       data-testid="embed-player-container"
       className={cn(
-        "group/embed relative min-h-[60vh] w-full overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[72vh]",
+        "group/embed relative flex min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[72vh]",
         fullscreen
-          ? "fixed inset-0 z-[70] h-full min-h-0 w-full max-w-none rounded-none"
+          ? "fixed inset-0 z-[70] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
           : className,
       )}
     >
-      <iframe
-        key={src}
-        src={src}
-        title={title}
-        className="absolute inset-0 size-full border-0"
-        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-        allowFullScreen
-        referrerPolicy={referrerPolicy}
-        onLoad={onLoad}
-        onError={onError}
-      />
-      <button
-        type="button"
-        onClick={() => void toggleFullscreen()}
-        aria-label={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
-        title={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
-        className="absolute bottom-3 right-3 z-20 inline-flex min-h-[44px] items-center gap-1.5 rounded-full border border-foreground/20 bg-scrim/90 px-3.5 py-2 text-xs font-semibold text-foreground shadow-card backdrop-blur-md transition hover:border-cerulean hover:bg-scrim sm:opacity-90 sm:group-hover/embed:opacity-100"
-      >
-        {fullscreen ? <Minimize className="size-4" /> : <Maximize className="size-4" />}
-        <span className="sm:hidden">
-          {fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-1.5 backdrop-blur-md">
+        <span className="min-w-0 truncate text-[11px] font-medium text-muted-foreground">
+          {title}
         </span>
-      </button>
+        <button
+          type="button"
+          onClick={() => void toggleFullscreen()}
+          aria-label={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
+          title={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
+          className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-foreground/20 bg-surface/90 px-3 py-1 text-xs font-semibold text-foreground shadow-sm transition hover:border-cerulean hover:bg-scrim sm:min-h-[32px]"
+        >
+          {fullscreen ? <Minimize className="size-3.5" /> : <Maximize className="size-3.5" />}
+          <span>{fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}</span>
+        </button>
+      </div>
+      <div className="relative min-h-[240px] w-full flex-1 bg-black">
+        <iframe
+          key={src}
+          src={src}
+          title={title}
+          className="absolute inset-0 size-full border-0"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+          allowFullScreen
+          referrerPolicy={referrerPolicy}
+          onLoad={onLoad}
+          onError={onError}
+        />
+      </div>
     </div>
   );
 }
@@ -382,7 +391,7 @@ export function WatchPage({
     const t = saved?.currentTime ?? 0;
     liveProgressRef.current = { time: t, duration: saved?.duration ?? 0 };
     setResumeTime(t);
-  }, [source, id, season, ep, epKey, audio, isAnime, lang]);
+  }, [source, id, season, ep, epKey, audio, lang]);
 
   useEffect(() => {
     setDrawerBatchMode(false);
@@ -1118,12 +1127,12 @@ export function WatchPage({
         {animeServerSwitcher}
         <LanguageToggle compact />
         <AudioToggle value={audio} onChange={switchAudio} />
-        <div className="hidden items-center gap-1 sm:flex">
+        <div className="flex shrink-0 items-center gap-1">
           <Button
             type="button"
             variant="glass"
             size="round"
-            className="size-11 sm:size-9"
+            className="size-10 sm:size-9"
             disabled={!hasPrev}
             aria-label={t("watch.prevEpisode")}
             onClick={() => switchEpisode(ep - 1)}
@@ -1134,7 +1143,7 @@ export function WatchPage({
             type="button"
             variant="glass"
             size="round"
-            className="size-11 sm:size-9"
+            className="size-10 sm:size-9"
             disabled={!hasNext}
             aria-label={t("watch.nextEpisode")}
             onClick={() => nextAction?.()}
@@ -1446,20 +1455,20 @@ export function WatchPage({
     }
 
     return (
-      <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-foreground/5 p-3 sm:gap-3 sm:p-4">
+      <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/5 p-2.5 sm:gap-3 sm:p-4 [@media(max-height:500px)]:py-1.5">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Button
               variant="glass"
               size="round"
-              className="min-h-[44px] min-w-[44px] sm:size-10 sm:min-h-0 sm:min-w-0"
+              className="min-h-[44px] min-w-[44px] shrink-0 sm:size-10 sm:min-h-0 sm:min-w-0"
               aria-label={t("common.back")}
               onClick={goBack}
             >
               <ArrowLeft className="size-5" />
             </Button>
             <div className="min-w-0">
-              <p className="truncate font-display text-base font-semibold sm:text-lg">
+              <p className="truncate font-display text-sm font-semibold sm:text-lg">
                 {title || t("common.loading")}
               </p>
               <p className="text-xs text-muted-foreground">
@@ -1467,10 +1476,12 @@ export function WatchPage({
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">{animeControls}</div>
+          <div className="flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
+            {animeControls}
+          </div>
         </div>
         {!detail.isLoading && !waitingForAnimeResolve && aniEmbedFallbacks.length > 0 && (
-          <div className="flex flex-wrap items-center justify-center gap-2 border-b border-foreground/5 bg-background/60 px-3 py-1.5">
+          <div className="flex shrink-0 flex-col gap-1.5 border-b border-foreground/5 bg-background/60 px-2.5 py-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-2 sm:px-3">
             {!canUseAniNative && audio === "dub" && (
               <div className="flex flex-wrap items-center justify-center gap-2 rounded-lg border border-gold/30 bg-gold/10 px-2.5 py-1 text-xs text-foreground">
                 <span>{isFrenchDub ? t("watch.vfUnavailable") : t("watch.dubPendingNotice")}</span>
@@ -1483,47 +1494,49 @@ export function WatchPage({
                 </button>
               </div>
             )}
-            <span className="text-xs text-muted-foreground">
+            <span className="truncate text-[11px] text-muted-foreground sm:text-xs">
               {autoSwitchNote ?? t("watch.embedNotice")}
             </span>
-            {aniEmbedFallbacks.map((fb, idx) => (
-              <button
-                key={fb.url}
-                type="button"
-                onClick={() => {
-                  setIframeLoaded(false);
-                  setEmbedIndex(idx);
-                }}
-                className={cn(
-                  "inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1 text-xs font-semibold transition sm:min-h-8",
-                  idx === safeAniEmbedIdx
-                    ? "border-cerulean bg-brand-gradient text-primary-foreground"
-                    : "border-foreground/15 bg-surface/80 text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {fb.available !== false && (
-                  <span
-                    className={cn(
-                      "size-1.5 rounded-full",
-                      idx === safeAniEmbedIdx ? "bg-primary-foreground" : "bg-emerald-400",
-                    )}
-                  />
-                )}
-                <span>{fb.label}</span>
-              </button>
-            ))}
-            {aniEmbedFallbacks.length > 1 && aniEmbedUrl && (
-              <button
-                type="button"
-                onClick={() => advanceEmbedServer(aniEmbedUrl, aniEmbedFallbacks)}
-                className="min-h-[44px] whitespace-nowrap rounded-lg border border-foreground/15 bg-surface/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground sm:min-h-8"
-              >
-                {t("watch.nextServer")} →
-              </button>
-            )}
+            <div className="flex w-full min-w-0 flex-nowrap items-center justify-start gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:flex-wrap sm:justify-center sm:overflow-visible sm:pb-0">
+              {aniEmbedFallbacks.map((fb, idx) => (
+                <button
+                  key={fb.url}
+                  type="button"
+                  onClick={() => {
+                    setIframeLoaded(false);
+                    setEmbedIndex(idx);
+                  }}
+                  className={cn(
+                    "inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1 text-xs font-semibold transition sm:min-h-8",
+                    idx === safeAniEmbedIdx
+                      ? "border-cerulean bg-brand-gradient text-primary-foreground"
+                      : "border-foreground/15 bg-surface/80 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {fb.available !== false && (
+                    <span
+                      className={cn(
+                        "size-1.5 rounded-full",
+                        idx === safeAniEmbedIdx ? "bg-primary-foreground" : "bg-emerald-400",
+                      )}
+                    />
+                  )}
+                  <span>{fb.label}</span>
+                </button>
+              ))}
+              {aniEmbedFallbacks.length > 1 && aniEmbedUrl && (
+                <button
+                  type="button"
+                  onClick={() => advanceEmbedServer(aniEmbedUrl, aniEmbedFallbacks)}
+                  className="min-h-[40px] whitespace-nowrap rounded-lg border border-foreground/15 bg-surface/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground sm:min-h-8"
+                >
+                  {t("watch.nextServer")} →
+                </button>
+              )}
+            </div>
           </div>
         )}
-        <div className="flex min-h-0 flex-1 items-stretch justify-center p-2 sm:p-4">
+        <div className="flex min-h-[280px] flex-1 items-stretch justify-center p-1.5 sm:min-h-0 sm:p-4">
           {detail.isLoading || waitingForAnimeResolve ? (
             <div className="m-auto flex flex-col items-center gap-3 text-center">
               <Loader2 className="size-12 animate-spin text-cerulean" />
@@ -1652,20 +1665,25 @@ export function WatchPage({
     const mediaSources = mediaStream.data?.sources ?? [];
     const canUseNative = Boolean(mediaStream.data?.ok && mediaStream.data.streamUrl);
     const showNative = playerMode === "native" && canUseNative;
-    const clientEmbedFallbacks = buildMediaEmbedFallbacks({
-      mediaType: inferredMediaType,
-      imdbId: rawImdb,
-      tmdbId: rawTmdb,
-      season: isMovie ? 1 : season,
-      episode: isMovie ? 1 : ep,
+    const clientEmbedFallbacks = prioritizeEmbedsForLanguage(
+      buildMediaEmbedFallbacks({
+        mediaType: inferredMediaType,
+        imdbId: rawImdb,
+        tmdbId: rawTmdb,
+        season: isMovie ? 1 : season,
+        episode: isMovie ? 1 : ep,
+        lang,
+      }),
       lang,
-    });
+    );
     const serverEmbeds = mediaStream.data?.embedFallbacks ?? [];
     const seenEmbedUrls = new Set(serverEmbeds.map((fb) => fb.url));
-    const rawEmbedFallbacks =
+    const rawEmbedFallbacks = prioritizeEmbedsForLanguage(
       serverEmbeds.length > 0
         ? [...serverEmbeds, ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url))]
-        : clientEmbedFallbacks;
+        : clientEmbedFallbacks,
+      lang,
+    );
     const embedFallbacks = rawEmbedFallbacks.filter((fb) => !failedEmbedUrls.includes(fb.url));
     const safeEmbedIdx = embedFallbacks.length
       ? Math.min(embedIndex, embedFallbacks.length - 1)
@@ -1735,12 +1753,12 @@ export function WatchPage({
         <LanguageToggle compact />
         {!isMovie && (
           <>
-            <div className="hidden items-center gap-1 sm:flex">
+            <div className="flex shrink-0 items-center gap-1">
               <Button
                 type="button"
                 variant="glass"
                 size="round"
-                className="size-11 sm:size-9"
+                className="size-10 sm:size-9"
                 disabled={!prevTarget}
                 aria-label={t("watch.prevEpisode")}
                 onClick={() => prevTarget && switchEpisode(prevTarget.ep, prevTarget.season)}
@@ -1751,7 +1769,7 @@ export function WatchPage({
                 type="button"
                 variant="glass"
                 size="round"
-                className="size-11 sm:size-9"
+                className="size-10 sm:size-9"
                 disabled={!nextTarget}
                 aria-label={t("watch.nextEpisode")}
                 onClick={() => nextTarget && switchEpisode(nextTarget.ep, nextTarget.season)}
@@ -1944,20 +1962,20 @@ export function WatchPage({
     }
 
     return (
-      <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-foreground/5 p-3 sm:gap-3 sm:p-4">
+      <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/5 p-2.5 sm:gap-3 sm:p-4 [@media(max-height:500px)]:py-1.5">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Button
               variant="glass"
               size="round"
-              className="min-h-[44px] min-w-[44px] sm:size-10 sm:min-h-0 sm:min-w-0"
+              className="min-h-[44px] min-w-[44px] shrink-0 sm:size-10 sm:min-h-0 sm:min-w-0"
               aria-label={t("common.back")}
               onClick={goBack}
             >
               <ArrowLeft className="size-5" />
             </Button>
             <div className="min-w-0">
-              <p className="truncate font-display text-base font-semibold sm:text-lg">
+              <p className="truncate font-display text-sm font-semibold sm:text-lg">
                 {title || t("common.loading")}
               </p>
               <p className="text-xs text-muted-foreground">
@@ -1967,54 +1985,58 @@ export function WatchPage({
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">{mediaControls}</div>
+          <div className="flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
+            {mediaControls}
+          </div>
         </div>
         {!detail.isLoading &&
           !(!mediaEmbedUrl && mediaStream.isPending) &&
           !(playerMode === "native" && mediaStream.isPending) &&
           embedFallbacks.length > 0 && (
-            <div className="flex flex-wrap items-center justify-center gap-2 border-b border-foreground/5 bg-background/60 px-3 py-1.5">
-              <span className="text-xs text-muted-foreground">
+            <div className="flex shrink-0 flex-col gap-1.5 border-b border-foreground/5 bg-background/60 px-2.5 py-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-2 sm:px-3">
+              <span className="truncate text-[11px] text-muted-foreground sm:text-xs">
                 {autoSwitchNote ?? t("watch.embedNotice")}
               </span>
-              {embedFallbacks.map((fb, idx) => (
-                <button
-                  key={fb.url}
-                  type="button"
-                  onClick={() => {
-                    setIframeLoaded(false);
-                    setEmbedIndex(idx);
-                  }}
-                  className={cn(
-                    "inline-flex min-h-[44px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1 text-xs font-semibold transition sm:min-h-8",
-                    idx === safeEmbedIdx
-                      ? "border-cerulean bg-brand-gradient text-primary-foreground"
-                      : "border-foreground/15 bg-surface/80 text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {fb.available !== false && (
-                    <span
-                      className={cn(
-                        "size-1.5 rounded-full",
-                        idx === safeEmbedIdx ? "bg-primary-foreground" : "bg-emerald-400",
-                      )}
-                    />
-                  )}
-                  <span>{fb.label}</span>
-                </button>
-              ))}
-              {embedFallbacks.length > 1 && mediaEmbedUrl && (
-                <button
-                  type="button"
-                  onClick={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
-                  className="min-h-[44px] whitespace-nowrap rounded-lg border border-foreground/15 bg-surface/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground sm:min-h-8"
-                >
-                  {t("watch.nextServer")} →
-                </button>
-              )}
+              <div className="flex w-full min-w-0 flex-nowrap items-center justify-start gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:flex-wrap sm:justify-center sm:overflow-visible sm:pb-0">
+                {embedFallbacks.map((fb, idx) => (
+                  <button
+                    key={fb.url}
+                    type="button"
+                    onClick={() => {
+                      setIframeLoaded(false);
+                      setEmbedIndex(idx);
+                    }}
+                    className={cn(
+                      "inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1 text-xs font-semibold transition sm:min-h-8",
+                      idx === safeEmbedIdx
+                        ? "border-cerulean bg-brand-gradient text-primary-foreground"
+                        : "border-foreground/15 bg-surface/80 text-muted-foreground hover:text-foreground",
+                    )}
+                  >
+                    {fb.available !== false && (
+                      <span
+                        className={cn(
+                          "size-1.5 rounded-full",
+                          idx === safeEmbedIdx ? "bg-primary-foreground" : "bg-emerald-400",
+                        )}
+                      />
+                    )}
+                    <span>{fb.label}</span>
+                  </button>
+                ))}
+                {embedFallbacks.length > 1 && mediaEmbedUrl && (
+                  <button
+                    type="button"
+                    onClick={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
+                    className="min-h-[40px] whitespace-nowrap rounded-lg border border-foreground/15 bg-surface/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground sm:min-h-8"
+                  >
+                    {t("watch.nextServer")} →
+                  </button>
+                )}
+              </div>
             </div>
           )}
-        <div className="flex min-h-0 flex-1 items-stretch justify-center p-2 sm:p-4">
+        <div className="flex min-h-[280px] flex-1 items-stretch justify-center p-1.5 sm:min-h-0 sm:p-4">
           {detail.isLoading ||
           (!mediaEmbedUrl && mediaStream.isPending) ||
           (playerMode === "native" && mediaStream.isPending) ? (
@@ -2063,20 +2085,20 @@ export function WatchPage({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
-      <div className="flex flex-wrap items-center justify-between gap-3 p-3 sm:p-4">
+    <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 p-2.5 sm:p-4">
         <div className="flex min-w-0 items-center gap-3">
           <Button
             variant="glass"
             size="round"
-            className="min-h-[44px] min-w-[44px] sm:size-10 sm:min-h-0 sm:min-w-0"
+            className="min-h-[44px] min-w-[44px] shrink-0 sm:size-10 sm:min-h-0 sm:min-w-0"
             aria-label={t("common.back")}
             onClick={goBack}
           >
             <ArrowLeft className="size-5" />
           </Button>
           <div className="min-w-0">
-            <p className="truncate font-display text-base font-semibold sm:text-lg">
+            <p className="truncate font-display text-sm font-semibold sm:text-lg">
               {title || t("common.loading")}
             </p>
             <p className="text-xs text-muted-foreground">{t("watch.nowPlaying")}</p>
@@ -2084,14 +2106,14 @@ export function WatchPage({
         </div>
         <LiveWatchingBadge count={liveWatchers} />
       </div>
-      <div className="flex min-h-0 flex-1 items-center justify-center px-4 pb-6">
+      <div className="flex min-h-[280px] flex-1 items-center justify-center px-2 pb-4 sm:min-h-0 sm:px-4 sm:pb-6">
         {detail.isLoading ? (
           <Loader2 className="size-12 animate-spin text-cerulean" />
         ) : streamUrl ? (
           <EmbedPlayerFrame
             src={streamUrl}
             title={title}
-            className="aspect-video w-full max-w-6xl"
+            className="aspect-video w-full max-w-6xl self-stretch"
             referrerPolicy="strict-origin-when-cross-origin"
           />
         ) : (

@@ -20,6 +20,9 @@ function parseTimestamp(raw: string): number | null {
 
 function cleanCueText(raw: string): string {
   return raw
+    .replace(/\\N/g, "\n")
+    .replace(/\\n/g, "\n")
+    .replace(/\\h/g, " ")
     .replace(/<[^>]+>/g, "")
     .replace(/\{\\[^}]+\}/g, "")
     .replace(/&amp;/g, "&")
@@ -44,12 +47,10 @@ export function parseVtt(raw: string): SubtitleCue[] {
     if (!lines.length) continue;
 
     const first = lines[0]!;
-    if (
-      first.startsWith("WEBVTT") ||
-      first.startsWith("NOTE") ||
-      first.startsWith("STYLE") ||
-      first.startsWith("REGION")
-    ) {
+    if (first.startsWith("NOTE") || first.startsWith("STYLE") || first.startsWith("REGION")) {
+      continue;
+    }
+    if (first.startsWith("WEBVTT") && !lines.some((l) => l.includes("-->"))) {
       continue;
     }
 
@@ -78,8 +79,10 @@ export function activeCueText(cues: SubtitleCue[], currentTime: number): string 
   const active: string[] = [];
   for (const cue of cues) {
     if (cue.start > currentTime) break;
-    if (currentTime >= cue.start && currentTime <= cue.end) {
-      active.push(cue.text);
+    if (currentTime >= cue.start && currentTime < cue.end) {
+      if (!active.includes(cue.text)) {
+        active.push(cue.text);
+      }
     }
   }
   return active.join("\n");

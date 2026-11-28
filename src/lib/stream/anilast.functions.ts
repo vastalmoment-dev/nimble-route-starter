@@ -180,14 +180,15 @@ function isFrenchTrack(track: SubtitleTrack): boolean {
 
 function trackPriority(track: SubtitleTrack, prefLang: "en" | "fr"): number {
   const s = `${track.lang} ${track.label}`.toLowerCase();
+  const signsPenalty = /\bsigns?\b|\bsongs?\b|\bforced\b/i.test(track.label) ? -0.5 : 0;
   if (prefLang === "fr") {
-    if (isFrenchTrack(track)) return 3;
-    if (s.startsWith("en") || s.includes("english")) return 2;
-    return 0;
+    if (isFrenchTrack(track)) return 3 + signsPenalty;
+    if (s.startsWith("en") || s.includes("english")) return 2 + signsPenalty;
+    return signsPenalty;
   }
-  if (s.startsWith("en") || s.includes("english")) return 3;
-  if (isFrenchTrack(track)) return 1;
-  return 0;
+  if (s.startsWith("en") || s.includes("english")) return 3 + signsPenalty;
+  if (isFrenchTrack(track)) return 1 + signsPenalty;
+  return signsPenalty;
 }
 
 const StreamInputSchema = z.object({
