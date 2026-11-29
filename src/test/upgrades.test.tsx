@@ -1,8 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { hydrateRoot } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AdSlot } from "@/components/ads/AdSlot";
 import { AdsterraScript } from "@/components/ads/AdsterraScript";
+import { FloatingPromo, PromoPopup } from "@/components/ads/PromoPopup";
 import { AnimeCatalogGrid } from "@/components/media/AnimeCatalogGrid";
 import VideoPlayer from "@/components/player/VideoPlayer";
 import { parseMasterPlaylist, parseMediaPlaylist } from "@/lib/download/hls";
@@ -162,7 +165,9 @@ describe("Subtitles inside the video frame & player resume seek", () => {
   });
 });
 
-describe("Adsterra script placement", () => {
+describe("User-friendly ad placement & popup/adult ad removal", () => {
+  const originalInnerWidth = window.innerWidth;
+
   beforeEach(() => {
     vi.useFakeTimers();
     document.getElementById("shadow-adsterra-loader")?.remove();
@@ -171,25 +176,32 @@ describe("Adsterra script placement", () => {
   afterEach(() => {
     vi.useRealTimers();
     document.getElementById("shadow-adsterra-loader")?.remove();
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: originalInnerWidth,
+    });
   });
 
-  it("does not inject Adsterra script on watch routes and injects once after browse dwell", () => {
-    const { rerender } = render(<AdsterraScript enabled={false} />);
+  it("keeps popup, floating corner overlay, and popunder scripts completely disabled", () => {
+    const { container: scriptContainer } = render(<AdsterraScript enabled={true} />);
     act(() => {
       vi.advanceTimersByTime(10_000);
     });
+    expect(scriptContainer.innerHTML).toBe("");
     expect(document.getElementById("shadow-adsterra-loader")).toBeNull();
+    expect(document.querySelector('script[src*="abscloud.org"]')).toBeNull();
 
-    rerender(<AdsterraScript enabled={true} />);
-    act(() => {
-      vi.advanceTimersByTime(2_000);
-    });
-    const script = document.getElementById("shadow-adsterra-loader");
-    expect(script).toBeTruthy();
-    expect(script?.getAttribute("data-cfasync")).toBe("false");
-    expect(script?.getAttribute("src")).toBe(
-      "https://abscloud.org/1/36ab3dcb9658b1a279bded157b344c72",
+    const { container: popupContainer } = render(
+      <>
+        <PromoPopup delay={0} />
+        <FloatingPromo />
+      </>,
     );
+    act(() => {
+      vi.advanceTimersByTime(5_000);
+    });
+    expect(popupContainer.innerHTML).toBe("");
   });
 
   it("renders the 160x300 Bauval sidebar banner inside an isolated iframe in sidebar AdSlot", () => {
@@ -207,26 +219,110 @@ describe("Adsterra script placement", () => {
     expect(srcDoc).toContain('"height":300');
   });
 
-  it("renders the Bauval native banner in a modern dismissible card isolated without top-navigation", () => {
-    const { container } = render(<AdSlot slot="native" compact />);
-    const aside = container.querySelector('aside[data-ad-slot="native"]');
-    expect(aside).toBeTruthy();
-    const iframe = aside?.querySelector("iframe");
-    expect(iframe).toBeTruthy();
-    expect(iframe?.getAttribute("loading")).toBe("eager");
+  it("renders responsive 728x90 desktop, 468x60 tablet, and 320x50 mobile banners cleanly and allows dismissing", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1280,
+    });
+    const { container, rerender } = render(<AdSlot slot="leaderboard" />);
+    const aside = container.querySelector('aside[data-ad-slot="leaderboard"]');
+    expect(aside?.textContent).toContain("Sponsored");
+    expect(aside?.textContent).not.toContain("18+");
+    let iframe = aside?.querySelector("iframe");
+    expect(iframe?.getAttribute("width")).toBe("728");
+    expect(iframe?.getAttribute("height")).toBe("90");
+    expect(iframe?.getAttribute("srcdoc")).toContain(
+      "https://bauval.org/22/f718630f2f2cb15c01a408438544fb0b",
+    );
     const sandbox = iframe?.getAttribute("sandbox") ?? "";
     expect(sandbox).toContain("allow-scripts");
-    expect(sandbox).toContain("allow-popups");
     expect(sandbox).not.toContain("allow-top-navigation");
-    const srcDoc = iframe?.getAttribute("srcdoc") ?? "";
-    expect(srcDoc).toContain('<base target="_blank" rel="noopener noreferrer">');
-    expect(srcDoc).toContain('<div id="container-2ee47ea27cf3ea2e4c24efd6cf7dacdd"></div>');
-    expect(srcDoc).toContain("https://bauval.org/21/2ee47ea27cf3ea2e4c24efd6cf7dacdd");
-    expect(srcDoc).toContain('fetchpriority="high"');
 
-    const hideBtn = screen.getByRole("button", { name: /hide advertisement/i });
-    fireEvent.click(hideBtn);
-    expect(container.querySelector('aside[data-ad-slot="native"]')).toBeNull();
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 768 });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    iframe = aside?.querySelector("iframe");
+    expect(iframe?.getAttribute("width")).toBe("468");
+    expect(iframe?.getAttribute("height")).toBe("60");
+    expect(iframe?.getAttribute("srcdoc")).toContain(
+      "https://bauval.org/22/e9e4ab90b8b36c24ada939f1dc5ca63f",
+    );
+
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 390 });
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+    });
+    iframe = aside?.querySelector("iframe");
+    expect(iframe?.getAttribute("width")).toBe("320");
+    expect(iframe?.getAttribute("height")).toBe("50");
+    expect(iframe?.getAttribute("srcdoc")).toContain(
+      "https://bauval.org/22/2ed0f20c5daced8ab567bced69c24d89",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /hide advertisement/i }));
+    rerender(<AdSlot slot="leaderboard" />);
+    expect(container.querySelector('aside[data-ad-slot="leaderboard"]')).toBeNull();
+  });
+
+  it("renders 160x600 skyscraper and user-friendly direct-link partner card cleanly", () => {
+    const { container } = render(
+      <>
+        <AdSlot slot="skyscraper" />
+        <AdSlot slot="direct-link" compact />
+      </>,
+    );
+
+    const skyIframe = container.querySelector('aside[data-ad-slot="skyscraper"] iframe');
+    expect(skyIframe?.getAttribute("width")).toBe("160");
+    expect(skyIframe?.getAttribute("height")).toBe("600");
+    expect(skyIframe?.getAttribute("srcdoc")).toContain(
+      "https://bauval.org/22/82d7ae71b2076ca5047ac20fe79bb89f",
+    );
+
+    const directLink = container.querySelector('aside[data-ad-slot="direct-link"] a');
+    expect(directLink?.getAttribute("href")).toBe(
+      "https://araplhn.org/4/c0a50b3a01303c9abdbac30503937aa6",
+    );
+    expect(directLink?.getAttribute("target")).toBe("_blank");
+    expect(directLink?.getAttribute("rel")).toContain("noopener");
+  });
+
+  it("hydrates cleanly on mobile viewports without SSR hydration mismatch", () => {
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 1280,
+    });
+    const ssrHtml = renderToString(<AdSlot slot="leaderboard" compact />);
+
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      writable: true,
+      value: 390,
+    });
+    const host = document.createElement("div");
+    host.innerHTML = ssrHtml;
+    document.body.appendChild(host);
+
+    const recoverableErrors: unknown[] = [];
+    let root!: ReturnType<typeof hydrateRoot>;
+    act(() => {
+      root = hydrateRoot(host, <AdSlot slot="leaderboard" compact />, {
+        onRecoverableError: (err) => recoverableErrors.push(err),
+      });
+    });
+
+    expect(recoverableErrors).toHaveLength(0);
+    const iframe = host.querySelector("iframe");
+    expect(iframe?.getAttribute("width")).toBe("320");
+    expect(iframe?.getAttribute("height")).toBe("50");
+
+    act(() => {
+      root.unmount();
+    });
+    host.remove();
   });
 });
 

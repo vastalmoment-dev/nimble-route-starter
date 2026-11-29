@@ -326,6 +326,9 @@ function Footer() {
   const { t } = useT();
   return (
     <footer className="mt-16 border-t border-foreground/5 px-4 py-10 text-xs text-muted-foreground sm:px-8 lg:px-12">
+      <div className="mb-8">
+        <AdSlot slot="leaderboard" compact />
+      </div>
       <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
         <ShadowWordmark />
         <p className="max-w-lg">{t("shell.footerTagline")}</p>

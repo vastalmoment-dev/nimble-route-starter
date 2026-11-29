@@ -13,6 +13,8 @@ export function customStreamUrl(key: string, fromData?: string | null): string |
 export const isDirectVideo = (url: string) => /\.(m3u8|mp4)(\?|#|$)/i.test(url);
 
 export function youtubeEmbedId(url: string): string | null {
-  const m = url.match(/^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/([A-Za-z0-9_-]{11})(?:[?#]|$)/i);
+  const m = url.match(
+    /^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\/embed\/([A-Za-z0-9_-]{11})(?:[?#]|$)/i,
+  );
   return m?.[1] ?? null;
 }

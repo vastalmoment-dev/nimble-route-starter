@@ -11,16 +11,12 @@ import {
 } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, type ReactNode } from "react";
 
-import { AdsterraScript } from "../components/ads/AdsterraScript";
 import { IntroAnimation } from "../components/branding/IntroAnimation";
 import { AppShell } from "../components/layout/AppShell";
 import { MediaModalProvider } from "../components/media/MediaModalContext";
 import { WatchNavigationProvider } from "../components/player/WatchNavigation";
 import { LanguageProvider, useT } from "../lib/i18n";
 
-const LazyFloatingPromo = lazy(() =>
-  import("../components/ads/PromoPopup").then((m) => ({ default: m.FloatingPromo })),
-);
 const LazyDownloadsTray = lazy(() =>
   import("../components/media/DownloadsTray").then((m) => ({ default: m.DownloadsTray })),
 );
@@ -144,8 +140,6 @@ function RootComponent() {
   // The player owns the whole screen; every other page sits inside the app shell.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isPlayer = pathname.startsWith("/watch/");
-  const showFloatingPromo =
-    !isPlayer && !pathname.startsWith("/policy") && !pathname.startsWith("/settings");
 
   return (
     <QueryClientProvider client={queryClient}>
@@ -162,10 +156,7 @@ function RootComponent() {
             )}
           </MediaModalProvider>
           <IntroAnimation />
-          {/* Polite delayed ads while browsing; never loaded inside the active /watch/* player. */}
-          <AdsterraScript enabled={!isPlayer} />
           <Suspense fallback={null}>
-            {showFloatingPromo && <LazyFloatingPromo />}
             <LazyDownloadsTray />
           </Suspense>
         </WatchNavigationProvider>

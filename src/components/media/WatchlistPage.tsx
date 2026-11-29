@@ -434,7 +434,7 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
       )}
       {(entries.length > 0 || downloadJobs.length > 0 || offlineEntries.length > 0) && (
         <div className="mt-10">
-          <AdSlot slot="native" />
+          <AdSlot slot="leaderboard" />
         </div>
       )}
     </div>

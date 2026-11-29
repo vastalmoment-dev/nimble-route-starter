@@ -1,7 +1,17 @@
 /**
  * Ad slot registry. Each slot defines dimensions and optional network keys.
+ * All external banners run inside sandboxed iframes without popunders or adult feeds.
  */
-export type AdSlotId = "sidebar" | "leaderboard" | "rectangle" | "player-companion" | "native";
+export type AdSlotId =
+  | "sidebar"
+  | "mobile-banner"
+  | "compact-banner"
+  | "leaderboard"
+  | "skyscraper"
+  | "direct-link"
+  | "rectangle"
+  | "player-companion"
+  | "native";
 
 export interface AdSlotConfig {
   width: number;
@@ -10,19 +20,62 @@ export interface AdSlotConfig {
   envKey: string;
 }
 
-export const BAUVAL_SIDEBAR_BANNER = {
+export interface BauvalBannerSpec {
+  key: string;
+  format: "iframe";
+  width: number;
+  height: number;
+  params: Record<string, never>;
+  scriptSrc: string;
+}
+
+export const BAUVAL_SIDEBAR_BANNER: BauvalBannerSpec = {
   key: "2a31814008f1846b736fd03f471f4beb",
-  format: "iframe" as const,
+  format: "iframe",
   width: 160,
   height: 300,
   params: {},
   scriptSrc: "https://bauval.org/22/2a31814008f1846b736fd03f471f4beb",
-} as const;
+};
 
-export const BAUVAL_NATIVE_BANNER = {
-  id: "2ee47ea27cf3ea2e4c24efd6cf7dacdd",
-  containerId: "container-2ee47ea27cf3ea2e4c24efd6cf7dacdd",
-  scriptSrc: "https://bauval.org/21/2ee47ea27cf3ea2e4c24efd6cf7dacdd",
+export const BAUVAL_MOBILE_BANNER: BauvalBannerSpec = {
+  key: "2ed0f20c5daced8ab567bced69c24d89",
+  format: "iframe",
+  width: 320,
+  height: 50,
+  params: {},
+  scriptSrc: "https://bauval.org/22/2ed0f20c5daced8ab567bced69c24d89",
+};
+
+export const BAUVAL_COMPACT_BANNER: BauvalBannerSpec = {
+  key: "e9e4ab90b8b36c24ada939f1dc5ca63f",
+  format: "iframe",
+  width: 468,
+  height: 60,
+  params: {},
+  scriptSrc: "https://bauval.org/22/e9e4ab90b8b36c24ada939f1dc5ca63f",
+};
+
+export const BAUVAL_LEADERBOARD_BANNER: BauvalBannerSpec = {
+  key: "f718630f2f2cb15c01a408438544fb0b",
+  format: "iframe",
+  width: 728,
+  height: 90,
+  params: {},
+  scriptSrc: "https://bauval.org/22/f718630f2f2cb15c01a408438544fb0b",
+};
+
+export const BAUVAL_SKYSCRAPER_BANNER: BauvalBannerSpec = {
+  key: "82d7ae71b2076ca5047ac20fe79bb89f",
+  format: "iframe",
+  width: 160,
+  height: 600,
+  params: {},
+  scriptSrc: "https://bauval.org/22/82d7ae71b2076ca5047ac20fe79bb89f",
+};
+
+export const ARAPLHN_DIRECT_LINK = {
+  url: "https://araplhn.org/4/c0a50b3a01303c9abdbac30503937aa6",
 } as const;
 
 export const AD_SLOTS: Record<AdSlotId, AdSlotConfig> = {
@@ -32,13 +85,42 @@ export const AD_SLOTS: Record<AdSlotId, AdSlotConfig> = {
     label: "Sidebar Banner",
     envKey: "VITE_ADSTERRA_SIDEBAR_KEY",
   },
+  "mobile-banner": {
+    width: BAUVAL_MOBILE_BANNER.width,
+    height: BAUVAL_MOBILE_BANNER.height,
+    label: "Mobile Banner",
+    envKey: "VITE_ADSTERRA_MOBILE_KEY",
+  },
+  "compact-banner": {
+    width: BAUVAL_COMPACT_BANNER.width,
+    height: BAUVAL_COMPACT_BANNER.height,
+    label: "Compact Banner",
+    envKey: "VITE_ADSTERRA_COMPACT_KEY",
+  },
   leaderboard: {
-    width: 728,
-    height: 90,
-    label: "Leaderboard",
+    width: BAUVAL_LEADERBOARD_BANNER.width,
+    height: BAUVAL_LEADERBOARD_BANNER.height,
+    label: "Leaderboard Banner",
     envKey: "VITE_ADSTERRA_LEADERBOARD_KEY",
   },
-  rectangle: { width: 300, height: 250, label: "Rectangle", envKey: "VITE_ADSTERRA_RECTANGLE_KEY" },
+  skyscraper: {
+    width: BAUVAL_SKYSCRAPER_BANNER.width,
+    height: BAUVAL_SKYSCRAPER_BANNER.height,
+    label: "Skyscraper Banner",
+    envKey: "VITE_ADSTERRA_SKYSCRAPER_KEY",
+  },
+  "direct-link": {
+    width: 728,
+    height: 88,
+    label: "Sponsored Partner Link",
+    envKey: "VITE_ADSTERRA_DIRECT_KEY",
+  },
+  rectangle: {
+    width: 300,
+    height: 250,
+    label: "Rectangle",
+    envKey: "VITE_ADSTERRA_RECTANGLE_KEY",
+  },
   "player-companion": {
     width: 300,
     height: 250,
@@ -46,23 +128,28 @@ export const AD_SLOTS: Record<AdSlotId, AdSlotConfig> = {
     envKey: "VITE_ADSTERRA_COMPANION_KEY",
   },
   native: {
-    width: 728,
-    height: 180,
-    label: "Sponsored Partner Content",
-    envKey: "VITE_ADSTERRA_NATIVE_KEY",
+    width: BAUVAL_LEADERBOARD_BANNER.width,
+    height: BAUVAL_LEADERBOARD_BANNER.height,
+    label: "Sponsored Banner",
+    envKey: "VITE_ADSTERRA_LEADERBOARD_KEY",
   },
 };
 
 export function getAdKey(slot: AdSlotId): string | null {
   const env = import.meta.env as Record<string, string | undefined>;
   if (slot === "sidebar") return env[AD_SLOTS[slot].envKey] || BAUVAL_SIDEBAR_BANNER.key;
-  if (slot === "native") return env[AD_SLOTS[slot].envKey] || BAUVAL_NATIVE_BANNER.id;
+  if (slot === "mobile-banner") return env[AD_SLOTS[slot].envKey] || BAUVAL_MOBILE_BANNER.key;
+  if (slot === "compact-banner") return env[AD_SLOTS[slot].envKey] || BAUVAL_COMPACT_BANNER.key;
+  if (slot === "leaderboard" || slot === "native") {
+    return env[AD_SLOTS[slot].envKey] || BAUVAL_LEADERBOARD_BANNER.key;
+  }
+  if (slot === "skyscraper") return env[AD_SLOTS[slot].envKey] || BAUVAL_SKYSCRAPER_BANNER.key;
   return env[AD_SLOTS[slot].envKey] || null;
 }
 
 export function getAdHost(): string {
   const env = import.meta.env as Record<string, string | undefined>;
-  return env["VITE_ADSTERRA_HOST"] || "www.highperformanceformat.com";
+  return env["VITE_ADSTERRA_HOST"] || "bauval.org";
 }
 
 /** Isolated iframe document for an external banner script so atOptions stays scoped cleanly. */
@@ -74,12 +161,4 @@ export function adsterraDocument(
 ) {
   const opts = JSON.stringify({ key, format: "iframe", height, width, params: {} });
   return `<!doctype html><html><head><base target="_blank" rel="noopener noreferrer"><style>html,body{margin:0;padding:0;background:transparent;overflow:hidden;display:flex;align-items:center;justify-content:center;width:${width}px;height:${height}px;}</style></head><body><script>atOptions=${opts};</script><script data-cfasync="false" src="${scriptSrc}"></script></body></html>`;
-}
-
-/** Isolated, dark-styled iframe document for the Bauval native container widget. */
-export function nativeBannerDocument(
-  containerId: string = BAUVAL_NATIVE_BANNER.containerId,
-  scriptSrc: string = BAUVAL_NATIVE_BANNER.scriptSrc,
-) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><base target="_blank" rel="noopener noreferrer"><style>html,body{margin:0;padding:0;background:transparent;color-scheme:dark;font-family:system-ui,-apple-system,sans-serif;color:#e5e7eb;overflow-x:hidden;}#${containerId}{width:100%;}#${containerId} img{max-width:100%;height:auto;border-radius:10px;}#${containerId} a{color:inherit;text-decoration:none;}</style></head><body><div id="${containerId}"></div><script async fetchpriority="high" data-cfasync="false" src="${scriptSrc}"></script><script>(function(){var el=document.getElementById(${JSON.stringify(containerId)});if(!el||!window.parent)return;var last=0;var send=function(){var h=Math.ceil(document.body.scrollHeight||el.scrollHeight||0);if(h>0&&h!==last){last=h;window.parent.postMessage({type:"shadow-native-ad-resize",id:${JSON.stringify(containerId)},height:h},"*");}};if(typeof ResizeObserver!=="undefined"){new ResizeObserver(send).observe(document.body);}if(typeof MutationObserver!=="undefined"){new MutationObserver(send).observe(el,{childList:true,subtree:true});}window.addEventListener("load",send);setTimeout(send,400);setTimeout(send,1500);})();</script></body></html>`;
 }

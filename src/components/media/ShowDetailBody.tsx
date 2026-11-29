@@ -64,15 +64,8 @@ export function ShowDetailBody({
   const { open } = useMediaModal();
   const { data, isLoading, isError } = useQuery(detailQuery(item.source, item.id, lang));
   const settings = useUserSettings();
-  const [audio, setAudio] = useState<AudioOption>(() =>
-    resolvePreferredAnimeAudio({
-      explicitAudio: initialAudio,
-      lastWatched:
-        typeof window !== "undefined"
-          ? playbackProgress.getLastWatched(item.source, item.id)
-          : null,
-      settings,
-    }),
+  const [audio, setAudio] = useState<AudioOption>(
+    initialAudio === "dub" || initialAudio === "sub" ? initialAudio : "sub",
   );
   const [includeSubtitles, setIncludeSubtitles] = useState(() => settings.downloadIncludeSubtitles);
   const [selectedSeason, setSelectedSeason] = useState<number | null>(initialSeason ?? null);
@@ -605,7 +598,7 @@ export function ShowDetailBody({
             </div>
           )}
 
-          <AdSlot slot="native" compact />
+          <AdSlot slot="compact-banner" compact />
 
           {relations.length > 0 && (
             <div>
@@ -738,7 +731,7 @@ export function ShowDetailBody({
           )}
 
           <div className="flex justify-center pt-2 md:hidden">
-            <AdSlot slot="sidebar" />
+            <AdSlot slot="mobile-banner" compact className="w-full" />
           </div>
         </div>
         <div className="hidden md:block">
@@ -751,9 +744,9 @@ export function ShowDetailBody({
               imdbId={d.imdbId ?? item.imdbId}
               className="w-full rounded-xl shadow-card"
             />
-            <div className="flex justify-center">
-              <AdSlot slot="sidebar" />
-            </div>
+          </div>
+          <div className="mt-6 flex justify-center">
+            <AdSlot slot="skyscraper" />
           </div>
         </div>
       </div>

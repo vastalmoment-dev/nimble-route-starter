@@ -1,23 +1,80 @@
-import { X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ExternalLink, Sparkles, X } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   AD_SLOTS,
+  ARAPLHN_DIRECT_LINK,
   adsterraDocument,
-  BAUVAL_NATIVE_BANNER,
+  BAUVAL_COMPACT_BANNER,
+  BAUVAL_LEADERBOARD_BANNER,
+  BAUVAL_MOBILE_BANNER,
   BAUVAL_SIDEBAR_BANNER,
-  nativeBannerDocument,
+  BAUVAL_SKYSCRAPER_BANNER,
   type AdSlotId,
+  type BauvalBannerSpec,
 } from "@/lib/ads/config";
-import { PROMO_BANNERS } from "@/lib/promo/banners";
 import { cn } from "@/lib/utils";
 
 const AD_IFRAME_SANDBOX =
   "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox";
 
+type ViewportTier = "mobile" | "tablet" | "desktop";
+
+function getViewportTier(): ViewportTier {
+  if (typeof window === "undefined") return "desktop";
+  const w = window.innerWidth;
+  if (w < 640) return "mobile";
+  if (w < 1024) return "tablet";
+  return "desktop";
+}
+
+function useViewportTier(): ViewportTier {
+  // Match SSR initial tier ("desktop") during hydration, then sync actual viewport width after mount.
+  const [tier, setTier] = useState<ViewportTier>("desktop");
+
+  useEffect(() => {
+    const sync = () => setTier(getViewportTier());
+    sync();
+    window.addEventListener("resize", sync, { passive: true });
+    return () => window.removeEventListener("resize", sync);
+  }, []);
+
+  return tier;
+}
+
+const FRAME_SIZE_CLASSES: Record<string, string> = {
+  "160x300": "h-[300px] w-[160px]",
+  "160x600": "h-[600px] w-[160px]",
+  "320x50": "h-[50px] w-[320px] max-w-full",
+  "468x60": "h-[60px] w-[468px] max-w-full",
+  "728x90": "h-[90px] w-[728px] max-w-full",
+};
+
+function resolveBannerForSlot(slot: AdSlotId, tier: ViewportTier): BauvalBannerSpec | null {
+  switch (slot) {
+    case "sidebar":
+      return BAUVAL_SIDEBAR_BANNER;
+    case "skyscraper":
+      return BAUVAL_SKYSCRAPER_BANNER;
+    case "mobile-banner":
+      return BAUVAL_MOBILE_BANNER;
+    case "compact-banner":
+      return tier === "mobile" ? BAUVAL_MOBILE_BANNER : BAUVAL_COMPACT_BANNER;
+    case "leaderboard":
+    case "native":
+    case "rectangle":
+    case "player-companion":
+      if (tier === "mobile") return BAUVAL_MOBILE_BANNER;
+      if (tier === "tablet") return BAUVAL_COMPACT_BANNER;
+      return BAUVAL_LEADERBOARD_BANNER;
+    default:
+      return null;
+  }
+}
+
 /**
- * Renders the isolated 160x300 Bauval banner script inside `sidebar` vertical slots,
- * the modern sandboxed native banner card for `native` slots,
- * and the partner promo card for wide leaderboard / rectangle slots.
+ * Renders isolated, user-friendly display banners sized cleanly to the current breakpoint
+ * (320x50 mobile, 468x60 compact/tablet, 728x90 desktop leaderboard, 160x300 sidebar,
+ * 160x600 skyscraper) and an optional dismissible sponsored partner link card.
  */
 export function AdSlot({
   slot,
@@ -29,72 +86,73 @@ export function AdSlot({
   compact?: boolean;
 }) {
   const cfg = AD_SLOTS[slot];
-  const promo = PROMO_BANNERS[0]!;
-  const [copied, setCopied] = useState(false);
+  const tier = useViewportTier();
   const [mounted, setMounted] = useState(false);
-  const [nearViewport, setNearViewport] = useState(false);
-  const [iframeLoaded, setIframeLoaded] = useState(false);
   const [dismissed, setDismissed] = useState(false);
-  const [nativeHeight, setNativeHeight] = useState<number>(compact ? 140 : cfg.height);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const nativeContainerRef = useRef<HTMLElement | null>(null);
-  const nativeIframeRef = useRef<HTMLIFrameElement | null>(null);
-  const wide = cfg.width > cfg.height * 2;
 
   useEffect(() => {
     setMounted(true);
-    return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    };
   }, []);
 
-  useEffect(() => {
-    if (slot !== "native") return;
-    if (typeof IntersectionObserver === "undefined") {
-      setNearViewport(true);
-      return;
-    }
-    const el = nativeContainerRef.current;
-    if (!el) {
-      setNearViewport(true);
-      return;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setNearViewport(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: "600px 0px" },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [slot, dismissed]);
+  if (dismissed) return null;
 
-  useEffect(() => {
-    if (slot !== "native") return;
-    const onMessage = (event: MessageEvent) => {
-      if (
-        nativeIframeRef.current?.contentWindow &&
-        event.source &&
-        event.source !== nativeIframeRef.current.contentWindow
-      ) {
-        return;
-      }
-      const data = event.data as { type?: string; id?: string; height?: number } | null;
-      if (
-        data?.type === "shadow-native-ad-resize" &&
-        data.id === BAUVAL_NATIVE_BANNER.containerId &&
-        typeof data.height === "number" &&
-        Number.isFinite(data.height)
-      ) {
-        setNativeHeight(Math.max(110, Math.min(compact ? 260 : 360, Math.ceil(data.height))));
-      }
-    };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [slot, compact]);
+  if (slot === "direct-link") {
+    return (
+      <aside
+        data-ad-slot={slot}
+        aria-label="Sponsored partner link"
+        className={cn(
+          "overflow-hidden rounded-2xl border border-foreground/10 bg-surface/85 shadow-card backdrop-blur-sm",
+          className,
+        )}
+      >
+        <div
+          className={cn(
+            "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between",
+            compact ? "px-4 py-3" : "px-5 py-4",
+          )}
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-cerulean/30 bg-cerulean/10 text-cerulean">
+              <Sparkles className="size-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-cerulean">
+                Sponsored · Support SHADOW
+              </p>
+              <p className="mt-0.5 truncate text-sm font-semibold text-foreground">
+                Keep streaming free — check out our featured partner offer
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <a
+              href={ARAPLHN_DIRECT_LINK.url}
+              target="_blank"
+              rel="sponsored noopener noreferrer"
+              className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-lg bg-brand-gradient px-4 py-2 text-xs font-semibold text-primary-foreground shadow-sm transition hover:brightness-110"
+            >
+              <span>Explore Partner</span>
+              <ExternalLink className="size-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => setDismissed(true)}
+              aria-label="Hide advertisement"
+              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-foreground/10 text-muted-foreground transition hover:bg-foreground/10 hover:text-foreground"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+        </div>
+      </aside>
+    );
+  }
+
+  const banner = resolveBannerForSlot(slot, tier);
+  if (!banner) return null;
+  const sizeKey = `${banner.width}x${banner.height}`;
+  const frameClass = FRAME_SIZE_CLASSES[sizeKey] ?? "max-w-full";
 
   if (slot === "sidebar") {
     return (
@@ -103,21 +161,16 @@ export function AdSlot({
         aria-label="Advertisement"
         className={cn(
           "shrink-0 overflow-hidden rounded-xl border border-foreground/10 bg-surface/60",
+          frameClass,
           className,
         )}
-        style={{ width: cfg.width, height: cfg.height }}
       >
         {mounted && (
           <iframe
             title={cfg.label}
-            srcDoc={adsterraDocument(
-              BAUVAL_SIDEBAR_BANNER.key,
-              cfg.width,
-              cfg.height,
-              BAUVAL_SIDEBAR_BANNER.scriptSrc,
-            )}
-            width={cfg.width}
-            height={cfg.height}
+            srcDoc={adsterraDocument(banner.key, banner.width, banner.height, banner.scriptSrc)}
+            width={banner.width}
+            height={banner.height}
             scrolling="no"
             sandbox={AD_IFRAME_SANDBOX}
             className="block size-full border-0 bg-transparent"
@@ -127,63 +180,40 @@ export function AdSlot({
     );
   }
 
-  if (slot === "native") {
-    if (dismissed) return null;
-    const shouldRenderFrame = mounted && nearViewport;
+  if (slot === "skyscraper") {
     return (
       <aside
-        ref={nativeContainerRef}
         data-ad-slot={slot}
         aria-label="Sponsored advertisement"
         className={cn(
-          "overflow-hidden rounded-2xl border border-foreground/10 bg-surface/85 shadow-card backdrop-blur-sm",
+          "flex w-[176px] shrink-0 flex-col items-center overflow-hidden rounded-2xl border border-foreground/10 bg-surface/80 p-2 shadow-card backdrop-blur-sm",
           className,
         )}
       >
-        <div
-          className={cn(
-            "flex items-center justify-between gap-2 border-b border-foreground/10 bg-background/40",
-            compact ? "px-3 py-1.5" : "px-4 py-2",
-          )}
-        >
-          <span className="text-[11px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-            Sponsored · 18+
+        <div className="mb-1.5 flex w-full items-center justify-between gap-1 px-1">
+          <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+            Sponsored
           </span>
           <button
             type="button"
             onClick={() => setDismissed(true)}
             aria-label="Hide advertisement"
-            className="inline-flex min-h-[32px] items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground transition hover:bg-foreground/10 hover:text-foreground"
+            className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition hover:bg-foreground/10 hover:text-foreground"
           >
             <X className="size-3.5" />
-            <span>Hide</span>
           </button>
         </div>
-        <div className={cn("relative", compact ? "p-2.5 sm:p-3" : "p-3 sm:p-4")}>
-          {!iframeLoaded && (
-            <div
-              aria-hidden="true"
-              style={{ height: nativeHeight }}
-              className="w-full rounded-xl skeleton-shimmer"
-            />
-          )}
-          {shouldRenderFrame && (
+        <div className={cn("overflow-hidden rounded-lg bg-background/40", frameClass)}>
+          {mounted && (
             <iframe
-              ref={nativeIframeRef}
               title={cfg.label}
-              srcDoc={nativeBannerDocument(
-                BAUVAL_NATIVE_BANNER.containerId,
-                BAUVAL_NATIVE_BANNER.scriptSrc,
-              )}
+              srcDoc={adsterraDocument(banner.key, banner.width, banner.height, banner.scriptSrc)}
+              width={banner.width}
+              height={banner.height}
+              loading="lazy"
+              scrolling="no"
               sandbox={AD_IFRAME_SANDBOX}
-              loading="eager"
-              referrerPolicy="no-referrer-when-downgrade"
-              onLoad={() => setIframeLoaded(true)}
-              style={{ height: nativeHeight }}
-              className={cn(
-                "block w-full border-0 bg-transparent transition-[height,opacity] duration-200",
-                !iframeLoaded && "pointer-events-none absolute inset-0 opacity-0",
-              )}
+              className="block size-full border-0 bg-transparent"
             />
           )}
         </div>
@@ -191,74 +221,50 @@ export function AdSlot({
     );
   }
 
-  const copy = async () => {
-    if (!promo.code) return;
-    try {
-      await navigator.clipboard.writeText(promo.code);
-      setCopied(true);
-      if (timerRef.current) clearTimeout(timerRef.current);
-      timerRef.current = setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* clipboard unavailable */
-    }
-  };
   return (
     <aside
       data-ad-slot={slot}
-      aria-label={`Sponsored: ${promo.partner}`}
-      className={cn("shrink-0 rounded-xl bg-brand-gradient p-px", className)}
-      style={{ width: cfg.width, maxWidth: "100%" }}
+      aria-label="Sponsored advertisement"
+      className={cn(
+        "overflow-hidden rounded-2xl border border-foreground/10 bg-surface/80 shadow-card backdrop-blur-sm",
+        className,
+      )}
     >
       <div
         className={cn(
-          "flex size-full gap-3 rounded-[calc(0.75rem-1px)] bg-card p-3",
-          wide ? "flex-row items-center" : "flex-col",
+          "flex items-center justify-between gap-2 border-b border-foreground/10 bg-background/40",
+          compact ? "px-3 py-1" : "px-4 py-1.5",
         )}
       >
-        {promo.image && (
-          <a
-            href={promo.href}
-            target="_blank"
-            rel="sponsored noopener noreferrer"
-            className="shrink-0"
-          >
-            <img
-              src={promo.image}
-              alt={`${promo.partner} promotional banner`}
+        <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
+          Sponsored
+        </span>
+        <button
+          type="button"
+          onClick={() => setDismissed(true)}
+          aria-label="Hide advertisement"
+          className="inline-flex min-h-[28px] items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition hover:bg-foreground/10 hover:text-foreground"
+        >
+          <X className="size-3.5" />
+          <span>Hide</span>
+        </button>
+      </div>
+      <div className={cn("flex justify-center overflow-x-auto", compact ? "p-2" : "p-2.5 sm:p-3")}>
+        <div className={cn("shrink-0 overflow-hidden rounded-lg", frameClass)}>
+          {mounted && (
+            <iframe
+              key={banner.key}
+              title={cfg.label}
+              srcDoc={adsterraDocument(banner.key, banner.width, banner.height, banner.scriptSrc)}
+              width={banner.width}
+              height={banner.height}
               loading="lazy"
-              decoding="async"
-              className={cn("aspect-square rounded-lg object-cover", wide ? "h-16 w-16" : "w-full")}
+              scrolling="no"
+              sandbox={AD_IFRAME_SANDBOX}
+              className="block size-full border-0 bg-transparent"
             />
-          </a>
-        )}
-        <div className="min-w-0 flex-1">
-          <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-muted-foreground">
-            Sponsored · {promo.partner}
-          </p>
-          <p className="mt-1 text-sm font-semibold leading-snug text-foreground">
-            {promo.headline}
-          </p>
-        </div>
-        <div className={cn("flex gap-2", wide ? "shrink-0 items-center" : "flex-col")}>
-          {promo.code && (
-            <button
-              type="button"
-              onClick={copy}
-              className="rounded-md border border-dashed border-cerulean/60 px-2 py-1 font-mono text-xs font-bold tracking-wider text-cerulean"
-            >
-              {copied ? "Copied!" : promo.code}
-            </button>
           )}
-          <a
-            href={promo.href}
-            target="_blank"
-            rel="sponsored noopener noreferrer"
-            className="rounded-md bg-brand-gradient px-3 py-1.5 text-center text-xs font-semibold text-primary-foreground"
-          >
-            {promo.ctaLabel}
-          </a>
         </div>
-        <p className="text-[9px] text-muted-foreground">18+ · T&Cs apply</p>
       </div>
     </aside>
   );

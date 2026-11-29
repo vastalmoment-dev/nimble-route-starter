@@ -539,74 +539,79 @@ export function MangaPage() {
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
-            {items.map((item) => (
-              <article
-                key={item.id}
-                className="group/card flex min-w-0 flex-col overflow-hidden rounded-lg border border-foreground/10 bg-surface/60"
-              >
-                <button
-                  type="button"
-                  onClick={() => setSelectedManga(item)}
-                  aria-label={
-                    lang === "fr"
-                      ? `Ouvrir les chapitres de ${item.title}`
-                      : `Open ${item.title} chapters`
-                  }
-                  className="relative aspect-[2/3] w-full overflow-hidden bg-scrim text-left"
+          <div className="flex items-start gap-6">
+            <div className="grid min-w-0 flex-1 grid-cols-2 gap-x-5 gap-y-8 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-6">
+              {items.map((item) => (
+                <article
+                  key={item.id}
+                  className="group/card flex min-w-0 flex-col overflow-hidden rounded-lg border border-foreground/10 bg-surface/60"
                 >
-                  <MangaCover item={item} />
-                </button>
-                <div className="flex flex-1 flex-col gap-2 p-3.5">
-                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                    {item.genres[0] && (
-                      <span className="text-cerulean">
-                        {translateMangaGenre(item.genres[0], lang)}
-                      </span>
-                    )}
-                    {item.genres[0] && (item.lastChapter || item.year) && (
-                      <span aria-hidden="true">·</span>
-                    )}
-                    {item.lastChapter ? (
-                      <span className="tabular-nums">Ch. {item.lastChapter}</span>
-                    ) : (
-                      item.year && <span className="tabular-nums">{item.year}</span>
-                    )}
-                  </div>
                   <button
                     type="button"
                     onClick={() => setSelectedManga(item)}
-                    className="text-left font-bold leading-snug line-clamp-2 transition hover:text-cerulean"
+                    aria-label={
+                      lang === "fr"
+                        ? `Ouvrir les chapitres de ${item.title}`
+                        : `Open ${item.title} chapters`
+                    }
+                    className="relative aspect-[2/3] w-full overflow-hidden bg-scrim text-left"
                   >
-                    {item.title}
+                    <MangaCover item={item} />
                   </button>
-                  <div className="mt-auto flex flex-col gap-2 pt-2">
-                    <Button asChild size="sm" className="w-full">
-                      <a
-                        href={downloadQuickHref(item.id, item.title, lang)}
-                        download
-                        aria-label={
-                          lang === "fr"
-                            ? `${t("manga.freeDownload")} ${item.title}`
-                            : `Free download ${item.title}`
-                        }
-                      >
-                        <Download className="size-3.5" /> {t("manga.freeDownload")}
-                      </a>
-                    </Button>
-                    <Button
+                  <div className="flex flex-1 flex-col gap-2 p-3.5">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                      {item.genres[0] && (
+                        <span className="text-cerulean">
+                          {translateMangaGenre(item.genres[0], lang)}
+                        </span>
+                      )}
+                      {item.genres[0] && (item.lastChapter || item.year) && (
+                        <span aria-hidden="true">·</span>
+                      )}
+                      {item.lastChapter ? (
+                        <span className="tabular-nums">Ch. {item.lastChapter}</span>
+                      ) : (
+                        item.year && <span className="tabular-nums">{item.year}</span>
+                      )}
+                    </div>
+                    <button
                       type="button"
-                      size="sm"
-                      variant="secondary"
                       onClick={() => setSelectedManga(item)}
-                      className="w-full"
+                      className="text-left font-bold leading-snug line-clamp-2 transition hover:text-cerulean"
                     >
-                      <BookOpen className="size-3.5" /> {t("manga.chapters")}
-                    </Button>
+                      {item.title}
+                    </button>
+                    <div className="mt-auto flex flex-col gap-2 pt-2">
+                      <Button asChild size="sm" className="w-full">
+                        <a
+                          href={downloadQuickHref(item.id, item.title, lang)}
+                          download
+                          aria-label={
+                            lang === "fr"
+                              ? `${t("manga.freeDownload")} ${item.title}`
+                              : `Free download ${item.title}`
+                          }
+                        >
+                          <Download className="size-3.5" /> {t("manga.freeDownload")}
+                        </a>
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setSelectedManga(item)}
+                        className="w-full"
+                      >
+                        <BookOpen className="size-3.5" /> {t("manga.chapters")}
+                      </Button>
+                    </div>
                   </div>
-                </div>
-              </article>
-            ))}
+                </article>
+              ))}
+            </div>
+            <aside className="hidden shrink-0 pt-1 xl:block">
+              <AdSlot slot="skyscraper" />
+            </aside>
           </div>
 
           <div className="mt-10 flex items-center justify-center gap-3">
@@ -627,11 +632,9 @@ export function MangaPage() {
               {t("manga.nextPage")}
             </Button>
           </div>
-          <div className="mt-8 flex justify-center lg:hidden">
-            <AdSlot slot="sidebar" />
-          </div>
-          <div className="mt-8">
-            <AdSlot slot="native" />
+          <div className="mt-8 space-y-4">
+            <AdSlot slot="leaderboard" />
+            <AdSlot slot="direct-link" compact />
           </div>
         </>
       )}

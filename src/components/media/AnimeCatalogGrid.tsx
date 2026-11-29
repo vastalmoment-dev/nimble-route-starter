@@ -100,7 +100,7 @@ export function AnimeCatalogGrid({ genres }: { genres: GenreChipId[] }) {
               <MediaCard key={item.key} item={item} />
             ))}
           </div>
-          {items.length >= 12 && <AdSlot slot="native" />}
+          {items.length >= 12 && <AdSlot slot="leaderboard" />}
           {hasNextPage && (
             <div className="flex justify-center pt-4">
               <Button

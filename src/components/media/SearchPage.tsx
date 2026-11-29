@@ -102,7 +102,7 @@ export function SearchPage({ q: rawQ, genres: rawGenresProp }: SearchPageProps) 
               <MediaCard key={item.key} item={item} />
             ))}
           </Grid>
-          {results.length >= 6 && <AdSlot slot="native" className="my-8" />}
+          {results.length >= 6 && <AdSlot slot="leaderboard" className="my-8" />}
           {results.length > 18 && (
             <Grid>
               {results.slice(18).map((item) => (

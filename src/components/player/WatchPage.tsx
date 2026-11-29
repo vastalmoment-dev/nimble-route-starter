@@ -36,7 +36,7 @@ import { offlineLibrary, type OfflineMediaEntry } from "@/lib/download/offline-d
 import { downloads } from "@/lib/download/store";
 import { useT } from "@/lib/i18n";
 import { useLandscapeFullscreen } from "@/lib/player/fullscreen";
-import { playbackProgress } from "@/lib/player/progress";
+import { playbackProgress, useShowProgress } from "@/lib/player/progress";
 import { useLiveWatchers } from "@/lib/presence/use-live-watchers";
 import { buildAnimeEmbedFallbacks, getAniLastAnimeStream } from "@/lib/stream/anilast.functions";
 import { customStreamUrl, isDirectVideo } from "@/lib/stream/custom-streams";
@@ -231,8 +231,7 @@ export function WatchPage({
   const { lang, t } = useT();
   const settings = useUserSettings();
 
-  const lastWatched =
-    typeof window !== "undefined" ? playbackProgress.getLastWatched(source, id) : null;
+  const { last: lastWatched } = useShowProgress(source, id);
   const ep = searchEp ?? lastWatched?.episode ?? 1;
   const season = searchSeason ?? lastWatched?.season ?? 1;
   const audio: AudioOption = resolvePreferredAnimeAudio({
@@ -355,10 +354,7 @@ export function WatchPage({
   }>({ url: null, pool: [] });
   const epKey = `${source}:${id}:s${season}:e${ep}`;
 
-  const [resumeTime, setResumeTime] = useState<number>(() => {
-    if (typeof window === "undefined") return 0;
-    return playbackProgress.get(source, id, season, ep)?.currentTime ?? 0;
-  });
+  const [resumeTime, setResumeTime] = useState<number>(0);
 
   useEffect(() => {
     setDrawerSeason(season);
