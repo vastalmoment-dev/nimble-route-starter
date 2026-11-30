@@ -1,0 +1,219 @@
+/* Isolated Christmas holiday animations — purely GPU-composited (transform + opacity) */
+
+@keyframes christmas-snow-fall {
+  0% {
+    transform: translate3d(0, -4vh, 0);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--snow-opacity, 0.72);
+  }
+  50% {
+    transform: translate3d(var(--snow-drift, 22px), 52vh, 0);
+    opacity: var(--snow-opacity, 0.72);
+  }
+  92% {
+    opacity: var(--snow-opacity, 0.72);
+  }
+  100% {
+    transform: translate3d(calc(var(--snow-drift, 22px) * -0.55), 106vh, 0);
+    opacity: 0;
+  }
+}
+
+@keyframes christmas-sleigh-flight {
+  0% {
+    transform: translate3d(-34vw, 12vh, 0) rotate(-4deg) scale(0.92);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  38% {
+    transform: translate3d(26vw, 4vh, 0) rotate(-1deg) scale(1.04);
+    opacity: 1;
+  }
+  68% {
+    transform: translate3d(70vw, 10vh, 0) rotate(2deg) scale(1);
+    opacity: 1;
+  }
+  92% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(118vw, 2vh, 0) rotate(-3deg) scale(0.92);
+    opacity: 0;
+  }
+}
+
+@keyframes christmas-greeting-reveal {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.92);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  78% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.97);
+  }
+}
+
+@keyframes christmas-tree-enter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -8px, 0) scale(0.78);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes christmas-tree-sway {
+  0%,
+  100% {
+    transform: rotate(-1.8deg);
+  }
+  50% {
+    transform: rotate(1.8deg);
+  }
+}
+
+@keyframes christmas-twinkle {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.9);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.14);
+  }
+}
+
+.christmas-snow-container {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 55;
+  overflow: hidden;
+  pointer-events: none;
+  contain: layout style;
+}
+
+.christmas-snowflake {
+  position: absolute;
+  top: -8px;
+  border-radius: 9999px;
+  background-color: #ffffff;
+  box-shadow: 0 0 6px rgba(255, 255, 255, 0.5);
+  will-change: transform, opacity;
+  animation: christmas-snow-fall var(--snow-duration, 12s) linear var(--snow-delay, 0s) infinite;
+}
+
+.christmas-welcome-layer {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 95;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.christmas-sleigh-runner {
+  position: absolute;
+  left: 0;
+  top: 48px;
+  will-change: transform, opacity;
+  animation: christmas-sleigh-flight 4.8s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.christmas-greeting-banner {
+  position: absolute;
+  left: 1rem;
+  right: 1rem;
+  top: 21%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  will-change: transform, opacity;
+  text-shadow:
+    0 0 18px rgba(251, 191, 36, 0.72),
+    0 0 42px rgba(244, 63, 94, 0.45),
+    0 3px 14px rgba(0, 0, 0, 0.85);
+  animation: christmas-greeting-reveal 4.6s cubic-bezier(0.2, 0.7, 0.2, 1) 0.55s both;
+}
+
+.christmas-tree-widget {
+  position: fixed;
+  top: 74px;
+  right: 12px;
+  z-index: 60;
+  pointer-events: auto;
+  animation: christmas-tree-enter 0.45s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@media (min-width: 640px) {
+  .christmas-sleigh-runner {
+    top: 64px;
+  }
+  .christmas-greeting-banner {
+    top: 23%;
+  }
+  .christmas-tree-widget {
+    top: 76px;
+    right: 20px;
+  }
+}
+
+.christmas-tree-svg {
+  transform-origin: bottom center;
+  animation: christmas-tree-sway 4.2s ease-in-out infinite;
+}
+
+.christmas-star-twinkle {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: christmas-twinkle 2s ease-in-out infinite;
+}
+
+.christmas-light-a {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: christmas-twinkle 1.7s ease-in-out infinite;
+}
+
+.christmas-light-b {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: christmas-twinkle 1.7s ease-in-out 0.85s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .christmas-snowflake {
+    animation-duration: 28s;
+  }
+  .christmas-sleigh-runner {
+    animation-duration: 1.8s;
+  }
+  .christmas-greeting-banner {
+    animation-duration: 2.4s;
+    animation-delay: 0.1s;
+  }
+  .christmas-tree-svg,
+  .christmas-star-twinkle,
+  .christmas-light-a,
+  .christmas-light-b {
+    animation: none;
+  }
+}

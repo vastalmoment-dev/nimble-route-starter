@@ -17,6 +17,8 @@ import { MediaModalProvider } from "../components/media/MediaModalContext";
 import { WatchNavigationProvider } from "../components/player/WatchNavigation";
 import { LanguageProvider, useT } from "../lib/i18n";
 
+import { ChristmasTheme } from "../components/holiday/ChristmasTheme";
+
 const LazyDownloadsTray = lazy(() =>
   import("../components/media/DownloadsTray").then((m) => ({ default: m.DownloadsTray })),
 );
@@ -156,6 +158,7 @@ function RootComponent() {
             )}
           </MediaModalProvider>
           <IntroAnimation />
+          <ChristmasTheme />
           <Suspense fallback={null}>
             <LazyDownloadsTray />
           </Suspense>
