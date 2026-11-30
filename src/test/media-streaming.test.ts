@@ -401,4 +401,128 @@ describe("Media streaming & live catalog helpers", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("distinguishes uk (Ukrainian) from en, filters foreign EXT-X-MEDIA audio manifests, and prioritizes VF movie embeds in FR mode", async () => {
+    const { detectExplicitServerLanguage, inspectManifestAudioLanguages, resolveMediaStream } =
+      await import("@/lib/stream/media.functions");
+
+    expect(detectExplicitServerLanguage("Server 1 · UKR", null)).toBe("uk");
+    expect(detectExplicitServerLanguage("Audio", "uk")).toBe("uk");
+    expect(detectExplicitServerLanguage("Server 2", "Polish Lektor")).toBe("pl");
+    expect(
+      detectExplicitServerLanguage(
+        undefined,
+        undefined,
+        "https://cdn.example.net/streams/hindi/movie-1080p.m3u8",
+      ),
+    ).toBe("hi");
+
+    const hindiManifest = [
+      "#EXTM3U",
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Hindi",LANGUAGE="hi",DEFAULT=YES',
+      "#EXT-X-STREAM-INF:BANDWIDTH=2000000",
+      "video.m3u8",
+    ].join("\n");
+    const englishManifest = [
+      "#EXTM3U",
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",LANGUAGE="eng",DEFAULT=YES',
+      "#EXT-X-STREAM-INF:BANDWIDTH=2000000",
+      "video.m3u8",
+    ].join("\n");
+    const ukManifest = [
+      "#EXTM3U",
+      '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Ukrainian",LANGUAGE="uk",DEFAULT=YES',
+      "#EXT-X-STREAM-INF:BANDWIDTH=2000000",
+      "video.m3u8",
+    ].join("\n");
+
+    const hiCheck = inspectManifestAudioLanguages(hindiManifest);
+    expect(hiCheck.isAllowedFor("en", "hollywood")).toBe(false);
+    expect(hiCheck.isAllowedFor("en", "bollywood")).toBe(true);
+    expect(inspectManifestAudioLanguages(ukManifest).isAllowedFor("en", "hollywood")).toBe(false);
+    expect(inspectManifestAudioLanguages(englishManifest).isAllowedFor("en", "hollywood")).toBe(
+      true,
+    );
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "https://vidsrc.buzz/embed/movie/496450") {
+        const qJson = JSON.stringify({
+          t: "tok123",
+          ssr: {
+            servers: [
+              { ref: "ref-hi", name: "VRH1", lang: "" },
+              { ref: "ref-en", name: "VRS2", lang: "" },
+            ],
+          },
+        });
+        return new Response(`<html><script>var Q = ${qJson}; var $=null;</script></html>`, {
+          status: 200,
+        });
+      }
+      if (url.includes("/pl/api.php?a=play&ref=ref-hi")) {
+        return new Response(
+          JSON.stringify({ url: "https://vidsrc.buzz/_stream?id=hindiStream11" }),
+          {
+            status: 200,
+          },
+        );
+      }
+      if (url.includes("/pl/api.php?a=play&ref=ref-en")) {
+        return new Response(
+          JSON.stringify({ url: "https://vidsrc.buzz/_stream?id=englishStream22" }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("_stream?id=hindiStream11")) {
+        return new Response(hindiManifest, { status: 200 });
+      }
+      if (url.includes("_stream?id=englishStream22")) {
+        return new Response(englishManifest, { status: 200 });
+      }
+      if (url.includes("/pl/api.php?a=subs")) {
+        return new Response(JSON.stringify({ subs: [] }), { status: 200 });
+      }
+      return new Response(`<html><title>Player</title><body>${"x".repeat(200)}</body></html>`, {
+        status: 200,
+      });
+    });
+
+    try {
+      const enRes = await resolveMediaStream({
+        mediaType: "movie",
+        tmdbId: "496450",
+        imdbId: "tt10364034",
+        section: "hollywood",
+        lang: "en",
+        season: 1,
+        episode: 1,
+      });
+      expect(enRes.ok).toBe(true);
+      expect(enRes.sources).toHaveLength(1);
+      expect(enRes.sources?.[0]?.url).toContain("englishStream22");
+
+      const frRes = await resolveMediaStream({
+        mediaType: "movie",
+        tmdbId: "496450",
+        imdbId: "tt10364034",
+        section: "hollywood",
+        lang: "fr",
+        season: 1,
+        episode: 1,
+      });
+      const firstNonVfIndex = (frRes.embedFallbacks ?? []).findIndex(
+        (fb) => !fb.label.includes("VF"),
+      );
+      const lastVfIndex = (frRes.embedFallbacks ?? []).reduce(
+        (acc, fb, i) => (fb.label.includes("VF") ? i : acc),
+        -1,
+      );
+      expect(lastVfIndex).toBeGreaterThan(0);
+      expect(firstNonVfIndex).toBeGreaterThan(lastVfIndex);
+      expect(frRes.hasFrenchAudio).toBe(false);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

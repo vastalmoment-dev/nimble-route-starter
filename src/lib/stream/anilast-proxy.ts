@@ -1,4 +1,4 @@
-import { convertSubtitleToVtt, signMediaProxyUrl } from "./media-proxy";
+import { convertSubtitleToVtt, findMpegTsOffset, signMediaProxyUrl } from "./media-proxy";
 
 const ANILAST_ORIGIN = "https://anilast.xyz";
 
@@ -381,7 +381,7 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
       !request.headers.get("range") &&
       !/^(video|audio)\//i.test(contentType)
     ) {
-      const { first, reader } = await readInitialChunk(upstream, 512);
+      const { first, reader } = await readInitialChunk(upstream, 4096);
       const headUtf8 = new TextDecoder()
         .decode(first.subarray(0, 512))
         .replace(/^\uFEFF/, "")
@@ -410,7 +410,9 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
         );
       }
 
-      const isMpegTs = first.byteLength > 0 && first[0] === 0x47;
+      const tsOffset = findMpegTsOffset(first, target ?? upstreamUrl);
+      const cleanFirst = tsOffset > 0 ? first.subarray(tsOffset) : first;
+      const isMpegTs = tsOffset >= 0 || (cleanFirst.byteLength > 0 && cleanFirst[0] === 0x47);
       const resolvedType =
         isMpegTs || /(text\/|javascript|ecmascript|css|image\/)/i.test(contentType)
           ? "video/mp2t"
@@ -419,14 +421,16 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
         "content-type": resolvedType,
         "cache-control": "public, max-age=300",
       });
-      const cl = upstream.headers.get("content-length");
-      if (cl) respHeaders.set("content-length", cl);
-      const cr = upstream.headers.get("content-range");
-      if (cr) respHeaders.set("content-range", cr);
-      const ar = upstream.headers.get("accept-ranges");
-      if (ar) respHeaders.set("accept-ranges", ar);
+      if (tsOffset <= 0) {
+        const cl = upstream.headers.get("content-length");
+        if (cl) respHeaders.set("content-length", cl);
+        const cr = upstream.headers.get("content-range");
+        if (cr) respHeaders.set("content-range", cr);
+        const ar = upstream.headers.get("accept-ranges");
+        if (ar) respHeaders.set("accept-ranges", ar);
+      }
 
-      return new Response(prependChunkStream(first, reader), {
+      return new Response(prependChunkStream(cleanFirst, reader), {
         status: 200,
         headers: respHeaders,
       });

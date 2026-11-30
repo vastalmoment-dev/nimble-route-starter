@@ -343,6 +343,150 @@ describe("VideoPlayer auto-failover and mobile landscape fullscreen", () => {
     expect(iframe?.className).toContain("absolute");
     expect(iframe?.className).toContain("inset-0");
   });
+
+  it("updates subtitles immediately on paused seeked/scrub events and recovers from transient HLS manifest/media errors without jumping to embed", async () => {
+    const vtt = [
+      "WEBVTT",
+      "",
+      "00:00:01.000 --> 00:00:03.000",
+      "Opening Line",
+      "",
+      "00:00:25.000 --> 00:00:29.000",
+      "Mid Episode Line",
+    ].join("\n");
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(vtt, { status: 200 }));
+
+    const { container } = render(
+      <VideoPlayer
+        stream={{
+          url: "https://s1.example.com/ep1.mp4",
+          type: "mp4",
+          provider: "SHADOW Stream",
+          isDemo: false,
+          subtitles: [{ url: "https://subs.example.com/sync.vtt", lang: "en", label: "English" }],
+        }}
+        title="Seek Sync Test"
+        onBack={() => {}}
+      />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video, "duration", { configurable: true, writable: true, value: 100 });
+    Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 2 });
+    fireEvent(video, new Event("seeked"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("video-subtitles").textContent).toContain("Opening Line");
+    });
+
+    const scrubber = screen.getByRole("slider", { name: "Seek" });
+    Object.defineProperty(video, "currentTime", { configurable: true, writable: true, value: 26 });
+    fireEvent.change(scrubber, { target: { value: "26" } });
+    fireEvent(video, new Event("seeked"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("video-subtitles").textContent).toContain("Mid Episode Line");
+    });
+
+    // Verify HLS.js transient recovery handles MANIFEST_LOAD_ERROR & MEDIA_ERROR without calling onSwitchEmbed
+    vi.useFakeTimers();
+    try {
+      const HlsClass = await import("hls.js");
+      const handlers: Record<string, ((e: string, data: unknown) => void)[]> = {};
+      const loadSourceSpy = vi.fn();
+      const startLoadSpy = vi.fn();
+      const swapAudioCodecSpy = vi.fn();
+      const recoverMediaErrorSpy = vi.fn();
+      const destroySpy = vi.fn();
+
+      const proto = HlsClass.default.prototype;
+      const spies = [
+        vi.spyOn(HlsClass.default, "isSupported").mockReturnValue(true),
+        vi.spyOn(proto, "on").mockImplementation(((
+          ev: string,
+          fn: (e: string, data: unknown) => void,
+          ctx?: unknown,
+        ) => {
+          if (!ctx) {
+            handlers[ev] = handlers[ev] ?? [];
+            handlers[ev]!.push(fn);
+          }
+        }) as unknown as typeof proto.on),
+        vi.spyOn(proto, "loadSource").mockImplementation(loadSourceSpy),
+        vi.spyOn(proto, "attachMedia").mockImplementation(() => {}),
+        vi.spyOn(proto, "startLoad").mockImplementation(startLoadSpy),
+        vi.spyOn(proto, "swapAudioCodec").mockImplementation(swapAudioCodecSpy),
+        vi.spyOn(proto, "recoverMediaError").mockImplementation(recoverMediaErrorSpy),
+        vi.spyOn(proto, "destroy").mockImplementation(destroySpy),
+      ];
+
+      const onSwitchEmbedSpy = vi.fn();
+      try {
+        render(
+          <VideoPlayer
+            stream={{
+              url: "https://cdn.example.com/anime/master.m3u8",
+              type: "hls",
+              provider: "SHADOW Stream",
+              isDemo: false,
+            }}
+            title="HLS Recovery Test"
+            onSwitchEmbed={onSwitchEmbedSpy}
+            onBack={() => {}}
+          />,
+        );
+
+        const errHandlers = handlers[HlsClass.default.Events.ERROR] ?? [];
+        expect(errHandlers.length).toBeGreaterThan(0);
+
+        act(() => {
+          errHandlers.forEach((fn) =>
+            fn(HlsClass.default.Events.ERROR, {
+              fatal: true,
+              type: HlsClass.default.ErrorTypes.NETWORK_ERROR,
+              details: HlsClass.default.ErrorDetails.MANIFEST_LOAD_ERROR,
+              response: { code: 503 },
+            }),
+          );
+        });
+
+        act(() => {
+          vi.advanceTimersByTime(650);
+        });
+        expect(loadSourceSpy).toHaveBeenCalledTimes(2);
+        expect(onSwitchEmbedSpy).not.toHaveBeenCalled();
+
+        act(() => {
+          errHandlers.forEach((fn) =>
+            fn(HlsClass.default.Events.ERROR, {
+              fatal: true,
+              type: HlsClass.default.ErrorTypes.MEDIA_ERROR,
+              details: HlsClass.default.ErrorDetails.BUFFER_APPEND_ERROR,
+            }),
+          );
+          errHandlers.forEach((fn) =>
+            fn(HlsClass.default.Events.ERROR, {
+              fatal: true,
+              type: HlsClass.default.ErrorTypes.MEDIA_ERROR,
+              details: HlsClass.default.ErrorDetails.BUFFER_APPEND_ERROR,
+            }),
+          );
+        });
+
+        act(() => {
+          vi.advanceTimersByTime(300);
+        });
+        expect(recoverMediaErrorSpy).toHaveBeenCalledTimes(2);
+        expect(swapAudioCodecSpy).toHaveBeenCalledTimes(1);
+        expect(onSwitchEmbedSpy).not.toHaveBeenCalled();
+      } finally {
+        spies.forEach((s) => s.mockRestore());
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // Keep AppShell referenced cleanly to validate module export in Vitest

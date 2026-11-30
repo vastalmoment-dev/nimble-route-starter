@@ -52,7 +52,7 @@ export function isDisallowedUpstreamHost(hostname: string): boolean {
   return false;
 }
 
-function isHtmlOrChallengeBody(text: string, contentType: string): boolean {
+export function isHtmlOrChallengeBody(text: string, contentType: string): boolean {
   if (/text\/html/i.test(contentType)) return true;
   const head = text.slice(0, 600).toLowerCase();
   return (
@@ -431,7 +431,7 @@ async function readRemainingText(
   return new TextDecoder().decode(merged);
 }
 
-function findMpegTsOffset(first: Uint8Array, upstreamUrl: string): number {
+export function findMpegTsOffset(first: Uint8Array, upstreamUrl: string): number {
   if (first.byteLength === 0) return -1;
   if (first[0] === 0x47) return 0;
   if (
@@ -442,7 +442,7 @@ function findMpegTsOffset(first: Uint8Array, upstreamUrl: string): number {
   ) {
     return 252;
   }
-  const scanLimit = Math.min(first.byteLength - 377, 1024);
+  const scanLimit = Math.min(first.byteLength - 377, 3072);
   for (let o = 1; o <= scanLimit; o++) {
     if (first[o] === 0x47 && first[o + 188] === 0x47 && first[o + 376] === 0x47) {
       return o;
@@ -452,7 +452,7 @@ function findMpegTsOffset(first: Uint8Array, upstreamUrl: string): number {
 }
 
 function formatAssTimestamp(raw: string): string | null {
-  const m = /^\s*(\d+):(\d{2}):(\d{2})\.(\d{1,3})\s*$/.exec(raw);
+  const m = /^\s*(\d+):(\d{2}):(\d{2})[.,](\d{1,3})\s*$/.exec(raw);
   if (!m) return null;
   const h = m[1]!.padStart(2, "0");
   const min = m[2]!;
@@ -502,7 +502,9 @@ export function convertSubtitleToVtt(rawText: string): string {
         continue;
       }
       if (!/^Dialogue:\s*/i.test(line)) continue;
-      const body = line.replace(/^Dialogue:\s*/i, "");
+      const body = line
+        .replace(/^Dialogue:\s*/i, "")
+        .replace(/(\d+:\d{2}:\d{2}),(\d{1,3})(?=,|$)/g, "$1.$2");
       const parts: string[] = [];
       let cursor = 0;
       for (let i = 0; i < fieldCount - 1; i++) {
@@ -688,7 +690,7 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
         !/^(video|audio)\//i.test(contentType));
 
     if (canSniffSegment) {
-      const { first, reader } = await readInitialChunk(upstream, 1024);
+      const { first, reader } = await readInitialChunk(upstream, 4096);
       const headUtf8 = new TextDecoder()
         .decode(first.subarray(0, 512))
         .replace(/^\uFEFF/, "")

@@ -367,6 +367,14 @@ function Footer() {
             {t("shell.policy")}
           </Link>
           <a
+            href="https://araplhn.org/4/c0a50b3a01303c9abdbac30503937aa6"
+            target="_blank"
+            rel="sponsored noopener noreferrer"
+            className="inline-flex min-h-[44px] items-center whitespace-nowrap text-cerulean transition hover:underline sm:min-h-0"
+          >
+            Support SHADOW
+          </a>
+          <a
             href={DISCORD_URL}
             target="_blank"
             rel="noopener noreferrer"

@@ -337,7 +337,7 @@ const EXPLICIT_LANG_PATTERNS: { code: string; pattern: RegExp }[] = [
   },
   {
     code: "en",
-    pattern: /(?:^|[^a-z])(?:en|eng|english|anglais|usa|us|uk)(?:$|[^a-z])/i,
+    pattern: /(?:^|[^a-z])(?:en|eng|english|anglais|usa|us)(?:$|[^a-z])/i,
   },
   { code: "hi", pattern: /(?:^|[^a-z])(?:hi|hin|hindi)(?:$|[^a-z])/i },
   { code: "ta", pattern: /(?:^|[^a-z])(?:ta|tam|tamil)(?:$|[^a-z])/i },
@@ -395,9 +395,27 @@ function matchExplicitLangField(raw: string): string | null {
   return null;
 }
 
+function detectLanguageFromUrl(rawUrl: string): string | null {
+  let pathname = rawUrl;
+  try {
+    pathname = new URL(rawUrl, "https://example.invalid").pathname;
+  } catch {
+    /* use raw string */
+  }
+  const explicitWordMatch =
+    /(?:^|[^a-z])(french|francais|fran[cç]ais|vostfr|vff|vfq|truefrench|subfrench|english|anglais|hindi|tamil|telugu|malayalam|kannada|bengali|marathi|punjabi|urdu|korean|japanese|spanish|espanol|espa[nñ]ol|latino|latam|german|deutsch|italian|portuguese|dublado|russian|polish|lektor|dutch|czech|hungarian|romanian|ukrainian|greek|hebrew|persian|farsi|arabic|turkish|thai|vietnamese|indonesian|tagalog|malay|chinese|mandarin|cantonese|multi)(?:$|[^a-z])/i.exec(
+      pathname,
+    );
+  if (explicitWordMatch?.[1]) {
+    return matchExplicitLangField(explicitWordMatch[1]);
+  }
+  return null;
+}
+
 export function detectExplicitServerLanguage(
   name: string | undefined,
   lang: string | null | undefined,
+  url?: string | null,
 ): string | null {
   if (lang) {
     const fromLang = matchExplicitLangField(lang);
@@ -406,6 +424,10 @@ export function detectExplicitServerLanguage(
   if (name) {
     const fromName = matchExplicitLangField(name);
     if (fromName) return fromName;
+  }
+  if (url) {
+    const fromUrl = detectLanguageFromUrl(url);
+    if (fromUrl) return fromUrl;
   }
   return null;
 }
@@ -425,6 +447,21 @@ export function extractHlsAudioLanguages(m3u8Text: string): string[] {
     }
   }
   return langs;
+}
+
+export function inspectManifestAudioLanguages(m3u8Text: string): {
+  languages: string[];
+  isAllowedFor: (prefLang: "en" | "fr", section?: string | null) => boolean;
+} {
+  const languages = extractHlsAudioLanguages(m3u8Text);
+  return {
+    languages,
+    isAllowedFor(prefLang: "en" | "fr", section?: string | null) {
+      if (languages.length === 0) return true;
+      const allowed = allowedExplicitLangs(section, prefLang);
+      return languages.some((code) => allowed.has(code));
+    },
+  };
 }
 
 export function allowedExplicitLangs(
@@ -689,6 +726,10 @@ async function resolveFromLookupId(
       if (!playRes.ok) return null;
       const play = (await playRes.json()) as { url?: string; type?: string };
       if (!play.url) return null;
+      const urlExplicitLang = detectExplicitServerLanguage(srv.name, srv.lang, play.url);
+      if (urlExplicitLang && !allowedLangs.has(urlExplicitLang)) {
+        return null;
+      }
       const verified = await verifyPlayableStream(play.url, play.type);
       if (!verified) return null;
       if (
@@ -966,6 +1007,8 @@ export async function extractDirectMediaFromEmbeds(
           const clean = rawUrl.replace(/\\u002F/g, "/").replace(/\\\//g, "/");
           if (seen.has(clean)) continue;
           seen.add(clean);
+          const urlExplicitLang = detectExplicitServerLanguage(emb.label, undefined, clean);
+          if (urlExplicitLang && !allowedLangs.has(urlExplicitLang)) continue;
           const verified = await verifyPlayableStream(clean, undefined, origin);
           if (!verified) continue;
           if (
@@ -1008,6 +1051,156 @@ export async function extractDirectMediaFromEmbeds(
   }));
 }
 
+export async function resolveMediaStream(
+  rawData: z.input<typeof MediaStreamInputSchema>,
+): Promise<MediaStreamResult> {
+  const data = MediaStreamInputSchema.parse(rawData);
+  let resolvedImdb = data.imdbId ?? null;
+  let lookupTitle = data.title ?? null;
+  let lookupYear = data.year ?? null;
+
+  if (!resolvedImdb && !data.tmdbId && data.tvmazeId) {
+    const tvm = await resolveFromTvmaze(data.tvmazeId);
+    resolvedImdb = tvm.imdbId;
+    lookupTitle ??= tvm.title;
+    lookupYear ??= tvm.year;
+  }
+
+  if (!resolvedImdb && data.tmdbId) {
+    resolvedImdb = await resolveImdbFromTmdb(data.tmdbId, data.mediaType);
+  }
+
+  if (!resolvedImdb && !data.tmdbId && lookupTitle) {
+    resolvedImdb = await resolveImdbByTitle(lookupTitle, data.mediaType, lookupYear);
+  }
+  let resolvedTmdb = data.tmdbId ?? null;
+  if (!resolvedTmdb && resolvedImdb) {
+    resolvedTmdb = await resolveTmdbIdFromImdb(resolvedImdb, data.mediaType);
+  }
+
+  const rawEmbedFallbacks = prioritizeEmbedsForLanguage(
+    buildMediaEmbedFallbacks({
+      mediaType: data.mediaType,
+      imdbId: resolvedImdb,
+      tmdbId: resolvedTmdb,
+      season: data.season,
+      episode: data.episode,
+      lang: data.lang,
+    }),
+    data.lang,
+  );
+
+  const lookupIds = [resolvedTmdb, resolvedImdb].filter((x): x is string => Boolean(x));
+  if (!lookupIds.length) {
+    return {
+      ok: false,
+      streamUrl: null,
+      type: "hls",
+      provider: "SHADOW Stream",
+      subtitles: [],
+      embedUrl: null,
+      embedFallbacks: [],
+      error: "Playback identifier is unavailable for this title.",
+    };
+  }
+
+  const embedProbePromise = filterAndRankEmbeds(rawEmbedFallbacks).then((ranked) =>
+    prioritizeEmbedsForLanguage(ranked, data.lang),
+  );
+  const nativePromise = (async () => {
+    for (const lookupId of lookupIds) {
+      try {
+        const hit = await resolveFromLookupId(lookupId, data);
+        if (hit && hit.sources.length > 0) return hit;
+      } catch {
+        /* try secondary ID */
+      }
+    }
+    return null;
+  })();
+
+  try {
+    const [embedFallbacks, initialNativeHit] = await Promise.all([
+      embedProbePromise,
+      nativePromise,
+    ]);
+    const embedUrl = embedFallbacks[0]?.url ?? null;
+
+    let nativeHit = initialNativeHit;
+    if (!nativeHit && embedFallbacks.length > 0) {
+      const directFromEmbeds = await extractDirectMediaFromEmbeds(
+        embedFallbacks,
+        data.lang,
+        data.section,
+      );
+      if (directFromEmbeds.length > 0) {
+        nativeHit = { sources: directFromEmbeds, subtitles: [] };
+      }
+    }
+
+    if (nativeHit) {
+      if (data.lang === "fr" && nativeHit.sources.length > 1) {
+        nativeHit.sources.sort(
+          (a, b) => Number(isFrenchOrMultiSource(b)) - Number(isFrenchOrMultiSource(a)),
+        );
+      }
+      let subtitles = [...nativeHit.subtitles];
+      const hasFrenchSub = subtitles.some(
+        (s) =>
+          /^(fr|fre|fra)\b/i.test(s.lang.trim()) ||
+          /\b(french|fran[cç]ais|vostfr)\b/i.test(`${s.lang} ${s.label}`),
+      );
+      if (data.lang === "fr" && !hasFrenchSub && resolvedImdb) {
+        const frSubs = await fetchFrenchOpenSubtitles({
+          imdbId: resolvedImdb,
+          season: data.season,
+          episode: data.episode,
+          isMovie: data.mediaType === "movie",
+        });
+        subtitles = [...frSubs, ...subtitles];
+      }
+      const primarySource = nativeHit.sources[0]!;
+      const hasFrenchNativeSource = isFrenchOrMultiSource(primarySource);
+      return {
+        ok: true,
+        streamUrl: primarySource.url,
+        type: primarySource.type,
+        provider: "SHADOW Stream",
+        subtitles,
+        embedUrl,
+        sources: nativeHit.sources,
+        embedFallbacks,
+        hasFrenchAudio: hasFrenchNativeSource,
+      };
+    }
+
+    return {
+      ok: false,
+      streamUrl: null,
+      type: "hls",
+      provider: "SHADOW Stream",
+      subtitles: [],
+      embedUrl,
+      embedFallbacks,
+      hasFrenchAudio: data.lang === "fr" && embedFallbacks.some((e) => e.label.includes("VF")),
+      error: "Using alternate player for this title.",
+    };
+  } catch (error) {
+    console.error("Media stream resolution failed", error);
+    const embedFallbacks = await embedProbePromise.catch(() => rawEmbedFallbacks);
+    return {
+      ok: false,
+      streamUrl: null,
+      type: "hls",
+      provider: "SHADOW Stream",
+      subtitles: [],
+      embedUrl: embedFallbacks[0]?.url ?? null,
+      embedFallbacks,
+      error: "Stream temporarily unavailable.",
+    };
+  }
+}
+
 export const getMediaStream = createServerFn({ method: "GET" })
   .inputValidator((input) => MediaStreamInputSchema.parse(input))
   .handler(async ({ data }): Promise<MediaStreamResult> => {
@@ -1016,148 +1209,5 @@ export const getMediaStream = createServerFn({ method: "GET" })
     } catch {
       /* ignore when invoked outside HTTP request context */
     }
-    let resolvedImdb = data.imdbId ?? null;
-    let lookupTitle = data.title ?? null;
-    let lookupYear = data.year ?? null;
-
-    if (!resolvedImdb && !data.tmdbId && data.tvmazeId) {
-      const tvm = await resolveFromTvmaze(data.tvmazeId);
-      resolvedImdb = tvm.imdbId;
-      lookupTitle ??= tvm.title;
-      lookupYear ??= tvm.year;
-    }
-
-    if (!resolvedImdb && data.tmdbId) {
-      resolvedImdb = await resolveImdbFromTmdb(data.tmdbId, data.mediaType);
-    }
-
-    if (!resolvedImdb && !data.tmdbId && lookupTitle) {
-      resolvedImdb = await resolveImdbByTitle(lookupTitle, data.mediaType, lookupYear);
-    }
-    let resolvedTmdb = data.tmdbId ?? null;
-    if (!resolvedTmdb && resolvedImdb) {
-      resolvedTmdb = await resolveTmdbIdFromImdb(resolvedImdb, data.mediaType);
-    }
-
-    const rawEmbedFallbacks = prioritizeEmbedsForLanguage(
-      buildMediaEmbedFallbacks({
-        mediaType: data.mediaType,
-        imdbId: resolvedImdb,
-        tmdbId: resolvedTmdb,
-        season: data.season,
-        episode: data.episode,
-        lang: data.lang,
-      }),
-      data.lang,
-    );
-
-    const lookupIds = [resolvedTmdb, resolvedImdb].filter((x): x is string => Boolean(x));
-    if (!lookupIds.length) {
-      return {
-        ok: false,
-        streamUrl: null,
-        type: "hls",
-        provider: "SHADOW Stream",
-        subtitles: [],
-        embedUrl: null,
-        embedFallbacks: [],
-        error: "Playback identifier is unavailable for this title.",
-      };
-    }
-
-    const embedProbePromise = filterAndRankEmbeds(rawEmbedFallbacks).then((ranked) =>
-      prioritizeEmbedsForLanguage(ranked, data.lang),
-    );
-    const nativePromise = (async () => {
-      for (const lookupId of lookupIds) {
-        try {
-          const hit = await resolveFromLookupId(lookupId, data);
-          if (hit && hit.sources.length > 0) return hit;
-        } catch {
-          /* try secondary ID */
-        }
-      }
-      return null;
-    })();
-
-    try {
-      const [embedFallbacks, initialNativeHit] = await Promise.all([
-        embedProbePromise,
-        nativePromise,
-      ]);
-      const embedUrl = embedFallbacks[0]?.url ?? null;
-
-      let nativeHit = initialNativeHit;
-      if (!nativeHit && embedFallbacks.length > 0) {
-        const directFromEmbeds = await extractDirectMediaFromEmbeds(
-          embedFallbacks,
-          data.lang,
-          data.section,
-        );
-        if (directFromEmbeds.length > 0) {
-          nativeHit = { sources: directFromEmbeds, subtitles: [] };
-        }
-      }
-
-      if (nativeHit) {
-        if (data.lang === "fr" && nativeHit.sources.length > 1) {
-          nativeHit.sources.sort(
-            (a, b) => Number(isFrenchOrMultiSource(b)) - Number(isFrenchOrMultiSource(a)),
-          );
-        }
-        let subtitles = [...nativeHit.subtitles];
-        const hasFrenchSub = subtitles.some(
-          (s) =>
-            /^(fr|fre|fra)\b/i.test(s.lang.trim()) ||
-            /\b(french|fran[cç]ais|vostfr)\b/i.test(`${s.lang} ${s.label}`),
-        );
-        if (data.lang === "fr" && !hasFrenchSub && resolvedImdb) {
-          const frSubs = await fetchFrenchOpenSubtitles({
-            imdbId: resolvedImdb,
-            season: data.season,
-            episode: data.episode,
-            isMovie: data.mediaType === "movie",
-          });
-          subtitles = [...frSubs, ...subtitles];
-        }
-        const primarySource = nativeHit.sources[0]!;
-        const hasFrenchNativeSource = isFrenchOrMultiSource(primarySource);
-        return {
-          ok: true,
-          streamUrl: primarySource.url,
-          type: primarySource.type,
-          provider: "SHADOW Stream",
-          subtitles,
-          embedUrl,
-          sources: nativeHit.sources,
-          embedFallbacks,
-          hasFrenchAudio: hasFrenchNativeSource,
-        };
-      }
-
-      return {
-        ok: false,
-        streamUrl: null,
-        type: "hls",
-        provider: "SHADOW Stream",
-        subtitles: [],
-        embedUrl,
-        embedFallbacks,
-        hasFrenchAudio: data.lang === "fr" && embedFallbacks.some((e) => e.label.includes("VF")),
-        error: "Using alternate player for this title.",
-      };
-    } catch (error) {
-      console.error("Media stream resolution failed", error);
-      const embedFallbacks = await embedProbePromise.catch(() => rawEmbedFallbacks);
-      return {
-        ok: false,
-        streamUrl: null,
-        type: "hls",
-        provider: "SHADOW Stream",
-        subtitles: [],
-        embedUrl: embedFallbacks[0]?.url ?? null,
-        embedFallbacks,
-        error: "Stream temporarily unavailable.",
-      };
-    }
+    return resolveMediaStream(data);
   });

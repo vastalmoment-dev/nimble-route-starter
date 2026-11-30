@@ -76,7 +76,44 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
   const controller = new AbortController();
   controllers.set(id, controller);
   try {
-    const stream = await resolveStream({ ...req, lang, isAnime });
+    let stream = req.directStream?.url
+      ? {
+          url: req.directStream.url,
+          type: req.directStream.type,
+          provider: req.directStream.provider ?? req.preferredServerName ?? "SHADOW Stream",
+          isDemo: false,
+          ...(req.directStream.subtitles?.length ? { subtitles: req.directStream.subtitles } : {}),
+          sources: [
+            {
+              url: req.directStream.url,
+              type: req.directStream.type,
+              label: req.preferredServerName ?? "Active Server",
+              ...(req.directStream.subtitles?.length
+                ? { subtitles: req.directStream.subtitles }
+                : {}),
+            },
+          ],
+        }
+      : await resolveStream({ ...req, lang, isAnime });
+
+    if (req.directStream?.url) {
+      // Optionally hydrate backup sources in background-safe manner only if needed; keep active server first
+      const backupStream = await resolveStream({ ...req, lang, isAnime }).catch(() => null);
+      if (backupStream) {
+        const mergedSubs = stream.subtitles?.length ? stream.subtitles : backupStream.subtitles;
+        const extraSources = (
+          backupStream.sources ?? [
+            { url: backupStream.url, type: backupStream.type, label: backupStream.provider },
+          ]
+        ).filter((s) => s.url !== req.directStream?.url);
+        stream = {
+          ...stream,
+          ...(mergedSubs?.length ? { subtitles: mergedSubs } : {}),
+          sources: [...(stream.sources ?? []), ...extraSources],
+        };
+      }
+    }
+
     update(id, { status: "downloading" });
     const filePart = isMovie ? "Movie" : `${seasonTag ? `${seasonTag}_` : ""}E${req.episode}`;
     const filename = safeFilename(

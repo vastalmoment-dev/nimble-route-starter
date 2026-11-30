@@ -773,4 +773,76 @@ describe("AniLast anime integration", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("converts ASS subtitles via /api/anilast/subtitle, shifts parseVtt X-TIMESTAMP-MAP cues, and strips disguised /api/anilast/hls TS prefixes", async () => {
+    const { parseVtt } = await import("@/lib/player/subtitles");
+
+    const assPayload = [
+      "[Script Info]",
+      "Title: Sample",
+      "[Events]",
+      "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+      "Dialogue: 0,0:00:01,50,0:00:04,00,Default,,0,0,0,,{\\i1}Hello\\NWorld{\\i0}",
+    ].join("\n");
+
+    const vttWithOffset = [
+      "WEBVTT",
+      "X-TIMESTAMP-MAP=MPEGTS:0,LOCAL:00:00:10.000",
+      "",
+      "00:00:02.000 --> 00:00:05.000",
+      "Synced Line",
+    ].join("\n");
+
+    const prefixedTs = new Uint8Array(64 + 188 * 3);
+    prefixedTs[0] = 0x89;
+    prefixedTs[64] = 0x47;
+    prefixedTs[64 + 188] = 0x47;
+    prefixedTs[64 + 376] = 0x47;
+
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(assPayload, { status: 200, headers: { "content-type": "text/plain" } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(prefixedTs, {
+          status: 200,
+          headers: { "content-type": "image/png", "content-length": String(prefixedTs.byteLength) },
+        }),
+      );
+
+    try {
+      const subRes = await handleAniLastProxyRequest(
+        new Request(
+          "http://localhost:3000/api/anilast/subtitle?url=https%3A%2F%2Fsubs.example.net%2Fep1.ass",
+        ),
+      );
+      expect(subRes?.status).toBe(200);
+      expect(subRes?.headers.get("content-type")).toContain("text/vtt");
+      const subText = await subRes!.text();
+      expect(subText).toMatch(/^WEBVTT/);
+      expect(subText).toContain("00:00:01.500");
+      expect(subText).toContain("Hello\nWorld");
+
+      const hlsRes = await handleAniLastProxyRequest(
+        new Request(
+          "http://localhost:3000/api/anilast/hls?url=https%3A%2F%2Fcdn.example.net%2Fseg.png",
+        ),
+      );
+      expect(hlsRes?.status).toBe(200);
+      expect(hlsRes?.headers.get("content-type")).toBe("video/mp2t");
+      expect(hlsRes?.headers.get("content-length")).toBeNull();
+      const outBytes = new Uint8Array(await hlsRes!.arrayBuffer());
+      expect(outBytes.byteLength).toBe(188 * 3);
+      expect(outBytes[0]).toBe(0x47);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+
+    const cues = parseVtt(vttWithOffset);
+    expect(cues).toHaveLength(1);
+    expect(cues[0]?.start).toBeCloseTo(12, 2);
+    expect(cues[0]?.end).toBeCloseTo(15, 2);
+    expect(cues[0]?.text).toBe("Synced Line");
+  });
 });

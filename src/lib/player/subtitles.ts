@@ -34,8 +34,22 @@ function cleanCueText(raw: string): string {
     .trim();
 }
 
+function extractTimestampMapOffset(normalized: string): number {
+  const m = /^X-TIMESTAMP-MAP=([^\n]+)/im.exec(normalized);
+  if (!m?.[1]) return 0;
+  const directive = m[1];
+  const mpegMatch = /MPEGTS:(\d+)/i.exec(directive);
+  const localMatch = /LOCAL:(\d{1,2}:\d{2}:\d{2}(?:[.,]\d{1,3})?)/i.exec(directive);
+  if (!mpegMatch && !localMatch) return 0;
+  const mpegSec = mpegMatch ? Number(mpegMatch[1]) / 90_000 : 0;
+  const localSec = localMatch?.[1] ? (parseTimestamp(localMatch[1]) ?? 0) : 0;
+  if (!Number.isFinite(mpegSec) || !Number.isFinite(localSec)) return 0;
+  return mpegSec > 0 ? mpegSec - localSec : localSec;
+}
+
 export function parseVtt(raw: string): SubtitleCue[] {
   const normalized = raw.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+  const timestampOffset = extractTimestampMapOffset(normalized);
   const blocks = normalized.split(/\n{2,}/);
   const cues: SubtitleCue[] = [];
 
@@ -43,7 +57,7 @@ export function parseVtt(raw: string): SubtitleCue[] {
     const lines = block
       .split("\n")
       .map((l) => l.trimEnd())
-      .filter((l) => l.length > 0);
+      .filter((l) => l.length > 0 && !/^X-TIMESTAMP-MAP=/i.test(l));
     if (!lines.length) continue;
 
     const first = lines[0]!;
@@ -62,9 +76,12 @@ export function parseVtt(raw: string): SubtitleCue[] {
     if (!left || !rightWithSettings) continue;
     const right = rightWithSettings.trim().split(/\s+/)[0] ?? "";
 
-    const start = parseTimestamp(left);
-    const end = parseTimestamp(right);
-    if (start === null || end === null || end <= start) continue;
+    const rawStart = parseTimestamp(left);
+    const rawEnd = parseTimestamp(right);
+    if (rawStart === null || rawEnd === null || rawEnd <= rawStart) continue;
+
+    const start = Math.max(0, rawStart + timestampOffset);
+    const end = Math.max(start + 0.01, rawEnd + timestampOffset);
 
     const text = cleanCueText(lines.slice(timingIdx + 1).join("\n"));
     if (!text) continue;
