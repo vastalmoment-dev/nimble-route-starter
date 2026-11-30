@@ -941,10 +941,167 @@ export async function resolveVoiranimeEmbeds(params: {
   }
 }
 
+const FRENCH_ANIME_ORIGINS = ["https://french-anime.com", "https://www.french-anime.com"] as const;
+
+export async function resolveFrenchAnimeSiteEmbeds(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  season?: number | undefined;
+  variant: "vf" | "vostfr";
+  isMovie?: boolean;
+}): Promise<ProbeableEmbed[]> {
+  const cleanTitles = params.titles.map((t) => t?.trim() ?? "").filter((t) => t.length >= 2);
+  if (cleanTitles.length === 0) return [];
+  const detectedSeason = detectAnimeSeasonFromTitles(cleanTitles);
+  const seasonHint = params.season && params.season > 1 ? params.season : detectedSeason;
+  const searchTerms = buildFrenchSearchTerms(cleanTitles);
+  if (searchTerms.length === 0) return [];
+
+  try {
+    const candidates: { url: string; title: string; score: number }[] = [];
+    const seenUrls = new Set<string>();
+
+    const searchOrigin = async (origin: string) => {
+      const settled = await Promise.allSettled(
+        searchTerms.slice(0, 5).map(async (term) => {
+          const res = await fetch(`${origin}/`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/x-www-form-urlencoded",
+              "User-Agent": BROWSER_UA,
+              Origin: origin,
+              Referer: `${origin}/`,
+            },
+            body: new URLSearchParams({
+              do: "search",
+              subaction: "search",
+              story: term,
+            }).toString(),
+            signal: AbortSignal.timeout(3200),
+          });
+          if (!res.ok) return [];
+          const html = await res.text();
+          return [
+            ...html.matchAll(
+              /href="(https?:\/\/(?:www\.)?french-anime\.com\/[^"?#]+\/\d+-[^"]+\.html)"[^>]*>([\s\S]*?)<\/a>/gi,
+            ),
+          ].map((m) => ({
+            url: m[1]!.replace(/^http:\/\//i, "https://"),
+            title: m[2]!
+              .replace(/<[^>]+>/g, " ")
+              .replace(/\s+/g, " ")
+              .trim(),
+          }));
+        }),
+      );
+      return settled.flatMap((s) => (s.status === "fulfilled" ? s.value : []));
+    };
+
+    let rawHits = await searchOrigin(FRENCH_ANIME_ORIGINS[0]);
+    if (rawHits.length === 0) {
+      rawHits = await searchOrigin(FRENCH_ANIME_ORIGINS[1]);
+    }
+
+    for (const hit of rawHits) {
+      if (!hit.url || seenUrls.has(hit.url) || hit.title.length < 2) continue;
+      seenUrls.add(hit.url);
+      const hay = `${hit.url} ${hit.title}`.toLowerCase();
+      const isVf = /-vf(?:[./-]|$)|\bvf\b|\bfrench\b|animes-vf/i.test(hay);
+      const isVostfr = /-vostfr(?:[./-]|$)|\bvostfr\b|animes-vostfr/i.test(hay);
+      if (params.variant === "vf" && !isVf && isVostfr) continue;
+      if (params.variant === "vostfr" && isVf && !isVostfr) continue;
+
+      const cleanTitle = hit.title.replace(/\b(vf|vostfr|french)\b/gi, "").trim();
+      let score = scoreCatalogMatch(cleanTitle, searchTerms);
+      if (params.variant === "vf" && isVf) score += 100;
+      if (params.variant === "vostfr" && isVostfr) score += 100;
+      if (seasonHint > 1) {
+        if (new RegExp(`\\b(?:saison|season)\\s*0*${seasonHint}\\b`, "i").test(hay)) {
+          score += 140;
+        }
+      }
+      const isMovieHit = /\bfilm\b|\bmovie\b/i.test(hay);
+      if (params.isMovie && isMovieHit) score += 100;
+      if (!params.isMovie && isMovieHit) score -= 200;
+      candidates.push({ url: hit.url, title: hit.title, score });
+    }
+
+    candidates.sort((a, b) => b.score - a.score);
+    const top = candidates.find((c) => c.score >= 150);
+    if (!top) return [];
+
+    const topOrigin = new URL(top.url).origin;
+    const pageRes = await fetch(top.url, {
+      headers: { "User-Agent": BROWSER_UA, Referer: `${topOrigin}/` },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!pageRes.ok) return [];
+    const html = await pageRes.text();
+
+    // French-Anime embeds list episodes in <div class="eps"> as `<ep>!url1,url2,...`
+    const foundUrls: string[] = [];
+    const epsBlock = /<div[^>]+class=["'][^"']*\beps\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i.exec(
+      html,
+    )?.[1];
+    if (epsBlock) {
+      const lines = epsBlock.split(/\r?\n/);
+      for (const line of lines) {
+        const lineMatch = /^\s*0*(\d+)\s*!\s*(.+)$/.exec(line.trim());
+        if (!lineMatch) continue;
+        if (Number(lineMatch[1]) === params.episode) {
+          for (const raw of lineMatch[2]!.split(/[,\s]+/)) {
+            const u = raw.trim();
+            if (/^https?:\/\//i.test(u)) foundUrls.push(u);
+          }
+          break;
+        }
+      }
+    }
+
+    if (foundUrls.length === 0) {
+      for (const m of html.matchAll(/(?:src|data-src)=["'](https?:\/\/[^"'<>]+)["']/gi)) {
+        const u = m[1]!.trim();
+        if (
+          /(sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|ok\.ru|voe\.|streamtape\.|filemoon\.|dood\.|ansembed\.net)/i.test(
+            u,
+          )
+        ) {
+          foundUrls.push(u);
+        }
+      }
+    }
+
+    const uniqueUrls = [...new Set(foundUrls)].sort(
+      (a, b) => scoreEmbedHost(b) - scoreEmbedHost(a),
+    );
+    if (uniqueUrls.length === 0) return [];
+
+    const verified = await Promise.all(
+      uniqueUrls.slice(0, 6).map(async (u) => ({
+        url: u,
+        ok: await probeSingleEmbed(u, 2500),
+      })),
+    );
+    const workingUrls = verified.filter((v) => v.ok).map((v) => v.url);
+    const finalUrls = workingUrls.length > 0 ? workingUrls : uniqueUrls.slice(0, 4);
+    const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
+
+    return finalUrls.map((u, idx) => ({
+      label: `${prefix} · French-Anime ${idx + 1}`,
+      url: u,
+      available: workingUrls.includes(u),
+    }));
+  } catch {
+    return [];
+  }
+}
+
 export interface FrenchAnimeProvidersResult {
   animeSama: ProbeableEmbed[];
   vostfree: ProbeableEmbed[];
   voiranime: ProbeableEmbed[];
+  frenchAnime: ProbeableEmbed[];
+  frMirror: ProbeableEmbed[];
 }
 
 export async function resolveFrenchAnimeProviders(params: {
@@ -954,15 +1111,58 @@ export async function resolveFrenchAnimeProviders(params: {
   variant: "vf" | "vostfr";
   isMovie?: boolean;
 }): Promise<FrenchAnimeProvidersResult> {
-  const [samaRes, vostfreeRes, voiranimeRes] = await Promise.allSettled([
+  const [samaRes, vostfreeRes, voiranimeRes, frenchAnimeRes] = await Promise.allSettled([
     resolveAnimeSamaEmbeds(params),
     resolveVostfreeEmbeds(params),
     resolveVoiranimeEmbeds(params),
+    resolveFrenchAnimeSiteEmbeds(params),
   ]);
+  const animeSama = samaRes.status === "fulfilled" ? samaRes.value : [];
+  const vostfree = vostfreeRes.status === "fulfilled" ? vostfreeRes.value : [];
+  const voiranime = voiranimeRes.status === "fulfilled" ? voiranimeRes.value : [];
+  const frenchAnime = frenchAnimeRes.status === "fulfilled" ? frenchAnimeRes.value : [];
+
+  // Build Multi-FR mirror server from secondary verified hosts across providers so switching to Server 6 offers an instant alternate host.
+  const primaryUrls = new Set(
+    [animeSama[0]?.url, vostfree[0]?.url, voiranime[0]?.url, frenchAnime[0]?.url].filter(
+      (u): u is string => Boolean(u),
+    ),
+  );
+  const mirrorPool: ProbeableEmbed[] = [];
+  const seenMirror = new Set<string>();
+  const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
+  for (const list of [
+    animeSama.slice(1),
+    vostfree.slice(1),
+    voiranime.slice(1),
+    frenchAnime.slice(1),
+  ]) {
+    for (const item of list) {
+      if (!item.url || primaryUrls.has(item.url) || seenMirror.has(item.url)) continue;
+      seenMirror.add(item.url);
+      mirrorPool.push({
+        ...item,
+        label: `${prefix} · Multi-FR ${mirrorPool.length + 1}`,
+      });
+    }
+  }
+  if (mirrorPool.length === 0) {
+    for (const item of [...animeSama, ...vostfree, ...voiranime, ...frenchAnime]) {
+      if (!item.url || seenMirror.has(item.url)) continue;
+      seenMirror.add(item.url);
+      mirrorPool.push({
+        ...item,
+        label: `${prefix} · Multi-FR ${mirrorPool.length + 1}`,
+      });
+    }
+  }
+
   return {
-    animeSama: samaRes.status === "fulfilled" ? samaRes.value : [],
-    vostfree: vostfreeRes.status === "fulfilled" ? vostfreeRes.value : [],
-    voiranime: voiranimeRes.status === "fulfilled" ? voiranimeRes.value : [],
+    animeSama,
+    vostfree,
+    voiranime,
+    frenchAnime,
+    frMirror: mirrorPool,
   };
 }
 
@@ -973,11 +1173,11 @@ export async function resolveFrenchAnimeSources(params: {
   variant: "vf" | "vostfr";
   isMovie?: boolean;
 }): Promise<ProbeableEmbed[]> {
-  const { animeSama, vostfree, voiranime } = await resolveFrenchAnimeProviders(params);
+  const { animeSama, vostfree, voiranime, frenchAnime } = await resolveFrenchAnimeProviders(params);
 
   const merged: ProbeableEmbed[] = [];
   const seen = new Set<string>();
-  const combined = [...animeSama, ...vostfree, ...voiranime].sort(
+  const combined = [...animeSama, ...vostfree, ...voiranime, ...frenchAnime].sort(
     (a, b) => Number(b.available !== false) - Number(a.available !== false),
   );
   for (const item of combined) {

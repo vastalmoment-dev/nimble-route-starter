@@ -108,7 +108,7 @@ function EmbedPlayerFrame({
       ref={containerRef}
       data-testid="embed-player-container"
       className={cn(
-        "group/embed relative flex min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[72vh]",
+        "group/embed relative flex min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[min(72vh,680px)]",
         fullscreen
           ? "fixed inset-0 z-[70] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
           : className,
@@ -129,7 +129,7 @@ function EmbedPlayerFrame({
           <span>{fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}</span>
         </button>
       </div>
-      <div className="relative min-h-[240px] w-full flex-1 bg-black">
+      <div className="relative min-h-0 w-full flex-1 bg-black">
         <iframe
           key={src}
           src={src}
@@ -345,7 +345,7 @@ export function WatchPage({
 
   const [playerMode, setPlayerMode] = useState<"native" | "embed">("native");
   const [selectedSourceIndex, setSelectedSourceIndex] = useState(0);
-  const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
+  const [selectedServerId, setSelectedServerId] = useState<string>("auto");
   const [failedServerIds, setFailedServerIds] = useState<string[]>([]);
   const [embedIndex, setEmbedIndex] = useState(0);
   const [failedEmbedUrls, setFailedEmbedUrls] = useState<string[]>([]);
@@ -380,7 +380,7 @@ export function WatchPage({
     prevEpKeyRef.current = epKey;
     setPlayerMode("native");
     setSelectedSourceIndex(0);
-    setSelectedServerId(null);
+    setSelectedServerId("auto");
     setFailedServerIds([]);
     setEmbedIndex(0);
     setFailedEmbedUrls([]);
@@ -891,7 +891,7 @@ export function WatchPage({
         item: detailItemRef.current,
       });
     }
-    setSelectedServerId(null);
+    setSelectedServerId("auto");
     setFailedServerIds([]);
     setFailedEmbedUrls([]);
     setEmbedIndex(0);
@@ -1144,6 +1144,24 @@ export function WatchPage({
               downloadUrl: null,
               available: false,
             },
+            {
+              id: "french-anime",
+              label: "Serveur 5 (Secours · French-Anime)",
+              provider: "French-Anime",
+              kind: "embed",
+              streamUrl: null,
+              downloadUrl: null,
+              available: false,
+            },
+            {
+              id: "fr-mirror",
+              label: "Serveur 6 (Miroir · Multi-FR)",
+              provider: "Multi-FR",
+              kind: "embed",
+              streamUrl: null,
+              downloadUrl: null,
+              available: false,
+            },
           ]
         : [
             {
@@ -1182,6 +1200,33 @@ export function WatchPage({
               downloadUrl: null,
               available: false,
             },
+            {
+              id: "animekai",
+              label: "Server 4 (HD · Kai)",
+              provider: "SHADOW Kai",
+              kind: "stream",
+              streamUrl: null,
+              downloadUrl: null,
+              available: false,
+            },
+            {
+              id: "aurora",
+              label: "Server 5 (Backup · Aurora)",
+              provider: "SHADOW Aurora",
+              kind: "stream",
+              streamUrl: null,
+              downloadUrl: null,
+              available: false,
+            },
+            {
+              id: "zenith",
+              label: "Server 6 (Mirror · Zenith)",
+              provider: "SHADOW Zenith",
+              kind: "embed",
+              streamUrl: null,
+              downloadUrl: null,
+              available: false,
+            },
           ];
 
     const getServerEmbeds = (srv: AnimeServerOption) => {
@@ -1199,9 +1244,11 @@ export function WatchPage({
       return getServerEmbeds(srv).length > 0;
     };
 
-    const manualServer = selectedServerId
+    const isAutoServer = selectedServerId === "auto" || !selectedServerId;
+    const manualServer = !isAutoServer
       ? (serverList.find((s) => s.id === selectedServerId) ?? null)
       : null;
+    const effectiveAutoServer = isAutoServer || !manualServer;
     const firstPlayableServer = serverList.find(isServerPlayable) ?? null;
     const activeServer =
       manualServer &&
@@ -1224,7 +1271,9 @@ export function WatchPage({
       setFailedServerIds(nextFailed);
       if (remaining) {
         const badLabel = serverList.find((s) => s.id === badServerId)?.label ?? badServerId;
-        setSelectedServerId(remaining.id);
+        if (!isAutoServer) {
+          setSelectedServerId(remaining.id);
+        }
         setEmbedIndex(0);
         setIframeLoaded(false);
         setPlayerMode(remaining.streamUrl ? "native" : "embed");
@@ -1245,6 +1294,25 @@ export function WatchPage({
       : null;
 
     const handleSelectServer = (nextId: string) => {
+      if (nextId === "auto") {
+        setSelectedServerId("auto");
+        setFailedServerIds([]);
+        setFailedEmbedUrls([]);
+        setEmbedIndex(0);
+        setIframeLoaded(false);
+        const best =
+          serverList.find(
+            (s) =>
+              s.available &&
+              (Boolean(s.streamUrl) ||
+                Boolean(s.embedUrl) ||
+                Boolean(s.embedFallbacks?.some((fb) => fb.available !== false))),
+          ) ?? serverList[0];
+        if (best) {
+          setPlayerMode(best.streamUrl ? "native" : "embed");
+        }
+        return;
+      }
       const chosen = serverList.find((s) => s.id === nextId);
       if (!chosen) return;
       setSelectedServerId(nextId);
@@ -1339,7 +1407,7 @@ export function WatchPage({
     const server1Entry = serverList[0];
     const autoFallbackActiveNote =
       !autoSwitchNote &&
-      !selectedServerId &&
+      effectiveAutoServer &&
       server1Entry &&
       activeServer &&
       activeServer.id !== server1Entry.id
@@ -1348,12 +1416,13 @@ export function WatchPage({
             .replace("{to}", activeServer.label)
         : autoSwitchNote;
 
-    const languageTabs = [
+    const allLanguageTabs = [
       { id: "en-sub", lang: "en" as const, audio: "sub" as const, label: t("watch.tabEnSub") },
       { id: "en-dub", lang: "en" as const, audio: "dub" as const, label: t("watch.tabEnDub") },
       { id: "fr-sub", lang: "fr" as const, audio: "sub" as const, label: t("watch.tabFrVostfr") },
       { id: "fr-dub", lang: "fr" as const, audio: "dub" as const, label: t("watch.tabFrVf") },
     ];
+    const languageTabs = allLanguageTabs.filter((tab) => tab.lang === lang);
 
     const drawerEpisodesList = episodes.length
       ? episodes
@@ -1590,6 +1659,7 @@ export function WatchPage({
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2">
             <LiveWatchingBadge count={liveWatchers} />
+            <LanguageToggle compact />
             <div className="flex shrink-0 items-center gap-1">
               <Button
                 type="button"
@@ -1635,7 +1705,14 @@ export function WatchPage({
         <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center gap-3 px-2 py-3 sm:px-4 sm:py-4">
           <div
             data-testid="anime-player-stage"
-            className="relative flex aspect-video w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-black shadow-card"
+            className={cn(
+              "relative flex aspect-video w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-black shadow-card",
+              !detail.isLoading &&
+                !waitingForAnimeResolve &&
+                !showAniNative &&
+                Boolean(aniEmbedUrl) &&
+                "min-h-[60vh] sm:min-h-[min(72vh,680px)]",
+            )}
           >
             {detail.isLoading || waitingForAnimeResolve ? (
               <div className="m-auto flex flex-col items-center gap-3 p-4 text-center">
@@ -1713,7 +1790,7 @@ export function WatchPage({
                     onClick={() => {
                       setFailedServerIds([]);
                       setFailedEmbedUrls([]);
-                      setSelectedServerId(null);
+                      setSelectedServerId("auto");
                       setEmbedIndex(0);
                       void aniStream.refetch();
                     }}
@@ -1789,10 +1866,14 @@ export function WatchPage({
                 <select
                   id="anime-server-select"
                   data-testid="server-select"
-                  value={activeServer?.id ?? ""}
+                  value={effectiveAutoServer ? "auto" : (activeServer?.id ?? "auto")}
                   onChange={(e) => handleSelectServer(e.target.value)}
                   className="min-h-[40px] max-w-[230px] rounded-lg border border-foreground/15 bg-scrim px-3 py-1.5 text-xs font-semibold text-foreground outline-none transition hover:border-cerulean/50 focus:border-cerulean sm:min-h-[36px] sm:max-w-[280px]"
                 >
+                  <option value="auto">
+                    {t("watch.serverAuto")}
+                    {activeServer ? ` · ${activeServer.label}` : ""}
+                  </option>
                   {serverList.map((srv) => {
                     const isDisabled = !srv.available && srv.id !== activeServer?.id;
                     return (

@@ -290,6 +290,79 @@ async function createHianimeClient(): Promise<{
   return null;
 }
 
+async function createAnimeKaiClient(): Promise<{
+  client: ConsumetHianimeLike;
+  StreamingServers: Record<string, string>;
+  SubOrSub: Record<string, string>;
+} | null> {
+  try {
+    const [kaiMod, typesMod] = await Promise.all([
+      import("@consumet/extensions/dist/providers/anime/animekai.js"),
+      import("@consumet/extensions/dist/models/types.js"),
+    ]);
+    const Ctor =
+      unwrapCtor<new (proxy?: unknown, adapter?: unknown) => ConsumetHianimeLike>(kaiMod);
+    const typesObj = ((typesMod as { default?: unknown }).default ?? typesMod) as {
+      StreamingServers?: Record<string, string>;
+      SubOrSub?: Record<string, string>;
+    };
+    if (Ctor && typesObj.StreamingServers && typesObj.SubOrSub) {
+      const client = new Ctor(undefined, "fetch");
+      await applyFetchAdapter(client);
+      const axiosClient = (client as unknown as ConsumetProxyClient).client;
+      if (typeof axiosClient?.get === "function") {
+        const origGet = axiosClient.get.bind(axiosClient);
+        axiosClient.get = async (url: string, config?: unknown) => {
+          const isSearchPageUrl = typeof url === "string" && url.includes("keyword=");
+          try {
+            const res = await origGet(url, config);
+            if (isSearchPageUrl && typeof res?.data !== "string") {
+              return { ...res, data: "" };
+            }
+            return res;
+          } catch (err) {
+            if (isSearchPageUrl) {
+              return { data: "" };
+            }
+            throw err;
+          }
+        };
+      }
+      return {
+        client,
+        StreamingServers: typesObj.StreamingServers,
+        SubOrSub: typesObj.SubOrSub,
+      };
+    }
+  } catch {
+    /* unavailable */
+  }
+  return null;
+}
+
+interface ConsumetKickAssLike {
+  search(query: string): Promise<{ results?: { id: string; title: string; type?: string }[] }>;
+  fetchAnimeInfo(id: string): Promise<{
+    episodes?: { id: string; number: number; isSubbed?: boolean; isDubbed?: boolean }[];
+  }>;
+  fetchEpisodeSources(episodeId: string, server?: string): Promise<ConsumetEpisodeResult>;
+}
+
+async function createKickAssAnimeClient(): Promise<ConsumetKickAssLike | null> {
+  try {
+    const mod = await import("@consumet/extensions/dist/providers/anime/kickassanime.js");
+    const Ctor = unwrapCtor<new (proxy?: unknown, adapter?: unknown) => ConsumetKickAssLike>(mod);
+    if (Ctor) {
+      const client = new Ctor(undefined, "fetch");
+      await applyFetchAdapter(client);
+      return client;
+    }
+  } catch {
+    /* unavailable */
+  }
+  return null;
+}
+
 export async function resolveAnimePaheServer(params: {
   titles: (string | null | undefined)[];
   episode: number;
@@ -739,6 +812,174 @@ export async function resolveAllAnimeServer(params: {
       }
     }
     return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveAnimeKaiServer(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  audio: "sub" | "dub";
+}): Promise<AnimeEnServerResolution | null> {
+  const queries = buildUniqueTitleQueries(params.titles);
+  if (queries.length === 0) return null;
+
+  const loaded = await createAnimeKaiClient();
+  if (!loaded) return null;
+  const { client, StreamingServers, SubOrSub } = loaded;
+
+  try {
+    const hits: { id: string; title: string; score: number }[] = [];
+    const seen = new Set<string>();
+    const settled = await Promise.allSettled(
+      queries.slice(0, 2).map((q) => withTimeout(client.search(q), 5000)),
+    );
+    for (const r of settled) {
+      if (r.status !== "fulfilled") continue;
+      for (const item of r.value?.results ?? []) {
+        if (!item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        const score = scoreTitleMatch([item.title, item.japaneseTitle, item.aliasTitle], queries);
+        hits.push({ id: item.id, title: item.title, score });
+      }
+    }
+    hits.sort((a, b) => b.score - a.score);
+    const best = hits[0];
+    if (!best || best.score < 160) return null;
+
+    const info = await withTimeout(client.fetchAnimeInfo(best.id), 5000);
+    const epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    if (!epMatch?.id) return null;
+    if (params.audio === "dub" && epMatch.isDubbed === false) return null;
+    if (params.audio === "sub" && epMatch.isSubbed === false) return null;
+
+    const mode = params.audio === "dub" ? SubOrSub["DUB"] : SubOrSub["SUB"];
+    const serversToTry = [StreamingServers["VidCloud"], StreamingServers["VidStreaming"]].filter(
+      (v): v is string => Boolean(v),
+    );
+    let epData: ConsumetEpisodeResult | null = null;
+    for (const srv of serversToTry.length ? serversToTry : [undefined]) {
+      try {
+        const res = await withTimeout(client.fetchEpisodeSources(epMatch.id, srv, mode), 5000);
+        if (res?.sources?.some((s) => Boolean(s.url))) {
+          epData = res;
+          break;
+        }
+      } catch {
+        /* try next server */
+      }
+    }
+    if (!epData?.sources?.length) return null;
+
+    const sorted = [...epData.sources]
+      .filter((s) => Boolean(s.url))
+      .sort((a, b) => parseQualityScore(b.quality) - parseQualityScore(a.quality));
+    const chosen = sorted[0];
+    if (!chosen?.url) return null;
+
+    const referer =
+      epData.headers?.["Referer"] || epData.headers?.["referer"] || "https://animekai.to/";
+    const proxiedUrl = signMediaProxyUrl(chosen.url, referer);
+    const streamType = chosen.isM3U8 ? "hls" : inferStreamType(chosen.url);
+
+    const subtitles: SubtitleTrack[] = [];
+    const seenSub = new Set<string>();
+    for (const tr of epData.subtitles ?? []) {
+      if (!tr.url || !/^https?:\/\//i.test(tr.url)) continue;
+      if (/\bthumb(nail)?s?\b/i.test(tr.label ?? tr.lang ?? "")) continue;
+      const signedSub = signSubtitleProxyUrl(tr.url, referer);
+      if (seenSub.has(signedSub)) continue;
+      seenSub.add(signedSub);
+      const rawLang = (tr.lang ?? tr.label ?? "en").toLowerCase();
+      const langCode = /\bfrench|fran[cç]ais|fr\b/i.test(rawLang) ? "fr" : "en";
+      subtitles.push({ url: signedSub, lang: langCode, label: tr.label || tr.lang || "English" });
+    }
+
+    return {
+      source: {
+        url: proxiedUrl,
+        type: streamType,
+        label: `Server 4 · Kai (${params.audio.toUpperCase()})`,
+        lang: params.audio === "dub" ? "en" : "ja",
+        serverId: "animekai",
+        provider: "SHADOW Kai",
+        ...(subtitles.length > 0 ? { subtitles } : {}),
+        ...(streamType === "mp4" ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const } : {}),
+      },
+      subtitles,
+      upstreamUrl: chosen.url,
+      downloadUrl: streamType === "mp4" ? proxiedUrl : null,
+      downloadType: streamType,
+      provider: "SHADOW Kai",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveKickAssAnimeServer(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  audio: "sub" | "dub";
+}): Promise<AnimeEnServerResolution | null> {
+  // KickAssAnime predominantly indexes subbed releases reliably; avoid mis-serving sub on dub requests.
+  if (params.audio === "dub") return null;
+  const queries = buildUniqueTitleQueries(params.titles);
+  if (queries.length === 0) return null;
+
+  const client = await createKickAssAnimeClient();
+  if (!client) return null;
+
+  try {
+    const settled = await Promise.allSettled(
+      queries.slice(0, 2).map((q) => withTimeout(client.search(q), 4500)),
+    );
+    const hits: { id: string; title: string; score: number }[] = [];
+    const seen = new Set<string>();
+    for (const r of settled) {
+      if (r.status !== "fulfilled") continue;
+      for (const item of r.value?.results ?? []) {
+        if (!item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        hits.push({
+          id: item.id,
+          title: item.title,
+          score: scoreTitleMatch([item.title], queries),
+        });
+      }
+    }
+    hits.sort((a, b) => b.score - a.score);
+    const best = hits[0];
+    if (!best || best.score < 160) return null;
+
+    const info = await withTimeout(client.fetchAnimeInfo(best.id), 4500);
+    const epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    if (!epMatch?.id) return null;
+
+    const epData = await withTimeout(client.fetchEpisodeSources(epMatch.id), 5000);
+    const chosen = (epData?.sources ?? []).find((s) => Boolean(s.url));
+    if (!chosen?.url) return null;
+
+    const referer = epData.headers?.["Referer"] || "https://kickassanime.mx/";
+    const proxiedUrl = signMediaProxyUrl(chosen.url, referer);
+    const streamType = chosen.isM3U8 ? "hls" : inferStreamType(chosen.url);
+    return {
+      source: {
+        url: proxiedUrl,
+        type: streamType,
+        label: `Server 5 · Aurora (${params.audio.toUpperCase()})`,
+        lang: "ja",
+        serverId: "aurora",
+        provider: "SHADOW Aurora",
+        ...(streamType === "mp4" ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const } : {}),
+      },
+      subtitles: [],
+      upstreamUrl: chosen.url,
+      downloadUrl: streamType === "mp4" ? proxiedUrl : null,
+      downloadType: streamType,
+      provider: "SHADOW Aurora",
+    };
   } catch {
     return null;
   }

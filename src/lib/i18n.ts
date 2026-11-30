@@ -284,6 +284,7 @@ const EN = {
   "watch.tabFrVostfr": "French (VOSTFR)",
   "watch.tabFrVf": "French (VF)",
   "watch.serverLabel": "Server",
+  "watch.serverAuto": "Auto (Best)",
   "watch.serverUnavailableTag": "Unavailable",
   "watch.serverAutoFallback": "{from} unavailable — switched automatically to {to}",
 
@@ -742,6 +743,7 @@ const FR: Record<TranslationKey, string> = {
   "watch.tabFrVostfr": "French (VOSTFR)",
   "watch.tabFrVf": "French (VF)",
   "watch.serverLabel": "Serveur",
+  "watch.serverAuto": "Auto (Meilleur)",
   "watch.serverUnavailableTag": "Indisponible",
   "watch.serverAutoFallback": "{from} indisponible — basculement automatique vers {to}",
 

@@ -244,6 +244,67 @@ function buildFrenchServerEntry(params: {
   };
 }
 
+function buildFrenchServersList(params: {
+  server1: AnimeServerOption;
+  frProviders: {
+    animeSama: ProbeableEmbed[];
+    vostfree: ProbeableEmbed[];
+    voiranime: ProbeableEmbed[];
+    frenchAnime: ProbeableEmbed[];
+    frMirror: ProbeableEmbed[];
+  };
+  samaDirect: StreamSource[];
+  vostDirect: StreamSource[];
+  voirDirect: StreamSource[];
+  frenchAnimeDirect: StreamSource[];
+  frMirrorDirect: StreamSource[];
+  subtitles?: SubtitleTrack[];
+}): AnimeServerOption[] {
+  return [
+    params.server1,
+    buildFrenchServerEntry({
+      id: "anime-sama",
+      label: "Serveur 2 (Secours · Anime-Sama)",
+      provider: "Anime-Sama",
+      embeds: params.frProviders.animeSama,
+      directSources: params.samaDirect,
+      ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+    }),
+    buildFrenchServerEntry({
+      id: "vostfree",
+      label: "Serveur 3 (Secours · Vostfree)",
+      provider: "Vostfree",
+      embeds: params.frProviders.vostfree,
+      directSources: params.vostDirect,
+      ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+    }),
+    buildFrenchServerEntry({
+      id: "voiranime",
+      label: "Serveur 4 (Rapide · Voiranime)",
+      provider: "Voiranime",
+      embeds: params.frProviders.voiranime,
+      directSources: params.voirDirect,
+      ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+    }),
+    buildFrenchServerEntry({
+      id: "french-anime",
+      label: "Serveur 5 (Secours · French-Anime)",
+      provider: "French-Anime",
+      embeds: params.frProviders.frenchAnime,
+      directSources: params.frenchAnimeDirect,
+      ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+    }),
+    buildFrenchServerEntry({
+      id: "fr-mirror",
+      label: "Serveur 6 (Miroir · Multi-FR)",
+      provider: "Multi-FR",
+      embeds: params.frProviders.frMirror,
+      directSources: params.frMirrorDirect,
+      ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+    }),
+  ];
+}
+
 function buildEnglishServers(params: {
   sources: StreamSource[];
   subtitles: SubtitleTrack[];
@@ -251,6 +312,8 @@ function buildEnglishServers(params: {
   enBackups: {
     animePahe: AnimeEnServerResolution | null;
     hianimeAllAnime: AnimeEnServerResolution | null;
+    animeKai: AnimeEnServerResolution | null;
+    auroraBackup: AnimeEnServerResolution | null;
   };
 }): AnimeServerOption[] {
   const server1Sources = params.sources.filter((s) => s.serverId === "server-1");
@@ -260,11 +323,13 @@ function buildEnglishServers(params: {
 
   const usedStreamUrls = new Set<string>();
   if (server1Primary?.url) usedStreamUrls.add(server1Primary.url);
-  if (params.enBackups.animePahe?.source.url) {
-    usedStreamUrls.add(params.enBackups.animePahe.source.url);
-  }
-  if (params.enBackups.hianimeAllAnime?.source.url) {
-    usedStreamUrls.add(params.enBackups.hianimeAllAnime.source.url);
+  for (const res of [
+    params.enBackups.animePahe,
+    params.enBackups.hianimeAllAnime,
+    params.enBackups.animeKai,
+    params.enBackups.auroraBackup,
+  ]) {
+    if (res?.source.url) usedStreamUrls.add(res.source.url);
   }
 
   const extraDirectStreams = server1Sources
@@ -282,11 +347,82 @@ function buildEnglishServers(params: {
     return picked;
   };
 
-  const takeWorkingEmbed = (): AnimeEmbedFallback[] => {
+  const takeWorkingEmbed = (allowFallbackPool = false): AnimeEmbedFallback[] => {
     const picked = workingEmbeds.find((e) => !usedEmbedUrls.has(e.url)) ?? null;
-    if (!picked) return [];
-    usedEmbedUrls.add(picked.url);
-    return [picked, ...workingEmbeds.filter((e) => e.url !== picked.url)];
+    if (picked) {
+      usedEmbedUrls.add(picked.url);
+      return [picked, ...workingEmbeds.filter((e) => e.url !== picked.url)];
+    }
+    if (allowFallbackPool && params.resolvedDefaultEmbeds.length > 1) {
+      return [...params.resolvedDefaultEmbeds.slice(1), params.resolvedDefaultEmbeds[0]!];
+    }
+    return [];
+  };
+
+  const buildBackupEnServer = (opts: {
+    id: string;
+    label: string;
+    provider: string;
+    resolved: AnimeEnServerResolution | null;
+    defaultDownloadType: "mp4" | "hls";
+    allowFallbackEmbedPool?: boolean;
+  }): AnimeServerOption => {
+    if (opts.resolved?.source.url) {
+      return {
+        id: opts.id,
+        label: opts.label,
+        provider: opts.provider,
+        kind: "stream",
+        streamUrl: opts.resolved.source.url,
+        streamType: opts.resolved.source.type,
+        subtitles: opts.resolved.source.subtitles ?? params.subtitles,
+        downloadUrl: opts.resolved.downloadUrl ?? opts.resolved.source.url,
+        downloadType: opts.resolved.downloadType ?? opts.resolved.source.type,
+        available: true,
+      };
+    }
+    const fallbackStream = takeExtraStream();
+    if (fallbackStream) {
+      return {
+        id: opts.id,
+        label: opts.label,
+        provider: opts.provider,
+        kind: "stream",
+        streamUrl: fallbackStream.url,
+        streamType: fallbackStream.type,
+        subtitles: fallbackStream.subtitles ?? params.subtitles,
+        embedUrl: null,
+        embedFallbacks: workingEmbeds,
+        downloadUrl: fallbackStream.downloadUrl ?? fallbackStream.url,
+        downloadType: fallbackStream.downloadType ?? fallbackStream.type,
+        available: true,
+      };
+    }
+    const embedPool = takeWorkingEmbed(opts.allowFallbackEmbedPool);
+    if (embedPool.length > 0) {
+      return {
+        id: opts.id,
+        label: opts.label,
+        provider: opts.provider,
+        kind: "embed",
+        streamUrl: null,
+        subtitles: params.subtitles,
+        embedUrl: embedPool[0]!.url,
+        embedFallbacks: embedPool,
+        downloadUrl: null,
+        available: embedPool.some((e) => e.available !== false),
+      };
+    }
+    return {
+      id: opts.id,
+      label: opts.label,
+      provider: opts.provider,
+      kind: "stream",
+      streamUrl: null,
+      downloadUrl: null,
+      downloadType: opts.defaultDownloadType,
+      available: false,
+    };
   };
 
   const server1: AnimeServerOption = {
@@ -304,130 +440,48 @@ function buildEnglishServers(params: {
     available: Boolean(server1Primary) || server1HasWorkingEmbed,
   };
 
-  let server2: AnimeServerOption;
-  if (params.enBackups.animePahe?.source.url) {
-    server2 = {
-      id: "animepahe",
-      label: "Server 2 (Backup · Nova)",
-      provider: "SHADOW Nova",
-      kind: "stream",
-      streamUrl: params.enBackups.animePahe.source.url,
-      streamType: params.enBackups.animePahe.source.type,
-      subtitles: params.subtitles,
-      downloadUrl: params.enBackups.animePahe.downloadUrl ?? params.enBackups.animePahe.source.url,
-      downloadType: params.enBackups.animePahe.downloadType ?? "mp4",
-      available: true,
-    };
-  } else {
-    const fallbackStream2 = takeExtraStream();
-    if (fallbackStream2) {
-      server2 = {
-        id: "animepahe",
-        label: "Server 2 (Backup · Nova)",
-        provider: "SHADOW Nova",
-        kind: "stream",
-        streamUrl: fallbackStream2.url,
-        streamType: fallbackStream2.type,
-        subtitles: fallbackStream2.subtitles ?? params.subtitles,
-        embedUrl: null,
-        embedFallbacks: workingEmbeds,
-        downloadUrl: fallbackStream2.downloadUrl ?? fallbackStream2.url,
-        downloadType: fallbackStream2.downloadType ?? fallbackStream2.type,
-        available: true,
-      };
-    } else {
-      const embedPool2 = takeWorkingEmbed();
-      if (embedPool2.length > 0) {
-        server2 = {
-          id: "animepahe",
-          label: "Server 2 (Backup · Nova)",
-          provider: "SHADOW Nova",
-          kind: "embed",
-          streamUrl: null,
-          subtitles: params.subtitles,
-          embedUrl: embedPool2[0]!.url,
-          embedFallbacks: embedPool2,
-          downloadUrl: null,
-          available: true,
-        };
-      } else {
-        server2 = {
-          id: "animepahe",
-          label: "Server 2 (Backup · Nova)",
-          provider: "SHADOW Nova",
-          kind: "stream",
-          streamUrl: null,
-          downloadUrl: null,
-          downloadType: "mp4",
-          available: false,
-        };
-      }
-    }
-  }
+  const server2 = buildBackupEnServer({
+    id: "animepahe",
+    label: "Server 2 (Backup · Nova)",
+    provider: "SHADOW Nova",
+    resolved: params.enBackups.animePahe,
+    defaultDownloadType: "mp4",
+  });
 
-  let server3: AnimeServerOption;
-  if (params.enBackups.hianimeAllAnime?.source.url) {
-    server3 = {
-      id: "hianime-allanime",
-      label: "Server 3 (Fast · Pulse)",
-      provider: "SHADOW Pulse",
-      kind: "stream",
-      streamUrl: params.enBackups.hianimeAllAnime.source.url,
-      streamType: params.enBackups.hianimeAllAnime.source.type,
-      subtitles: params.enBackups.hianimeAllAnime.source.subtitles ?? params.subtitles,
-      downloadUrl:
-        params.enBackups.hianimeAllAnime.downloadUrl ?? params.enBackups.hianimeAllAnime.source.url,
-      downloadType: params.enBackups.hianimeAllAnime.downloadType ?? "hls",
-      available: true,
-    };
-  } else {
-    const fallbackStream3 = takeExtraStream();
-    if (fallbackStream3) {
-      server3 = {
-        id: "hianime-allanime",
-        label: "Server 3 (Fast · Pulse)",
-        provider: "SHADOW Pulse",
-        kind: "stream",
-        streamUrl: fallbackStream3.url,
-        streamType: fallbackStream3.type,
-        subtitles: fallbackStream3.subtitles ?? params.subtitles,
-        embedUrl: null,
-        embedFallbacks: workingEmbeds,
-        downloadUrl: fallbackStream3.downloadUrl ?? fallbackStream3.url,
-        downloadType: fallbackStream3.downloadType ?? fallbackStream3.type,
-        available: true,
-      };
-    } else {
-      const embedPool3 = takeWorkingEmbed();
-      if (embedPool3.length > 0) {
-        server3 = {
-          id: "hianime-allanime",
-          label: "Server 3 (Fast · Pulse)",
-          provider: "SHADOW Pulse",
-          kind: "embed",
-          streamUrl: null,
-          subtitles: params.subtitles,
-          embedUrl: embedPool3[0]!.url,
-          embedFallbacks: embedPool3,
-          downloadUrl: null,
-          available: true,
-        };
-      } else {
-        server3 = {
-          id: "hianime-allanime",
-          label: "Server 3 (Fast · Pulse)",
-          provider: "SHADOW Pulse",
-          kind: "stream",
-          streamUrl: null,
-          downloadUrl: null,
-          downloadType: "hls",
-          available: false,
-        };
-      }
-    }
-  }
+  const server3 = buildBackupEnServer({
+    id: "hianime-allanime",
+    label: "Server 3 (Fast · Pulse)",
+    provider: "SHADOW Pulse",
+    resolved: params.enBackups.hianimeAllAnime,
+    defaultDownloadType: "hls",
+  });
 
-  return [server1, server2, server3];
+  const server4 = buildBackupEnServer({
+    id: "animekai",
+    label: "Server 4 (HD · Kai)",
+    provider: "SHADOW Kai",
+    resolved: params.enBackups.animeKai,
+    defaultDownloadType: "hls",
+  });
+
+  const server5 = buildBackupEnServer({
+    id: "aurora",
+    label: "Server 5 (Backup · Aurora)",
+    provider: "SHADOW Aurora",
+    resolved: params.enBackups.auroraBackup,
+    defaultDownloadType: "hls",
+  });
+
+  const server6 = buildBackupEnServer({
+    id: "zenith",
+    label: "Server 6 (Mirror · Zenith)",
+    provider: "SHADOW Zenith",
+    resolved: null,
+    defaultDownloadType: "hls",
+    allowFallbackEmbedPool: true,
+  });
+
+  return [server1, server2, server3, server4, server5, server6];
 }
 
 export async function resolveAnimeStream(
@@ -478,37 +532,58 @@ export async function resolveAnimeStream(
         isMovie: Boolean(data.isMovie || ext.isMovie),
       });
 
-      const [samaDirect, vostDirect, voirDirect] = await Promise.all([
-        extractDirectStreamsFromEmbeds(frProviders.animeSama, {
-          langLabel: "VF",
-          streamLang: "fr",
-          serverId: "anime-sama",
-          provider: "Anime-Sama",
-        }),
-        extractDirectStreamsFromEmbeds(frProviders.vostfree, {
-          langLabel: "VF",
-          streamLang: "fr",
-          serverId: "vostfree",
-          provider: "Vostfree",
-        }),
-        extractDirectStreamsFromEmbeds(frProviders.voiranime, {
-          langLabel: "VF",
-          streamLang: "fr",
-          serverId: "voiranime",
-          provider: "Voiranime",
-        }),
-      ]);
+      const [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect] =
+        await Promise.all([
+          extractDirectStreamsFromEmbeds(frProviders.animeSama, {
+            langLabel: "VF",
+            streamLang: "fr",
+            serverId: "anime-sama",
+            provider: "Anime-Sama",
+          }),
+          extractDirectStreamsFromEmbeds(frProviders.vostfree, {
+            langLabel: "VF",
+            streamLang: "fr",
+            serverId: "vostfree",
+            provider: "Vostfree",
+          }),
+          extractDirectStreamsFromEmbeds(frProviders.voiranime, {
+            langLabel: "VF",
+            streamLang: "fr",
+            serverId: "voiranime",
+            provider: "Voiranime",
+          }),
+          extractDirectStreamsFromEmbeds(frProviders.frenchAnime, {
+            langLabel: "VF",
+            streamLang: "fr",
+            serverId: "french-anime",
+            provider: "French-Anime",
+          }),
+          extractDirectStreamsFromEmbeds(frProviders.frMirror, {
+            langLabel: "VF",
+            streamLang: "fr",
+            serverId: "fr-mirror",
+            provider: "Multi-FR",
+          }),
+        ]);
 
       const mergedVfEmbeds = dedupeEmbeds([
         ...frProviders.animeSama,
         ...frProviders.vostfree,
         ...frProviders.voiranime,
+        ...frProviders.frenchAnime,
+        ...frProviders.frMirror,
       ]);
-      const directVfSources = [...samaDirect, ...vostDirect, ...voirDirect];
+      const directVfSources = [
+        ...samaDirect,
+        ...vostDirect,
+        ...voirDirect,
+        ...frenchAnimeDirect,
+        ...frMirrorDirect,
+      ];
 
       if (mergedVfEmbeds.length > 0 || directVfSources.length > 0) {
-        const servers: AnimeServerOption[] = [
-          {
+        const servers = buildFrenchServersList({
+          server1: {
             id: "server-1",
             label: "Serveur 1 (Par défaut)",
             provider: "Default",
@@ -519,28 +594,13 @@ export async function resolveAnimeStream(
             downloadUrl: null,
             available: false,
           },
-          buildFrenchServerEntry({
-            id: "anime-sama",
-            label: "Serveur 2 (Secours · Anime-Sama)",
-            provider: "Anime-Sama",
-            embeds: frProviders.animeSama,
-            directSources: samaDirect,
-          }),
-          buildFrenchServerEntry({
-            id: "vostfree",
-            label: "Serveur 3 (Secours · Vostfree)",
-            provider: "Vostfree",
-            embeds: frProviders.vostfree,
-            directSources: vostDirect,
-          }),
-          buildFrenchServerEntry({
-            id: "voiranime",
-            label: "Serveur 4 (Rapide · Voiranime)",
-            provider: "Voiranime",
-            embeds: frProviders.voiranime,
-            directSources: voirDirect,
-          }),
-        ];
+          frProviders,
+          samaDirect,
+          vostDirect,
+          voirDirect,
+          frenchAnimeDirect,
+          frMirrorDirect,
+        });
 
         return {
           ok: directVfSources.length > 0,
@@ -582,35 +642,72 @@ export async function resolveAnimeStream(
               isMovie: Boolean(data.isMovie || ext?.isMovie),
             }),
           )
-        : Promise.resolve({ animeSama: [], vostfree: [], voiranime: [] });
+        : Promise.resolve({
+            animeSama: [],
+            vostfree: [],
+            voiranime: [],
+            frenchAnime: [],
+            frMirror: [],
+          });
 
     const enBackupsPromise =
       data.lang === "en"
         ? extPromise.then(async (ext) => {
-            const { resolveAnimePaheServer, resolveHianimeOrAllAnimeServer } =
-              await import("./anime-en");
+            const {
+              resolveAnimePaheServer,
+              resolveHianimeServer,
+              resolveAllAnimeServer,
+              resolveAnimeKaiServer,
+              resolveKickAssAnimeServer,
+            } = await import("./anime-en");
             const allEnTitles = [...baseTitles, ext?.enTitle, ext?.romajiTitle, ext?.frTitle];
             const isMov = Boolean(data.isMovie || ext?.isMovie);
-            const [paheRes, hiAllRes] = await Promise.allSettled([
+            const [paheRes, hiRes, allRes, kaiRes, kickRes] = await Promise.allSettled([
               resolveAnimePaheServer({
                 titles: allEnTitles,
                 episode: data.episode,
                 audio: data.audio,
                 isMovie: isMov,
               }),
-              resolveHianimeOrAllAnimeServer({
+              resolveHianimeServer({
                 titles: allEnTitles,
                 episode: data.episode,
                 audio: data.audio,
                 isMovie: isMov,
               }),
+              resolveAllAnimeServer({
+                titles: allEnTitles,
+                episode: data.episode,
+                audio: data.audio,
+              }),
+              resolveAnimeKaiServer({
+                titles: allEnTitles,
+                episode: data.episode,
+                audio: data.audio,
+              }),
+              resolveKickAssAnimeServer({
+                titles: allEnTitles,
+                episode: data.episode,
+                audio: data.audio,
+              }),
             ]);
+            const hi = hiRes.status === "fulfilled" ? hiRes.value : null;
+            const all = allRes.status === "fulfilled" ? allRes.value : null;
+            const kai = kaiRes.status === "fulfilled" ? kaiRes.value : null;
+            const kick = kickRes.status === "fulfilled" ? kickRes.value : null;
             return {
               animePahe: paheRes.status === "fulfilled" ? paheRes.value : null,
-              hianimeAllAnime: hiAllRes.status === "fulfilled" ? hiAllRes.value : null,
+              hianimeAllAnime: hi ?? all,
+              animeKai: kai,
+              auroraBackup: (hi ? all : null) ?? kick,
             };
           })
-        : Promise.resolve({ animePahe: null, hianimeAllAnime: null });
+        : Promise.resolve({
+            animePahe: null,
+            hianimeAllAnime: null,
+            animeKai: null,
+            auroraBackup: null,
+          });
 
     const initialMegaplayUrl =
       effectiveMalId && effectiveMalId > 0
@@ -951,12 +1048,14 @@ export async function resolveAnimeStream(
       }
     }
 
-    // Extract direct streams for French VOSTFR backup servers (Anime-Sama, Vostfree, Voiranime)
+    // Extract direct streams for French VOSTFR backup servers (Anime-Sama, Vostfree, Voiranime, French-Anime, Multi-FR)
     let samaDirect: StreamSource[] = [];
     let vostDirect: StreamSource[] = [];
     let voirDirect: StreamSource[] = [];
+    let frenchAnimeDirect: StreamSource[] = [];
+    let frMirrorDirect: StreamSource[] = [];
     if (data.lang === "fr" && data.audio === "sub") {
-      [samaDirect, vostDirect, voirDirect] = await Promise.all([
+      [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect] = await Promise.all([
         extractDirectStreamsFromEmbeds(frProviders.animeSama, {
           langLabel: "VOSTFR",
           streamLang: "ja",
@@ -975,8 +1074,26 @@ export async function resolveAnimeStream(
           serverId: "voiranime",
           provider: "Voiranime",
         }),
+        extractDirectStreamsFromEmbeds(frProviders.frenchAnime, {
+          langLabel: "VOSTFR",
+          streamLang: "ja",
+          serverId: "french-anime",
+          provider: "French-Anime",
+        }),
+        extractDirectStreamsFromEmbeds(frProviders.frMirror, {
+          langLabel: "VOSTFR",
+          streamLang: "ja",
+          serverId: "fr-mirror",
+          provider: "Multi-FR",
+        }),
       ]);
-      for (const frSrc of [...samaDirect, ...vostDirect, ...voirDirect]) {
+      for (const frSrc of [
+        ...samaDirect,
+        ...vostDirect,
+        ...voirDirect,
+        ...frenchAnimeDirect,
+        ...frMirrorDirect,
+      ]) {
         const canon = canonicalUpstreamPathKey(frSrc.url);
         if (canonicalSeen.has(canon)) continue;
         canonicalSeen.add(canon);
@@ -988,41 +1105,34 @@ export async function resolveAnimeStream(
       }
     }
 
-    // Add English backup servers: Server 2 (AnimePahe) & Server 3 (Hianime / AllAnime)
-    if (enBackups.animePahe) {
-      const canon = canonicalUpstreamPathKey(enBackups.animePahe.upstreamUrl);
-      if (!canonicalSeen.has(canon)) {
-        canonicalSeen.add(canon);
-        rawSources.push({
-          source: enBackups.animePahe.source,
-          quality: "HD",
-          priority: 4,
-        });
-      }
-    }
-    if (enBackups.hianimeAllAnime) {
-      const canon = canonicalUpstreamPathKey(enBackups.hianimeAllAnime.upstreamUrl);
-      if (!canonicalSeen.has(canon)) {
-        canonicalSeen.add(canon);
-        const hiSubs = normalizeSourceSubs(enBackups.hianimeAllAnime.subtitles);
-        rawSources.push({
-          source: {
-            ...enBackups.hianimeAllAnime.source,
-            ...(hiSubs.length > 0 ? { subtitles: hiSubs } : {}),
-          },
-          quality: "HD",
-          priority: 3,
-        });
-      }
-    }
+    // Add English backup servers: Server 2 (Nova), Server 3 (Pulse), Server 4 (Kai), Server 5 (Aurora)
+    const addEnBackupSource = (res: AnimeEnServerResolution | null, priority: number) => {
+      if (!res) return;
+      const canon = canonicalUpstreamPathKey(res.upstreamUrl);
+      if (canonicalSeen.has(canon)) return;
+      canonicalSeen.add(canon);
+      const bSubs = normalizeSourceSubs(res.subtitles);
+      rawSources.push({
+        source: {
+          ...res.source,
+          ...(bSubs.length > 0 ? { subtitles: bSubs } : {}),
+        },
+        quality: "HD",
+        priority,
+      });
+    };
+    addEnBackupSource(enBackups.animePahe, 4);
+    addEnBackupSource(enBackups.hianimeAllAnime, 3);
+    addEnBackupSource(enBackups.animeKai, 2);
+    addEnBackupSource(enBackups.auroraBackup, 1);
 
     const finalPrimaryEmbed = resolvedEmbedFallbacks[0]?.url ?? primaryEmbed;
 
     if (rawSources.length === 0) {
       const servers: AnimeServerOption[] =
         data.lang === "fr"
-          ? [
-              {
+          ? buildFrenchServersList({
+              server1: {
                 id: "server-1",
                 label: "Serveur 1 (Par défaut)",
                 provider: "Default",
@@ -1033,28 +1143,13 @@ export async function resolveAnimeStream(
                 downloadUrl: null,
                 available: resolvedDefaultEmbeds.some((e) => e.available !== false),
               },
-              buildFrenchServerEntry({
-                id: "anime-sama",
-                label: "Serveur 2 (Secours · Anime-Sama)",
-                provider: "Anime-Sama",
-                embeds: frProviders.animeSama,
-                directSources: samaDirect,
-              }),
-              buildFrenchServerEntry({
-                id: "vostfree",
-                label: "Serveur 3 (Secours · Vostfree)",
-                provider: "Vostfree",
-                embeds: frProviders.vostfree,
-                directSources: vostDirect,
-              }),
-              buildFrenchServerEntry({
-                id: "voiranime",
-                label: "Serveur 4 (Rapide · Voiranime)",
-                provider: "Voiranime",
-                embeds: frProviders.voiranime,
-                directSources: voirDirect,
-              }),
-            ]
+              frProviders,
+              samaDirect,
+              vostDirect,
+              voirDirect,
+              frenchAnimeDirect,
+              frMirrorDirect,
+            })
           : buildEnglishServers({
               sources: [],
               subtitles: [],
@@ -1193,8 +1288,8 @@ export async function resolveAnimeStream(
 
     const servers: AnimeServerOption[] =
       data.lang === "fr"
-        ? [
-            {
+        ? buildFrenchServersList({
+            server1: {
               id: "server-1",
               label: "Serveur 1 (Par défaut)",
               provider: server1Primary?.provider || "SHADOW Server 1",
@@ -1215,31 +1310,14 @@ export async function resolveAnimeStream(
                     (vostfrEmbeds.length === 0 && server1HasWorkingEmbed)
                   : Boolean(server1Primary) || server1HasWorkingEmbed,
             },
-            buildFrenchServerEntry({
-              id: "anime-sama",
-              label: "Serveur 2 (Secours · Anime-Sama)",
-              provider: "Anime-Sama",
-              embeds: frProviders.animeSama,
-              directSources: samaDirect,
-              subtitles,
-            }),
-            buildFrenchServerEntry({
-              id: "vostfree",
-              label: "Serveur 3 (Secours · Vostfree)",
-              provider: "Vostfree",
-              embeds: frProviders.vostfree,
-              directSources: vostDirect,
-              subtitles,
-            }),
-            buildFrenchServerEntry({
-              id: "voiranime",
-              label: "Serveur 4 (Rapide · Voiranime)",
-              provider: "Voiranime",
-              embeds: frProviders.voiranime,
-              directSources: voirDirect,
-              subtitles,
-            }),
-          ]
+            frProviders,
+            samaDirect,
+            vostDirect,
+            voirDirect,
+            frenchAnimeDirect,
+            frMirrorDirect,
+            subtitles,
+          })
         : buildEnglishServers({
             sources,
             subtitles,

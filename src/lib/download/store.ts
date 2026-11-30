@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { siteLanguage } from "@/lib/i18n/language";
-import { resolveStream, type StreamRequest } from "@/lib/stream/resolver";
+import { resolveStream, type ResolvedStream, type StreamRequest } from "@/lib/stream/resolver";
 import { downloadStream, safeFilename } from "./downloader";
 import { offlineLibrary } from "./offline-db";
 
@@ -76,36 +76,52 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
   const controller = new AbortController();
   controllers.set(id, controller);
   try {
-    let stream = req.directStream?.url
+    const pref = req.preferredStream;
+    let stream: ResolvedStream = pref?.url
       ? {
-          url: req.directStream.url,
-          type: req.directStream.type,
-          provider: req.directStream.provider ?? req.preferredServerName ?? "SHADOW Stream",
+          url: pref.downloadUrl || pref.url,
+          type: pref.downloadUrl ? (pref.downloadType ?? pref.type) : pref.type,
+          provider: pref.provider ?? req.serverLabel ?? "SHADOW Stream",
           isDemo: false,
-          ...(req.directStream.subtitles?.length ? { subtitles: req.directStream.subtitles } : {}),
+          ...(pref.subtitles?.length ? { subtitles: pref.subtitles } : {}),
           sources: [
             {
-              url: req.directStream.url,
-              type: req.directStream.type,
-              label: req.preferredServerName ?? "Active Server",
-              ...(req.directStream.subtitles?.length
-                ? { subtitles: req.directStream.subtitles }
+              url: pref.url,
+              type: pref.type,
+              label: req.serverLabel ?? pref.provider ?? "Active Server",
+              ...(pref.downloadUrl
+                ? { downloadUrl: pref.downloadUrl, downloadType: pref.downloadType ?? pref.type }
                 : {}),
+              ...(pref.subtitles?.length ? { subtitles: pref.subtitles } : {}),
             },
           ],
         }
       : await resolveStream({ ...req, lang, isAnime });
 
-    if (req.directStream?.url) {
-      // Optionally hydrate backup sources in background-safe manner only if needed; keep active server first
-      const backupStream = await resolveStream({ ...req, lang, isAnime }).catch(() => null);
+    if (pref?.url) {
+      const backupStream = await resolveStream({
+        ...req,
+        preferredStream: null,
+        lang,
+        isAnime,
+      }).catch(() => null);
       if (backupStream) {
         const mergedSubs = stream.subtitles?.length ? stream.subtitles : backupStream.subtitles;
         const extraSources = (
           backupStream.sources ?? [
-            { url: backupStream.url, type: backupStream.type, label: backupStream.provider },
+            {
+              url: backupStream.url,
+              type: backupStream.type,
+              label: backupStream.provider,
+              ...(backupStream.downloadUrl
+                ? {
+                    downloadUrl: backupStream.downloadUrl,
+                    downloadType: backupStream.downloadType ?? backupStream.type,
+                  }
+                : {}),
+            },
           ]
-        ).filter((s) => s.url !== req.directStream?.url);
+        ).filter((s) => s.url !== pref.url);
         stream = {
           ...stream,
           ...(mergedSubs?.length ? { subtitles: mergedSubs } : {}),
@@ -119,13 +135,17 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
     const filename = safeFilename(
       `${req.title}_${filePart}${isAnime ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
     );
-    const candidates =
+    const candidates: ResolvedStream[] =
       stream.sources && stream.sources.length > 0
-        ? stream.sources.map((src) => ({
-            ...stream,
-            url: src.downloadUrl || src.url,
-            type: src.downloadUrl ? (src.downloadType ?? src.type) : src.type,
-          }))
+        ? stream.sources.map((src) => {
+            const candidateSubs = src.subtitles?.length ? src.subtitles : stream.subtitles;
+            return {
+              ...stream,
+              url: src.downloadUrl || src.url,
+              type: src.downloadUrl ? (src.downloadType ?? src.type) : src.type,
+              ...(candidateSubs?.length ? { subtitles: candidateSubs } : {}),
+            };
+          })
         : [stream];
 
     let lastErr: unknown = null;

@@ -608,6 +608,7 @@ export default function VideoPlayer({
     let mediaRetries = 0;
     let preRaceTimer: ReturnType<typeof setTimeout> | null = null;
     let startupTimeout: ReturnType<typeof setTimeout> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     let preRaceCtrl = new AbortController();
 
     const clearStartupWatchers = () => {
@@ -756,7 +757,17 @@ export default function VideoPlayer({
         const hardBlocked = statusCode === 403 || statusCode === 404 || statusCode === 410;
         if (data.type === Hls.ErrorTypes.NETWORK_ERROR && networkRetries < 2 && !hardBlocked) {
           networkRetries += 1;
-          hls.startLoad();
+          if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR) {
+            if (retryTimer) clearTimeout(retryTimer);
+            retryTimer = setTimeout(() => {
+              if (!disposed) {
+                hls.loadSource(activeUrl);
+                hls.startLoad();
+              }
+            }, 500);
+          } else {
+            hls.startLoad();
+          }
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaRetries < 2) {
           mediaRetries += 1;
           if (mediaRetries === 2) {
@@ -771,6 +782,7 @@ export default function VideoPlayer({
       hls.attachMedia(video);
       return () => {
         disposed = true;
+        if (retryTimer) clearTimeout(retryTimer);
         clearStartupWatchers();
         video.removeEventListener("loadedmetadata", onLoadedMetadata);
         video.removeEventListener("canplay", markPlayable);
@@ -1281,6 +1293,9 @@ export default function VideoPlayer({
           }}
           onSeeked={(e) => {
             const v = e.currentTarget;
+            if (Number.isFinite(v.duration) && v.duration > 0) {
+              setDuration((prev) => (prev === v.duration ? prev : v.duration));
+            }
             setCurrent(v.currentTime);
             if (v.readyState >= 3) {
               setWaiting(false);
@@ -1594,12 +1609,12 @@ export default function VideoPlayer({
         data-testid="player-bottom-controls"
         onClick={(e) => e.stopPropagation()}
         className={cn(
-          "absolute inset-x-0 bottom-0 z-10 space-y-1.5 bg-player-bottom px-2.5 pb-2.5 pt-10 transition-opacity duration-300 sm:space-y-2 sm:px-6 sm:pb-4 sm:pt-16 [@media(max-height:500px)]:pt-6 [@media(max-height:500px)]:pb-2",
+          "absolute inset-x-0 bottom-0 z-10 space-y-1 bg-player-bottom px-2 pb-1.5 pt-2 transition-opacity duration-300 sm:space-y-2 sm:px-6 sm:pb-4 sm:pt-16 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-2",
           showUi ? "opacity-100" : "pointer-events-none opacity-0",
         )}
       >
-        <div className="group/seek relative flex h-8 items-center sm:h-6">
-          <div className="pointer-events-none absolute inset-x-0 h-1.5 rounded-full bg-foreground/15 sm:h-1">
+        <div className="group/seek relative flex h-5 items-center sm:h-6">
+          <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-foreground/20">
             <div className="h-full rounded-full bg-foreground/25" style={{ width: `${bufPct}%` }} />
           </div>
           <input
@@ -1620,7 +1635,7 @@ export default function VideoPlayer({
             style={{ "--fill": `${pct}%` } as React.CSSProperties}
           />
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-1 sm:flex-nowrap sm:gap-2">
+        <div className="flex flex-nowrap items-center justify-between gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-2 sm:overflow-visible">
           <div className="flex items-center gap-0.5 sm:gap-1.5">
             {onPrev && (
               <CtrlButton
@@ -2027,7 +2042,7 @@ function CtrlButton({
         if (e.detail > 0) e.currentTarget.blur();
         onClick();
       }}
-      className="flex size-11 min-h-[44px] min-w-[44px] items-center justify-center rounded-full transition hover:bg-foreground/15 [&_svg]:size-5"
+      className="flex size-8 min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-full transition hover:bg-foreground/15 [&_svg]:size-4 sm:size-11 sm:min-h-[44px] sm:min-w-[44px] sm:[&_svg]:size-5"
     >
       {children}
     </button>

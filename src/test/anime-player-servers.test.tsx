@@ -132,6 +132,30 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
               downloadUrl: null,
               available: true,
             },
+            {
+              id: "french-anime",
+              label: "Serveur 5 (Secours · French-Anime)",
+              provider: "French-Anime",
+              kind: "embed",
+              streamUrl: null,
+              embedUrl: "https://sendvid.com/embed/fa555",
+              embedFallbacks: [{ label: "French-Anime", url: "https://sendvid.com/embed/fa555" }],
+              downloadUrl: null,
+              available: true,
+            },
+            {
+              id: "fr-mirror",
+              label: "Serveur 6 (Miroir · Multi-FR)",
+              provider: "Multi-FR",
+              kind: "embed",
+              streamUrl: null,
+              embedUrl: "https://video.sibnet.ru/shell.php?videoid=9988",
+              embedFallbacks: [
+                { label: "Sibnet Mirror", url: "https://video.sibnet.ru/shell.php?videoid=9988" },
+              ],
+              downloadUrl: null,
+              available: true,
+            },
           ],
         };
       }
@@ -180,6 +204,41 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
             streamType: "hls",
             downloadUrl: "/api/media/segment?token=hianime-hls",
             downloadType: "hls",
+            available: true,
+          },
+          {
+            id: "animekai",
+            label: "Server 4 (HD · Kai)",
+            provider: "SHADOW Kai",
+            kind: "stream",
+            streamUrl: "/api/media/segment?token=kai-hls",
+            streamType: "hls",
+            downloadUrl: "/api/media/segment?token=kai-hls",
+            downloadType: "hls",
+            available: true,
+          },
+          {
+            id: "aurora",
+            label: "Server 5 (Backup · Aurora)",
+            provider: "SHADOW Aurora",
+            kind: "stream",
+            streamUrl: "/api/media/segment?token=aurora-hls",
+            streamType: "hls",
+            downloadUrl: "/api/media/segment?token=aurora-hls",
+            downloadType: "hls",
+            available: true,
+          },
+          {
+            id: "zenith",
+            label: "Server 6 (Mirror · Zenith)",
+            provider: "SHADOW Zenith",
+            kind: "embed",
+            streamUrl: null,
+            embedUrl: "https://vidcore.io/embed/anime/97940/1",
+            embedFallbacks: [
+              { label: "vidcore.io", url: "https://vidcore.io/embed/anime/97940/1" },
+            ],
+            downloadUrl: null,
             available: true,
           },
         ],
@@ -238,28 +297,33 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
     const controlBar = await screen.findByTestId("player-control-bar");
     expect(controlBar).toBeTruthy();
 
-    // All 4 Language Tabs present
+    // Only English language tabs appear when site language is EN
     expect(screen.getByTestId("lang-tab-en-sub").textContent).toBe("English Sub");
     expect(screen.getByTestId("lang-tab-en-dub").textContent).toBe("English Dub");
-    expect(screen.getByTestId("lang-tab-fr-sub").textContent).toBe("French (VOSTFR)");
-    expect(screen.getByTestId("lang-tab-fr-dub").textContent).toBe("French (VF)");
+    expect(screen.queryByTestId("lang-tab-fr-sub")).toBeNull();
+    expect(screen.queryByTestId("lang-tab-fr-dub")).toBeNull();
 
-    // Unified responsive 16:9 stage hosts Server 1 embed cleanly
+    // Embed stage expands to fit embed-player-container cleanly without cropping
     const stage = screen.getByTestId("anime-player-stage");
     expect(stage.className).toContain("aspect-video");
     const embedContainer = await screen.findByTestId("embed-player-container");
+    expect(stage.className).toContain("min-h-[60vh]");
     expect(stage.contains(embedContainer)).toBe(true);
 
-    // Server dropdown lists EN Servers 1-3
+    // Server dropdown defaults to "auto" and lists EN Servers 1-6
     const serverSelect = screen.getByTestId("server-select") as HTMLSelectElement;
     expect(Array.from(serverSelect.options).map((o) => o.value)).toEqual([
+      "auto",
       "server-1",
       "animepahe",
       "hianime-allanime",
+      "animekai",
+      "aurora",
+      "zenith",
     ]);
-    expect(serverSelect.value).toBe("server-1");
+    expect(serverSelect.value).toBe("auto");
 
-    // Switch to Server 2 (AnimePahe) -> mounts native VideoPlayer inside same 16:9 stage & updates DownloadButton to MP4 URL
+    // Switch to Server 2 (Nova) -> mounts native VideoPlayer inside same 16:9 stage with compact mobile controls & updates DownloadButton to MP4 URL
     fireEvent.change(serverSelect, { target: { value: "animepahe" } });
     await waitFor(() => {
       const videoEl = stage.querySelector("video");
@@ -270,22 +334,38 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
       expect(dlBtn.textContent).toContain("MP4");
     });
 
-    // Switch Language Tab to French (VF) -> displays FR Servers 1-4 in dropdown
+    // Mobile VideoPlayer bottom controls stay pinned compactly to the bottom edge (pt-2, flex-nowrap)
+    await waitFor(() => {
+      const bottomControls = stage.querySelector('[data-testid="player-bottom-controls"]');
+      expect(bottomControls).toBeTruthy();
+      expect(bottomControls?.className).toContain("pt-2");
+      expect(bottomControls?.innerHTML).toContain("flex-nowrap");
+    });
+
+    // Switch Language setting to FR -> ONLY French tabs (VOSTFR/VF) appear and FR Servers 1-6 populate in Auto mode
     await act(async () => {
-      fireEvent.click(screen.getByTestId("lang-tab-fr-dub"));
+      siteLanguage.set("fr");
     });
     await waitFor(() => {
+      expect(screen.queryByTestId("lang-tab-en-sub")).toBeNull();
+      expect(screen.queryByTestId("lang-tab-en-dub")).toBeNull();
+      expect(screen.getByTestId("lang-tab-fr-sub").textContent).toBe("French (VOSTFR)");
+      expect(screen.getByTestId("lang-tab-fr-dub").textContent).toBe("French (VF)");
       const frSelect = screen.getByTestId("server-select") as HTMLSelectElement;
+      expect(frSelect.value).toBe("auto");
       expect(Array.from(frSelect.options).map((o) => o.value)).toEqual([
+        "auto",
         "server-1",
         "anime-sama",
         "vostfree",
         "voiranime",
+        "french-anime",
+        "fr-mirror",
       ]);
     });
   });
 
-  it("automatically falls back from unavailable Server 1 to Server 2 in the dropdown", async () => {
+  it("in Auto mode skips unavailable Server 1 and resolves directly to Server 2 while keeping Auto active", async () => {
     const { RouterProvider, createMemoryHistory, createRouter } =
       await import("@tanstack/react-router");
     const { routeTree } = await import("@/routeTree.gen");
@@ -380,8 +460,10 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
 
     await waitFor(() => {
       const serverSelect = screen.getByTestId("server-select") as HTMLSelectElement;
-      expect(serverSelect.value).toBe("animepahe");
-      expect(serverSelect.options[0]?.textContent).toContain("Unavailable");
+      expect(serverSelect.value).toBe("auto");
+      expect(serverSelect.options[0]?.textContent).toContain("Auto (Best)");
+      expect(serverSelect.options[0]?.textContent).toContain("Nova");
+      expect(serverSelect.options[1]?.textContent).toContain("Unavailable");
       expect(screen.getByTestId("watch-download-button").getAttribute("data-download-server")).toBe(
         "animepahe",
       );
@@ -739,7 +821,14 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
       lang: "en",
       title: "Black Clover",
     });
-    expect(enRes.servers?.map((s) => s.id)).toEqual(["server-1", "animepahe", "hianime-allanime"]);
+    expect(enRes.servers?.map((s) => s.id)).toEqual([
+      "server-1",
+      "animepahe",
+      "hianime-allanime",
+      "animekai",
+      "aurora",
+      "zenith",
+    ]);
     expect(enRes.servers?.[0]?.available).toBe(true);
     expect(enRes.servers?.[1]?.available).toBe(true);
     expect(enRes.servers?.[1]?.downloadUrl).toContain("/api/media/segment?token=");
@@ -846,7 +935,14 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
       title: "Black Clover",
     });
 
-    expect(res.servers?.map((s) => s.id)).toEqual(["server-1", "animepahe", "hianime-allanime"]);
+    expect(res.servers?.map((s) => s.id)).toEqual([
+      "server-1",
+      "animepahe",
+      "hianime-allanime",
+      "animekai",
+      "aurora",
+      "zenith",
+    ]);
     expect(res.servers?.[0]?.available).toBe(true);
     expect(res.servers?.[1]?.available).toBe(true);
     expect(res.servers?.[2]?.available).toBe(true);
