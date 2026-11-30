@@ -36,8 +36,15 @@ function buildJobMeta(req: StreamRequest) {
   const seasonTag = req.season && req.mediaType !== "movie" ? `S${req.season}` : "";
   const isMovie = req.mediaType === "movie";
   const subTag = isAnime ? (includeSubs ? " + Subs in video" : " · No Subs") : "";
-  const audioTag = isAnime ? ` (${audio.toUpperCase()}${subTag})` : lang === "fr" ? " (FR)" : "";
-  const id = `${req.source}:${req.id}:${req.season ?? 1}:${req.episode}:${audio}:${lang}:${includeSubs ? "subs" : "nosubs"}`;
+  const srvTag = req.serverLabel ? ` · ${req.serverLabel}` : "";
+  const audioTag = isAnime
+    ? ` (${audio.toUpperCase()}${subTag}${srvTag})`
+    : lang === "fr"
+      ? ` (FR${srvTag})`
+      : srvTag
+        ? ` (${req.serverLabel})`
+        : "";
+  const id = `${req.source}:${req.id}:${req.season ?? 1}:${req.episode}:${audio}:${lang}:${includeSubs ? "subs" : "nosubs"}${req.serverId ? `:${req.serverId}` : ""}`;
   const offlineId = offlineLibrary.buildId({
     source: req.source,
     id: req.id,
@@ -79,8 +86,8 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
       stream.sources && stream.sources.length > 0
         ? stream.sources.map((src) => ({
             ...stream,
-            url: src.url,
-            type: src.type,
+            url: src.downloadUrl || src.url,
+            type: src.downloadUrl ? (src.downloadType ?? src.type) : src.type,
           }))
         : [stream];
 
@@ -99,6 +106,28 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
           onProgress: (p) => update(id, { progress: p }),
         });
         break;
+      } catch (err) {
+        if (controller.signal.aborted) throw err;
+        lastErr = err;
+      }
+    }
+    if (!downloaded && req.preferredStream) {
+      try {
+        const freshStream = await resolveStream({
+          ...req,
+          preferredStream: null,
+          lang,
+          isAnime,
+        });
+        update(id, { progress: 0 });
+        downloaded = await downloadStream(freshStream, {
+          filename,
+          includeSubtitles: includeSubs,
+          audio,
+          lang,
+          signal: controller.signal,
+          onProgress: (p) => update(id, { progress: p }),
+        });
       } catch (err) {
         if (controller.signal.aborted) throw err;
         lastErr = err;

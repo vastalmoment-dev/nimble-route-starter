@@ -62,6 +62,8 @@ export interface VideoPlayerProps {
   preferSubtitles?: boolean | undefined;
   /** Preferred spoken audio track language inside multi-audio HLS/video streams. */
   preferredAudioLang?: "en" | "fr" | "ja" | undefined;
+  /** Hide the internal overlay top bar when WatchPage renders an external header. */
+  hideTopBar?: boolean | undefined;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -229,6 +231,7 @@ export default function VideoPlayer({
   pausedOverlay,
   preferSubtitles = true,
   preferredAudioLang,
+  hideTopBar = false,
 }: VideoPlayerProps) {
   const { lang, t } = useT();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1534,40 +1537,45 @@ export default function VideoPlayer({
       )}
 
       {/* Top bar */}
-      <div
-        className={cn(
-          "absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-2 bg-player-top px-3 py-2.5 transition-opacity duration-300 sm:gap-3 sm:p-6 [@media(max-height:500px)]:py-2",
-          showUi ? "opacity-100" : "pointer-events-none opacity-0",
-        )}
-      >
-        <button
-          type="button"
-          onClick={() => {
-            if (videoRef.current) {
-              onProgressRef.current?.(videoRef.current.currentTime, videoRef.current.duration || 0);
-            }
-            onBack();
-          }}
-          aria-label={t("common.back")}
-          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full p-2 transition hover:bg-foreground/15"
+      {!hideTopBar && (
+        <div
+          className={cn(
+            "absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-2 bg-player-top px-3 py-2.5 transition-opacity duration-300 sm:gap-3 sm:p-6 [@media(max-height:500px)]:py-2",
+            showUi ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
         >
-          <ArrowLeft className="size-6" />
-        </button>
-        <div className="min-w-0 flex-1">
-          <p className="truncate font-display text-sm font-semibold sm:text-lg">{title}</p>
-          {subtitle && (
-            <p className="truncate text-xs text-muted-foreground sm:text-sm">{subtitle}</p>
+          <button
+            type="button"
+            onClick={() => {
+              if (videoRef.current) {
+                onProgressRef.current?.(
+                  videoRef.current.currentTime,
+                  videoRef.current.duration || 0,
+                );
+              }
+              onBack();
+            }}
+            aria-label={t("common.back")}
+            className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full p-2 transition hover:bg-foreground/15"
+          >
+            <ArrowLeft className="size-6" />
+          </button>
+          <div className="min-w-0 flex-1">
+            <p className="truncate font-display text-sm font-semibold sm:text-lg">{title}</p>
+            {subtitle && (
+              <p className="truncate text-xs text-muted-foreground sm:text-sm">{subtitle}</p>
+            )}
+          </div>
+          {topRight && (
+            <div
+              className="flex w-full min-w-0 flex-nowrap items-center justify-start gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:shrink-0 sm:flex-wrap sm:justify-end sm:gap-2 sm:overflow-visible sm:pb-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {topRight}
+            </div>
           )}
         </div>
-        {topRight && (
-          <div
-            className="flex w-full min-w-0 flex-nowrap items-center justify-start gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:shrink-0 sm:flex-wrap sm:justify-end sm:gap-2 sm:overflow-visible sm:pb-0"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {topRight}
-          </div>
-        )}
-      </div>
+      )}
 
       {/* Center play */}
       {!playing && !waiting && !error && (

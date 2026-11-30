@@ -248,7 +248,7 @@ describe("AniLast anime integration", () => {
   });
 
   it("falls back to English DUB + French subtitles when FR VF is unavailable, and ensures EN subs in EN SUB mode", async () => {
-    const { resolveAnimeStream } = await import("@/lib/stream/anilast.functions");
+    const { resolveAnimeStream } = await import("@/lib/stream/anilast.server");
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("graphql.anilist.co")) {
@@ -445,7 +445,7 @@ describe("AniLast anime integration", () => {
 
   it("rewrites /api/proxy/subtitle URLs to /api/anilast/subtitle, deduplicates identical upstream tracks, and normalizes image/jpeg TS segments", async () => {
     const crypto = await import("node:crypto");
-    const { resolveAnimeStream } = await import("@/lib/stream/anilast.functions");
+    const { resolveAnimeStream } = await import("@/lib/stream/anilast.server");
     const { handleMediaProxyRequest, signMediaProxyUrl } = await import("@/lib/stream/media-proxy");
 
     const key = Buffer.alloc(32, 0);
@@ -627,7 +627,7 @@ describe("AniLast anime integration", () => {
   it("sniffs disguised extensionless HLS playlists, strips arbitrary-offset MPEG-TS prefixes, validates tokens without env secrets, and binds per-server subtitles", async () => {
     const { handleMediaProxyRequest, signMediaProxyUrl, verifyMediaProxyToken } =
       await import("@/lib/stream/media-proxy");
-    const { resolveAnimeStream } = await import("@/lib/stream/anilast.functions");
+    const { resolveAnimeStream } = await import("@/lib/stream/anilast.server");
 
     // 1. Deterministic HMAC secret verification even when env secrets are unset
     const signed = signMediaProxyUrl(

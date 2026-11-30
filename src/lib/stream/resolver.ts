@@ -16,6 +16,10 @@ export interface StreamSource {
   label: string;
   lang?: string | null | undefined;
   subtitles?: SubtitleTrack[] | undefined;
+  serverId?: string | undefined;
+  provider?: string | undefined;
+  downloadUrl?: string | null | undefined;
+  downloadType?: StreamType | undefined;
 }
 
 export interface ResolvedStream {
@@ -27,6 +31,8 @@ export interface ResolvedStream {
   isDemo: boolean;
   subtitles?: SubtitleTrack[];
   sources?: StreamSource[];
+  downloadUrl?: string | null | undefined;
+  downloadType?: StreamType | undefined;
 }
 
 export interface StreamRequest {
@@ -47,6 +53,9 @@ export interface StreamRequest {
   tmdbId?: string | null | undefined;
   englishTitle?: string | null | undefined;
   romajiTitle?: string | null | undefined;
+  serverId?: string | undefined;
+  serverLabel?: string | undefined;
+  preferredStream?: ResolvedStream | null | undefined;
 }
 
 /** Any backend that can answer `{ url, type }` for a title plugs in here. */
@@ -174,13 +183,22 @@ export const aniLastResolver: StreamResolver = {
       },
     });
     if (!result.ok || !result.streamUrl) return null;
+    const sources = result.sources ?? [];
+    const matched = req.serverId ? sources.find((s) => s.serverId === req.serverId) : undefined;
+    const orderedSources = matched
+      ? [matched, ...sources.filter((s) => s.url !== matched.url)]
+      : sources;
+    const primaryUrl = matched?.downloadUrl || matched?.url || result.streamUrl;
+    const primaryType = matched?.downloadUrl
+      ? (matched.downloadType ?? inferStreamType(matched.downloadUrl))
+      : (matched?.type ?? result.type);
     return {
-      url: result.streamUrl,
-      type: result.type,
-      provider: "SHADOW Stream",
+      url: primaryUrl,
+      type: primaryType,
+      provider: matched?.provider || result.provider || "SHADOW Stream",
       isDemo: false,
-      subtitles: result.subtitles,
-      ...(result.sources?.length ? { sources: result.sources } : {}),
+      subtitles: matched?.subtitles?.length ? matched.subtitles : result.subtitles,
+      ...(orderedSources.length ? { sources: orderedSources } : {}),
     };
   },
 };
@@ -311,6 +329,9 @@ export async function resolveStream(
   req: StreamRequest,
   resolvers = configuredResolvers(req),
 ): Promise<ResolvedStream> {
+  if (req.preferredStream?.url) {
+    return req.preferredStream;
+  }
   for (const r of resolvers) {
     try {
       const out = await r.resolve(req);

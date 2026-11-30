@@ -32,6 +32,7 @@ export interface MediaItem {
   tmdbId?: string | null;
   englishTitle?: string | null;
   romajiTitle?: string | null;
+  synonyms?: string[] | null;
   latestEpisode?: number | null;
 }
 

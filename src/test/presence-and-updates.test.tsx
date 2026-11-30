@@ -21,7 +21,8 @@ import {
   leaveWatcher,
   touchWatcher,
 } from "@/lib/presence/presence-store";
-import { buildAnimeEmbedFallbacks, resolveAnimeStream } from "@/lib/stream/anilast.functions";
+import { buildAnimeEmbedFallbacks } from "@/lib/stream/anilast.functions";
+import { resolveAnimeStream } from "@/lib/stream/anilast.server";
 
 describe("Server-authoritative live watcher presence (/api/presence)", () => {
   beforeEach(() => {

@@ -8,7 +8,7 @@ import type { MediaItem } from "@/lib/catalog/types";
 import { downloadStream } from "@/lib/download/downloader";
 import { offlineLibrary } from "@/lib/download/offline-db";
 import { handleAniLastProxyRequest } from "@/lib/stream/anilast-proxy";
-import { resolveAnimeStream } from "@/lib/stream/anilast.functions";
+import { resolveAnimeStream } from "@/lib/stream/anilast.server";
 import { extractDirectStreamsFromEmbeds, resolveVostfreeEmbeds } from "@/lib/stream/anime-fr";
 import { filterAvailableEmbeds } from "@/lib/stream/embed-probe";
 

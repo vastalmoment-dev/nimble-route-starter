@@ -1,0 +1,761 @@
+import { signMediaProxyUrl, signSubtitleProxyUrl } from "./media-proxy";
+import {
+  inferStreamType,
+  type StreamSource,
+  type StreamType,
+  type SubtitleTrack,
+} from "./resolver";
+
+const BROWSER_UA =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+const ALLANIME_API = "https://api.allanime.day/api";
+const ALLANIME_REFERER = "https://allmanga.to";
+
+export interface AnimeEnServerResolution {
+  source: StreamSource;
+  subtitles: SubtitleTrack[];
+  upstreamUrl: string;
+  downloadUrl?: string | null;
+  downloadType?: StreamType;
+  provider: string;
+}
+
+function normalizeTitle(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/['’`]/g, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function stripSeasonSuffix(raw: string): string {
+  return raw
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/[:\-–]\s*(season|saison|part|cour|arc)\s*\d+.*$/i, "")
+    .replace(/\s+(season|saison)\s*\d+.*$/i, "")
+    .replace(/\s+\d+(st|nd|rd|th)\s+season.*$/i, "")
+    .replace(/\s+(the\s+final\s+season|final\s+season).*$/i, "")
+    .replace(/\s+(ii|iii|iv|v)\s*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function buildUniqueTitleQueries(titles: (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of titles) {
+    const trimmed = raw?.trim() ?? "";
+    if (trimmed.length < 2) continue;
+    const clean = stripSeasonSuffix(trimmed);
+    for (const candidate of [trimmed, clean]) {
+      const k = normalizeTitle(candidate);
+      if (k.length >= 2 && !seen.has(k)) {
+        seen.add(k);
+        out.push(candidate.trim());
+      }
+    }
+  }
+  return out;
+}
+
+function scoreTitleMatch(
+  candidateTitles: (string | null | undefined)[],
+  queries: string[],
+): number {
+  let best = 0;
+  for (const rawCand of candidateTitles) {
+    if (!rawCand) continue;
+    const normCand = normalizeTitle(rawCand);
+    if (!normCand) continue;
+    for (const q of queries) {
+      const normQ = normalizeTitle(q);
+      if (!normQ) continue;
+      if (normCand === normQ) return 1000;
+      const qWords = normQ.split(" ").filter((w) => w.length > 1);
+      const cWords = normCand.split(" ").filter((w) => w.length > 1);
+      if (qWords.length === 0 || cWords.length === 0) continue;
+      const matches = qWords.filter((w) => cWords.includes(w)).length;
+      const ratio = matches / Math.max(qWords.length, cWords.length);
+      const prefixBonus = normCand.startsWith(normQ) || normQ.startsWith(normCand) ? 120 : 0;
+      const spinOffPenalty =
+        /\b(chuugakkou|junior high|sd|chibi|recap|special|spin)\b/i.test(normCand) &&
+        !/\b(chuugakkou|junior high|sd|chibi)\b/i.test(normQ)
+          ? -250
+          : 0;
+      const score = Math.round(ratio * 500) + prefixBonus + spinOffPenalty;
+      if (score > best) best = score;
+    }
+  }
+  return best;
+}
+
+function parseQualityScore(quality?: string | null): number {
+  if (!quality) return 0;
+  const m = /(\d{3,4})p?/i.exec(quality);
+  return m?.[1] ? Number(m[1]) : 0;
+}
+
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function unwrapCtor<T>(mod: unknown): T | null {
+  if (!mod) return null;
+  if (typeof mod === "function") return mod as T;
+  const obj = mod as { default?: unknown };
+  if (typeof obj.default === "function") return obj.default as T;
+  const inner = obj.default as { default?: unknown } | undefined;
+  if (inner && typeof inner.default === "function") return inner.default as T;
+  return null;
+}
+
+interface ConsumetSourceItem {
+  url?: string;
+  quality?: string;
+  isM3U8?: boolean;
+  isDub?: boolean;
+}
+
+interface ConsumetDownloadItem {
+  url?: string;
+  quality?: string;
+}
+
+interface ConsumetSubtitleItem {
+  url?: string;
+  lang?: string;
+  label?: string;
+}
+
+interface ConsumetEpisodeResult {
+  headers?: Record<string, string>;
+  sources?: ConsumetSourceItem[];
+  download?: ConsumetDownloadItem[];
+  subtitles?: ConsumetSubtitleItem[];
+}
+
+interface ConsumetAnimePaheLike {
+  search(query: string): Promise<{ results?: { id: string; title: string; type?: string }[] }>;
+  fetchAnimeInfo(
+    id: string,
+    episodePage?: number,
+  ): Promise<{ episodes?: { id: string; number: number; title?: string }[] }>;
+  fetchEpisodeSources(episodeId: string): Promise<ConsumetEpisodeResult>;
+}
+
+interface ConsumetHianimeSearchItem {
+  id: string;
+  title: string;
+  japaneseTitle?: string;
+  aliasTitle?: string;
+  dub?: number;
+  sub?: number;
+}
+
+interface ConsumetHianimeLike {
+  search(query: string): Promise<{
+    results?: ConsumetHianimeSearchItem[];
+  }>;
+  fetchSearchSuggestions?(query: string): Promise<{
+    results?: ConsumetHianimeSearchItem[];
+  }>;
+  fetchAnimeInfo(id: string): Promise<{
+    episodes?: { id: string; number: number; isSubbed?: boolean; isDubbed?: boolean }[];
+  }>;
+  fetchEpisodeSources(
+    episodeId: string,
+    server?: string,
+    subOrDub?: string,
+  ): Promise<ConsumetEpisodeResult>;
+}
+
+interface ConsumetProxyClient {
+  setAxiosAdapter?: (adapter: string) => void;
+  client?: {
+    defaults?: {
+      adapter?: unknown;
+      timeout?: number;
+      headers?: {
+        common?: Record<string, string>;
+      };
+    };
+    get?: (url: string, config?: unknown) => Promise<{ data?: unknown }>;
+  };
+}
+
+async function applyFetchAdapter(instance: unknown): Promise<void> {
+  try {
+    const inst = instance as ConsumetProxyClient | null;
+    inst?.setAxiosAdapter?.("fetch");
+    if (inst?.client?.defaults) {
+      inst.client.defaults.adapter = "fetch";
+      inst.client.defaults.timeout = 6500;
+      if (inst.client.defaults.headers?.common) {
+        inst.client.defaults.headers.common["User-Agent"] ??= BROWSER_UA;
+      }
+    }
+    const axiosMod = await import("axios").catch(() => null);
+    const axiosDefault = (axiosMod as { default?: { defaults?: { adapter?: unknown } } } | null)
+      ?.default;
+    if (axiosDefault?.defaults) {
+      axiosDefault.defaults.adapter = "fetch";
+    }
+  } catch {
+    /* ignore adapter setup failure */
+  }
+}
+
+async function createAnimePaheClient(): Promise<ConsumetAnimePaheLike | null> {
+  try {
+    const mod = await import("@consumet/extensions/dist/providers/anime/animepahe.js");
+    const Ctor = unwrapCtor<new (proxy?: unknown, adapter?: unknown) => ConsumetAnimePaheLike>(mod);
+    if (Ctor) {
+      const client = new Ctor(undefined, "fetch");
+      await applyFetchAdapter(client);
+      return client;
+    }
+  } catch {
+    /* unavailable */
+  }
+  return null;
+}
+
+async function createHianimeClient(): Promise<{
+  client: ConsumetHianimeLike;
+  StreamingServers: Record<string, string>;
+  SubOrSub: Record<string, string>;
+} | null> {
+  try {
+    const [hiMod, typesMod] = await Promise.all([
+      import("@consumet/extensions/dist/providers/anime/hianime.js"),
+      import("@consumet/extensions/dist/models/types.js"),
+    ]);
+    const Ctor = unwrapCtor<new (proxy?: unknown, adapter?: unknown) => ConsumetHianimeLike>(hiMod);
+    const typesObj = ((typesMod as { default?: unknown }).default ?? typesMod) as {
+      StreamingServers?: Record<string, string>;
+      SubOrSub?: Record<string, string>;
+    };
+    if (Ctor && typesObj.StreamingServers && typesObj.SubOrSub) {
+      const client = new Ctor(undefined, "fetch");
+      await applyFetchAdapter(client);
+      const axiosClient = (client as unknown as ConsumetProxyClient).client;
+      if (axiosClient?.defaults?.headers?.common) {
+        axiosClient.defaults.headers.common["Referer"] ??= "https://hianime.to/";
+      }
+      // Consumet's Hianime.scrapeCardPage logs `console.error('Hianime scrapeCardPage error:', ...)`
+      // whenever /search times out or returns 4xx/5xx. Intercept /search GET failures on this
+      // client instance so failed searches resolve as empty HTML instead of spamming stderr.
+      if (typeof axiosClient?.get === "function") {
+        const origGet = axiosClient.get.bind(axiosClient);
+        axiosClient.get = async (url: string, config?: unknown) => {
+          const isSearchPageUrl =
+            typeof url === "string" && url.includes("/search") && !url.includes("/ajax/");
+          try {
+            const res = await origGet(url, config);
+            if (isSearchPageUrl && typeof res?.data !== "string") {
+              return { ...res, data: "" };
+            }
+            return res;
+          } catch (err) {
+            if (isSearchPageUrl) {
+              return { data: "" };
+            }
+            throw err;
+          }
+        };
+      }
+      return {
+        client,
+        StreamingServers: typesObj.StreamingServers,
+        SubOrSub: typesObj.SubOrSub,
+      };
+    }
+  } catch {
+    /* unavailable */
+  }
+  return null;
+}
+
+export async function resolveAnimePaheServer(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  audio: "sub" | "dub";
+  isMovie?: boolean;
+}): Promise<AnimeEnServerResolution | null> {
+  const queries = buildUniqueTitleQueries(params.titles);
+  if (queries.length === 0) return null;
+
+  const client = await createAnimePaheClient();
+  if (!client) return null;
+
+  try {
+    const searchHits: { id: string; title: string; score: number }[] = [];
+    const seenIds = new Set<string>();
+    const settled = await Promise.allSettled(
+      queries.slice(0, 3).map((q) => withTimeout(client.search(q), 4200)),
+    );
+    for (const res of settled) {
+      if (res.status !== "fulfilled") continue;
+      for (const item of res.value?.results ?? []) {
+        if (!item.id || !item.title || seenIds.has(item.id)) continue;
+        seenIds.add(item.id);
+        let score = scoreTitleMatch([item.title], queries);
+        const isMovieHit = /\bmovie\b/i.test(item.type ?? item.title);
+        if (params.isMovie && isMovieHit) score += 80;
+        if (!params.isMovie && isMovieHit) score -= 180;
+        searchHits.push({ id: item.id, title: item.title, score });
+      }
+    }
+    searchHits.sort((a, b) => b.score - a.score);
+    const best = searchHits[0];
+    if (!best || best.score < 160) return null;
+
+    const estimatedPage = Math.max(1, Math.ceil(params.episode / 30));
+    let info = await withTimeout(client.fetchAnimeInfo(best.id, estimatedPage), 4500);
+    let epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    if (!epMatch && estimatedPage !== 1) {
+      info = await withTimeout(client.fetchAnimeInfo(best.id, 1), 4500);
+      epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    }
+    if (!epMatch) {
+      info = await withTimeout(client.fetchAnimeInfo(best.id, -1), 5000);
+      epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    }
+    if (!epMatch?.id) return null;
+
+    const epData = await withTimeout(client.fetchEpisodeSources(epMatch.id), 6500);
+    const rawSources = (epData?.sources ?? []).filter((s) => Boolean(s.url));
+    if (rawSources.length === 0) return null;
+
+    // Strictly respect sub vs dub: never return Japanese sub on a Dub request.
+    const audioMatched = rawSources.filter((s) =>
+      params.audio === "dub" ? s.isDub === true : s.isDub !== true,
+    );
+    if (audioMatched.length === 0) return null;
+
+    audioMatched.sort((a, b) => parseQualityScore(b.quality) - parseQualityScore(a.quality));
+    const chosen = audioMatched[0]!;
+    if (!chosen.url) return null;
+
+    const referer =
+      epData.headers?.["Referer"] || epData.headers?.["referer"] || "https://kwik.cx/";
+    const proxiedStreamUrl = signMediaProxyUrl(chosen.url, referer);
+    const streamType = chosen.isM3U8 ? "hls" : inferStreamType(chosen.url);
+
+    // Match direct .mp4 downloads from AnimePahe's Kwik extractor for fast direct downloads.
+    const rawDownloads = (epData.download ?? []).filter((d) => Boolean(d.url));
+    const audioDownloads = rawDownloads.filter((d) => {
+      const q = (d.quality ?? "").toLowerCase();
+      const looksEng = /\beng\b|\bdub\b|\benglish\b/.test(q);
+      return params.audio === "dub" ? looksEng : !looksEng;
+    });
+    const bestDownload =
+      (audioDownloads.length > 0
+        ? audioDownloads
+        : params.audio === "sub"
+          ? rawDownloads
+          : []
+      ).sort((a, b) => parseQualityScore(b.quality) - parseQualityScore(a.quality))[0] ?? null;
+
+    const downloadUrl = bestDownload?.url
+      ? signMediaProxyUrl(bestDownload.url, referer)
+      : streamType === "mp4"
+        ? proxiedStreamUrl
+        : null;
+
+    const source: StreamSource = {
+      url: proxiedStreamUrl,
+      type: streamType,
+      label: `Server 2 · AnimePahe (${params.audio.toUpperCase()})`,
+      lang: params.audio === "dub" ? "en" : "ja",
+      serverId: "animepahe",
+      provider: "AnimePahe",
+      ...(downloadUrl ? { downloadUrl, downloadType: "mp4" as const } : {}),
+    };
+
+    return {
+      source,
+      subtitles: [],
+      upstreamUrl: chosen.url,
+      downloadUrl,
+      downloadType: "mp4",
+      provider: "AnimePahe",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveHianimeServer(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  audio: "sub" | "dub";
+  isMovie?: boolean;
+}): Promise<AnimeEnServerResolution | null> {
+  const queries = buildUniqueTitleQueries(params.titles);
+  if (queries.length === 0) return null;
+
+  const loaded = await createHianimeClient();
+  if (!loaded) return null;
+  const { client, StreamingServers, SubOrSub } = loaded;
+
+  try {
+    const hits: { id: string; title: string; japaneseTitle?: string | undefined; score: number }[] =
+      [];
+    const seen = new Set<string>();
+    const collectResults = (items: ConsumetHianimeSearchItem[] | undefined) => {
+      for (const item of items ?? []) {
+        if (!item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        const score = scoreTitleMatch([item.title, item.japaneseTitle, item.aliasTitle], queries);
+        hits.push({ id: item.id, title: item.title, japaneseTitle: item.japaneseTitle, score });
+      }
+    };
+
+    const settled = await Promise.allSettled(
+      queries.slice(0, 2).map((q) => {
+        const safeQuery = q.includes("%") ? encodeURIComponent(q) : q;
+        return withTimeout(client.search(safeQuery), 5500);
+      }),
+    );
+    for (const r of settled) {
+      if (r.status === "fulfilled") {
+        collectResults(r.value?.results);
+      }
+    }
+
+    if (hits.length === 0 && typeof client.fetchSearchSuggestions === "function") {
+      try {
+        const suggest = await withTimeout(client.fetchSearchSuggestions(queries[0]!), 4500);
+        collectResults(suggest?.results);
+      } catch {
+        /* ignore suggestion fallback failure */
+      }
+    }
+
+    hits.sort((a, b) => b.score - a.score);
+    const best = hits[0];
+    if (!best || best.score < 160) return null;
+
+    const info = await withTimeout(client.fetchAnimeInfo(best.id), 5500);
+    const epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    if (!epMatch?.id) return null;
+    if (params.audio === "dub" && epMatch.isDubbed === false) return null;
+    if (params.audio === "sub" && epMatch.isSubbed === false) return null;
+
+    const mode = params.audio === "dub" ? SubOrSub["DUB"] : SubOrSub["SUB"];
+    const serversToTry = [StreamingServers["VidCloud"], StreamingServers["VidStreaming"]].filter(
+      (v): v is string => Boolean(v),
+    );
+
+    let epData: ConsumetEpisodeResult | null = null;
+    for (const srv of serversToTry) {
+      try {
+        const res = await withTimeout(client.fetchEpisodeSources(epMatch.id, srv, mode), 5500);
+        if (res?.sources?.some((s) => Boolean(s.url))) {
+          epData = res;
+          break;
+        }
+      } catch {
+        /* try next server */
+      }
+    }
+    if (!epData?.sources?.length) return null;
+
+    const sorted = [...epData.sources]
+      .filter((s) => Boolean(s.url))
+      .sort((a, b) => parseQualityScore(b.quality) - parseQualityScore(a.quality));
+    const chosen = sorted[0];
+    if (!chosen?.url) return null;
+
+    const referer =
+      epData.headers?.["Referer"] || epData.headers?.["referer"] || "https://hianime.to/";
+    const proxiedUrl = signMediaProxyUrl(chosen.url, referer);
+    const streamType = chosen.isM3U8 ? "hls" : inferStreamType(chosen.url);
+
+    const subtitles: SubtitleTrack[] = [];
+    const seenSub = new Set<string>();
+    for (const tr of epData.subtitles ?? []) {
+      if (!tr.url || !/^https?:\/\//i.test(tr.url)) continue;
+      if (
+        /\bthumb(nail)?s?\b/i.test(tr.label ?? tr.lang ?? "") ||
+        /thumbnails\.vtt/i.test(tr.url)
+      ) {
+        continue;
+      }
+      const signedSub = signSubtitleProxyUrl(tr.url, referer);
+      if (seenSub.has(signedSub)) continue;
+      seenSub.add(signedSub);
+      const rawLang = (tr.lang ?? tr.label ?? "en").toLowerCase();
+      const langCode = /\bfrench|fran[cç]ais|fr\b/i.test(rawLang)
+        ? "fr"
+        : /\bspanish|es\b/i.test(rawLang)
+          ? "es"
+          : "en";
+      subtitles.push({
+        url: signedSub,
+        lang: langCode,
+        label: tr.label || tr.lang || "English",
+      });
+    }
+
+    return {
+      source: {
+        url: proxiedUrl,
+        type: streamType,
+        label: `Server 3 · Hianime (${params.audio.toUpperCase()})`,
+        lang: params.audio === "dub" ? "en" : "ja",
+        serverId: "hianime-allanime",
+        provider: "Hianime",
+        ...(subtitles.length > 0 ? { subtitles } : {}),
+        ...(streamType === "mp4" ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const } : {}),
+      },
+      subtitles,
+      upstreamUrl: chosen.url,
+      downloadUrl: streamType === "mp4" ? proxiedUrl : null,
+      downloadType: streamType,
+      provider: "Hianime",
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function decodeAllAnimeClockPath(encoded: string): string {
+  if (!encoded.startsWith("--")) return encoded;
+  const hex = encoded.slice(2);
+  let out = "";
+  for (let i = 0; i + 1 < hex.length; i += 2) {
+    const byte = Number.parseInt(hex.slice(i, i + 2), 16);
+    if (Number.isNaN(byte)) continue;
+    out += String.fromCharCode(byte ^ 0x38);
+  }
+  return out;
+}
+
+export async function resolveAllAnimeServer(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  audio: "sub" | "dub";
+}): Promise<AnimeEnServerResolution | null> {
+  const queries = buildUniqueTitleQueries(params.titles);
+  if (queries.length === 0) return null;
+
+  try {
+    const mode = params.audio === "dub" ? "dub" : "sub";
+    const searchQuery = `query($search: SearchInput, $limit: Int, $page: Int, $translationType: VaildTranslationTypeEnumType, $countryOrigin: VaildCountryOriginEnumType) {
+      shows(search: $search, limit: $limit, page: $page, translationType: $translationType, countryOrigin: $countryOrigin) {
+        edges {
+          _id
+          name
+          englishName
+          nativeName
+          availableEpisodes
+        }
+      }
+    }`;
+
+    const searchCandidates: { id: string; score: number }[] = [];
+    const seenShows = new Set<string>();
+
+    const settled = await Promise.allSettled(
+      queries.slice(0, 2).map(async (q) => {
+        const res = await fetch(ALLANIME_API, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "User-Agent": BROWSER_UA,
+            Referer: `${ALLANIME_REFERER}/`,
+          },
+          body: JSON.stringify({
+            query: searchQuery,
+            variables: {
+              search: { allowAdult: false, allowUnknown: false, query: q },
+              limit: 8,
+              page: 1,
+              translationType: mode,
+              countryOrigin: "ALL",
+            },
+          }),
+          signal: AbortSignal.timeout(3800),
+        });
+        if (!res.ok) return [];
+        const json = (await res.json()) as {
+          data?: {
+            shows?: {
+              edges?: {
+                _id: string;
+                name?: string | null;
+                englishName?: string | null;
+                nativeName?: string | null;
+                availableEpisodes?: { sub?: number; dub?: number } | null;
+              }[];
+            };
+          };
+        };
+        return json.data?.shows?.edges ?? [];
+      }),
+    );
+
+    for (const r of settled) {
+      if (r.status !== "fulfilled") continue;
+      for (const show of r.value) {
+        if (!show._id || seenShows.has(show._id)) continue;
+        seenShows.add(show._id);
+        const availCount = show.availableEpisodes?.[mode] ?? 0;
+        if (availCount < params.episode) continue;
+        const score = scoreTitleMatch([show.name, show.englishName, show.nativeName], queries);
+        searchCandidates.push({ id: show._id, score });
+      }
+    }
+
+    searchCandidates.sort((a, b) => b.score - a.score);
+    const best = searchCandidates[0];
+    if (!best || best.score < 160) return null;
+
+    const epQuery = `query($showId: String!, $translationType: VaildTranslationTypeEnumType!, $episodeString: String!) {
+      episode(showId: $showId, translationType: $translationType, episodeString: $episodeString) {
+        episodeString
+        sourceUrls
+      }
+    }`;
+
+    const epRes = await fetch(ALLANIME_API, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": BROWSER_UA,
+        Referer: `${ALLANIME_REFERER}/`,
+      },
+      body: JSON.stringify({
+        query: epQuery,
+        variables: {
+          showId: best.id,
+          translationType: mode,
+          episodeString: String(params.episode),
+        },
+      }),
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!epRes.ok) return null;
+
+    const epJson = (await epRes.json()) as {
+      data?: {
+        episode?: {
+          sourceUrls?: {
+            sourceUrl?: string;
+            sourceName?: string;
+            priority?: number;
+            type?: string;
+          }[];
+        };
+      };
+    };
+
+    const sourceUrls = [...(epJson.data?.episode?.sourceUrls ?? [])].sort(
+      (a, b) => (b.priority ?? 0) - (a.priority ?? 0),
+    );
+
+    for (const item of sourceUrls) {
+      if (!item.sourceUrl) continue;
+      const decoded = decodeAllAnimeClockPath(item.sourceUrl);
+      if (decoded.startsWith("/apivone/clock") || decoded.includes("clock")) {
+        const clockUrl = decoded.startsWith("http")
+          ? decoded.replace("/clock?", "/clock.json?")
+          : `https://allanime.day${decoded.replace("/clock?", "/clock.json?")}`;
+        try {
+          const cr = await fetch(clockUrl, {
+            headers: { "User-Agent": BROWSER_UA, Referer: `${ALLANIME_REFERER}/` },
+            signal: AbortSignal.timeout(3500),
+          });
+          if (!cr.ok) continue;
+          const clockData = (await cr.json()) as {
+            links?: { link?: string; hls?: boolean; mp4?: boolean; resolutionStr?: string }[];
+          };
+          const validLinks = (clockData.links ?? []).filter(
+            (l) => l.link && /^https?:\/\//i.test(l.link),
+          );
+          if (validLinks.length === 0) continue;
+          const chosen = validLinks[0]!;
+          const targetUrl = chosen.link!;
+          const proxiedUrl = signMediaProxyUrl(targetUrl, `${ALLANIME_REFERER}/`);
+          const streamType = chosen.hls ? "hls" : chosen.mp4 ? "mp4" : inferStreamType(targetUrl);
+          return {
+            source: {
+              url: proxiedUrl,
+              type: streamType,
+              label: `Server 3 · AllAnime (${params.audio.toUpperCase()})`,
+              lang: params.audio === "dub" ? "en" : "ja",
+              serverId: "hianime-allanime",
+              provider: "AllAnime",
+              ...(streamType === "mp4"
+                ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const }
+                : {}),
+            },
+            subtitles: [],
+            upstreamUrl: targetUrl,
+            downloadUrl: streamType === "mp4" ? proxiedUrl : null,
+            downloadType: streamType,
+            provider: "AllAnime",
+          };
+        } catch {
+          /* try next sourceUrl */
+        }
+      } else if (/^https?:\/\/[^"'\\\s]+\.(?:m3u8|mp4)(?:\?|$)/i.test(decoded)) {
+        const proxiedUrl = signMediaProxyUrl(decoded, `${ALLANIME_REFERER}/`);
+        const streamType = inferStreamType(decoded);
+        return {
+          source: {
+            url: proxiedUrl,
+            type: streamType,
+            label: `Server 3 · AllAnime (${params.audio.toUpperCase()})`,
+            lang: params.audio === "dub" ? "en" : "ja",
+            serverId: "hianime-allanime",
+            provider: "AllAnime",
+            ...(streamType === "mp4"
+              ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const }
+              : {}),
+          },
+          subtitles: [],
+          upstreamUrl: decoded,
+          downloadUrl: streamType === "mp4" ? proxiedUrl : null,
+          downloadType: streamType,
+          provider: "AllAnime",
+        };
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveHianimeOrAllAnimeServer(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  audio: "sub" | "dub";
+  isMovie?: boolean;
+}): Promise<AnimeEnServerResolution | null> {
+  const [hiRes, allRes] = await Promise.allSettled([
+    resolveHianimeServer(params),
+    resolveAllAnimeServer(params),
+  ]);
+  const hi = hiRes.status === "fulfilled" ? hiRes.value : null;
+  if (hi) return hi;
+  const all = allRes.status === "fulfilled" ? allRes.value : null;
+  return all;
+}

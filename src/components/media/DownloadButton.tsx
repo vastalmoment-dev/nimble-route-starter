@@ -5,7 +5,7 @@ import type { MediaItem } from "@/lib/catalog/types";
 import { offlineLibrary, useOfflineLibrary } from "@/lib/download/offline-db";
 import { downloads, useDownloads } from "@/lib/download/store";
 import { useT } from "@/lib/i18n";
-import { canStreamSource, type AudioOption } from "@/lib/stream/resolver";
+import { canStreamSource, type AudioOption, type ResolvedStream } from "@/lib/stream/resolver";
 import { cn } from "@/lib/utils";
 
 export function DownloadButton({
@@ -15,6 +15,9 @@ export function DownloadButton({
   audio = "sub",
   includeSubtitles = false,
   anilistId,
+  serverId,
+  serverLabel,
+  preferredStream,
   variant = "glass",
   compact = false,
   className,
@@ -37,6 +40,9 @@ export function DownloadButton({
   audio?: AudioOption | undefined;
   includeSubtitles?: boolean | undefined;
   anilistId?: string | null | undefined;
+  serverId?: string | undefined;
+  serverLabel?: string | undefined;
+  preferredStream?: ResolvedStream | null | undefined;
   variant?: "glass" | "icon";
   compact?: boolean;
   className?: string;
@@ -47,7 +53,7 @@ export function DownloadButton({
   const trackAudio: AudioOption = audio ?? "sub";
   const includeSubs = Boolean(includeSubtitles);
   const seasonNum = season ?? 1;
-  const jobId = `${item.source}:${item.id}:${seasonNum}:${episode}:${trackAudio}:${lang}:${includeSubs ? "subs" : "nosubs"}`;
+  const jobId = `${item.source}:${item.id}:${seasonNum}:${episode}:${trackAudio}:${lang}:${includeSubs ? "subs" : "nosubs"}${serverId ? `:${serverId}` : ""}`;
   const offlineEntryId = offlineLibrary.buildId({
     source: item.source,
     id: item.id,
@@ -59,21 +65,28 @@ export function DownloadButton({
   const job = jobs.find((j) => j.id === jobId);
   const busy =
     job?.status === "queued" || job?.status === "resolving" || job?.status === "downloading";
-  const savedOffline = offlineEntries.some((entry) => entry.id === offlineEntryId);
+  const savedOffline = !serverId && offlineEntries.some((entry) => entry.id === offlineEntryId);
   const done = job?.status === "done" || savedOffline;
   const isAnime = Boolean(isAnimeItem(item) || anilistId);
   const isMovie = item.mediaType === "movie";
+
+  const audioShort =
+    lang === "fr" ? (trackAudio === "dub" ? "VF" : "VOSTFR") : trackAudio.toUpperCase();
+  const formatTag =
+    (preferredStream?.downloadType ?? preferredStream?.type) === "mp4" ? " · MP4" : "";
 
   const label = busy
     ? `${Math.round((job?.progress ?? 0) * 100)}%`
     : done
       ? t("common.saved")
       : isAnime
-        ? `${t("common.download")} ${trackAudio.toUpperCase()}${includeSubs ? ` ${t("watch.plusSubs")}` : ` (${t("watch.noSubs")})`}`
+        ? `${t("common.download")} ${audioShort}${formatTag}${includeSubs ? ` ${t("watch.plusSubs")}` : ""}`
         : isMovie
           ? t("common.downloadMovie")
           : t("common.download");
   if (!canStreamSource(item.source)) return null;
+
+  const buttonTitle = serverLabel ? `${label} (${serverLabel})` : label;
 
   return (
     <Button
@@ -81,8 +94,16 @@ export function DownloadButton({
       variant={variant}
       size={compact ? "round" : "xl"}
       className={cn(compact && "size-9", className)}
+      title={buttonTitle}
+      data-testid="watch-download-button"
+      data-download-server={serverId ?? "auto"}
+      data-download-url={preferredStream?.downloadUrl ?? preferredStream?.url ?? ""}
       aria-label={
-        compact ? (isMovie ? `${label} — ${item.title}` : `${label} episode ${episode}`) : undefined
+        compact
+          ? isMovie
+            ? `${label} — ${item.title}`
+            : `${label} episode ${episode}`
+          : buttonTitle
       }
       onClick={(e) => {
         e.stopPropagation();
@@ -105,6 +126,9 @@ export function DownloadButton({
           tmdbId: item.tmdbId,
           englishTitle: item.englishTitle,
           romajiTitle: item.romajiTitle,
+          serverId,
+          serverLabel,
+          preferredStream,
         });
       }}
     >

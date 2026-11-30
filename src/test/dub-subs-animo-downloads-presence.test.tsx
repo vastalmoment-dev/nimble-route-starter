@@ -12,7 +12,7 @@ import {
   leaveWatcher,
   touchWatcher,
 } from "@/lib/presence/presence-store";
-import { resolveAnimeStream } from "@/lib/stream/anilast.functions";
+import { resolveAnimeStream } from "@/lib/stream/anilast.server";
 import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "@/lib/stream/animotvslash";
 import { convertSubtitleToVtt } from "@/lib/stream/media-proxy";
 
@@ -20,8 +20,10 @@ vi.mock("@/lib/stream/anilast.functions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/stream/anilast.functions")>();
   return {
     ...actual,
-    getAniLastAnimeStream: (opts: { data: Parameters<typeof actual.resolveAnimeStream>[0] }) =>
-      actual.resolveAnimeStream(opts.data),
+    getAniLastAnimeStream: async (opts: { data: Parameters<typeof resolveAnimeStream>[0] }) => {
+      const server = await import("@/lib/stream/anilast.server");
+      return server.resolveAnimeStream(opts.data);
+    },
   };
 });
 

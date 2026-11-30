@@ -151,6 +151,7 @@ export function mapAniMedia(
     malId: m.idMal,
     englishTitle: m.title.english,
     romajiTitle: m.title.romaji,
+    synonyms: Array.isArray(m.synonyms) ? m.synonyms.filter(Boolean) : null,
     poster,
     posterHd,
     backdrop: m.bannerImage,

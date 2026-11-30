@@ -279,6 +279,13 @@ const EN = {
   "watch.expandLandscape": "Expand landscape",
   "watch.offlineBadge": "Playing Offline",
   "watch.offlineUnavailable": "This offline copy is no longer stored on this device.",
+  "watch.tabEnSub": "English Sub",
+  "watch.tabEnDub": "English Dub",
+  "watch.tabFrVostfr": "French (VOSTFR)",
+  "watch.tabFrVf": "French (VF)",
+  "watch.serverLabel": "Server",
+  "watch.serverUnavailableTag": "Unavailable",
+  "watch.serverAutoFallback": "{from} unavailable — switched automatically to {to}",
 
   // VideoPlayer Controls
   "player.play": "Play",
@@ -730,6 +737,13 @@ const FR: Record<TranslationKey, string> = {
   "watch.expandLandscape": "Agrandir en paysage",
   "watch.offlineBadge": "Lecture hors ligne",
   "watch.offlineUnavailable": "Cette copie hors ligne n'est plus stockée sur cet appareil.",
+  "watch.tabEnSub": "English Sub",
+  "watch.tabEnDub": "English Dub",
+  "watch.tabFrVostfr": "French (VOSTFR)",
+  "watch.tabFrVf": "French (VF)",
+  "watch.serverLabel": "Serveur",
+  "watch.serverUnavailableTag": "Indisponible",
+  "watch.serverAutoFallback": "{from} indisponible — basculement automatique vers {to}",
 
   // VideoPlayer Controls
   "player.play": "Lecture",
