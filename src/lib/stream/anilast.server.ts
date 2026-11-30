@@ -16,6 +16,7 @@ import {
   resolveFrenchAnimeProviders,
   type MegaplayExtractionResult,
 } from "./anime-fr";
+import type { AnimeEnServerResolution } from "./anime-en";
 import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "./animotvslash";
 import { filterAndRankEmbeds, probeSingleEmbed, type ProbeableEmbed } from "./embed-probe";
 import { signMediaProxyUrl } from "./media-proxy";
@@ -241,6 +242,192 @@ function buildFrenchServerEntry(params: {
     available:
       available && (Boolean(primaryDirect?.url) || hasWorkingEmbed || params.embeds.length > 0),
   };
+}
+
+function buildEnglishServers(params: {
+  sources: StreamSource[];
+  subtitles: SubtitleTrack[];
+  resolvedDefaultEmbeds: AnimeEmbedFallback[];
+  enBackups: {
+    animePahe: AnimeEnServerResolution | null;
+    hianimeAllAnime: AnimeEnServerResolution | null;
+  };
+}): AnimeServerOption[] {
+  const server1Sources = params.sources.filter((s) => s.serverId === "server-1");
+  const server1Primary = server1Sources[0] ?? null;
+  const workingEmbeds = params.resolvedDefaultEmbeds.filter((e) => e.available !== false);
+  const server1HasWorkingEmbed = workingEmbeds.length > 0;
+
+  const usedStreamUrls = new Set<string>();
+  if (server1Primary?.url) usedStreamUrls.add(server1Primary.url);
+  if (params.enBackups.animePahe?.source.url) {
+    usedStreamUrls.add(params.enBackups.animePahe.source.url);
+  }
+  if (params.enBackups.hianimeAllAnime?.source.url) {
+    usedStreamUrls.add(params.enBackups.hianimeAllAnime.source.url);
+  }
+
+  const extraDirectStreams = server1Sources
+    .slice(1)
+    .filter((s) => Boolean(s.url) && !usedStreamUrls.has(s.url));
+
+  const usedEmbedUrls = new Set<string>();
+  if (!server1Primary && params.resolvedDefaultEmbeds[0]?.url) {
+    usedEmbedUrls.add(params.resolvedDefaultEmbeds[0].url);
+  }
+
+  const takeExtraStream = (): StreamSource | null => {
+    const picked = extraDirectStreams.find((s) => !usedStreamUrls.has(s.url)) ?? null;
+    if (picked) usedStreamUrls.add(picked.url);
+    return picked;
+  };
+
+  const takeWorkingEmbed = (): AnimeEmbedFallback[] => {
+    const picked = workingEmbeds.find((e) => !usedEmbedUrls.has(e.url)) ?? null;
+    if (!picked) return [];
+    usedEmbedUrls.add(picked.url);
+    return [picked, ...workingEmbeds.filter((e) => e.url !== picked.url)];
+  };
+
+  const server1: AnimeServerOption = {
+    id: "server-1",
+    label: "Server 1 (Default)",
+    provider: server1Primary?.provider || "SHADOW Core",
+    kind: server1Primary ? "stream" : "embed",
+    streamUrl: server1Primary?.url ?? null,
+    ...(server1Primary ? { streamType: server1Primary.type } : {}),
+    subtitles: server1Primary?.subtitles ?? params.subtitles,
+    embedUrl: params.resolvedDefaultEmbeds[0]?.url ?? null,
+    embedFallbacks: params.resolvedDefaultEmbeds,
+    downloadUrl: server1Primary?.downloadUrl ?? server1Primary?.url ?? null,
+    downloadType: server1Primary?.downloadType ?? server1Primary?.type ?? "hls",
+    available: Boolean(server1Primary) || server1HasWorkingEmbed,
+  };
+
+  let server2: AnimeServerOption;
+  if (params.enBackups.animePahe?.source.url) {
+    server2 = {
+      id: "animepahe",
+      label: "Server 2 (Backup · Nova)",
+      provider: "SHADOW Nova",
+      kind: "stream",
+      streamUrl: params.enBackups.animePahe.source.url,
+      streamType: params.enBackups.animePahe.source.type,
+      subtitles: params.subtitles,
+      downloadUrl: params.enBackups.animePahe.downloadUrl ?? params.enBackups.animePahe.source.url,
+      downloadType: params.enBackups.animePahe.downloadType ?? "mp4",
+      available: true,
+    };
+  } else {
+    const fallbackStream2 = takeExtraStream();
+    if (fallbackStream2) {
+      server2 = {
+        id: "animepahe",
+        label: "Server 2 (Backup · Nova)",
+        provider: "SHADOW Nova",
+        kind: "stream",
+        streamUrl: fallbackStream2.url,
+        streamType: fallbackStream2.type,
+        subtitles: fallbackStream2.subtitles ?? params.subtitles,
+        embedUrl: null,
+        embedFallbacks: workingEmbeds,
+        downloadUrl: fallbackStream2.downloadUrl ?? fallbackStream2.url,
+        downloadType: fallbackStream2.downloadType ?? fallbackStream2.type,
+        available: true,
+      };
+    } else {
+      const embedPool2 = takeWorkingEmbed();
+      if (embedPool2.length > 0) {
+        server2 = {
+          id: "animepahe",
+          label: "Server 2 (Backup · Nova)",
+          provider: "SHADOW Nova",
+          kind: "embed",
+          streamUrl: null,
+          subtitles: params.subtitles,
+          embedUrl: embedPool2[0]!.url,
+          embedFallbacks: embedPool2,
+          downloadUrl: null,
+          available: true,
+        };
+      } else {
+        server2 = {
+          id: "animepahe",
+          label: "Server 2 (Backup · Nova)",
+          provider: "SHADOW Nova",
+          kind: "stream",
+          streamUrl: null,
+          downloadUrl: null,
+          downloadType: "mp4",
+          available: false,
+        };
+      }
+    }
+  }
+
+  let server3: AnimeServerOption;
+  if (params.enBackups.hianimeAllAnime?.source.url) {
+    server3 = {
+      id: "hianime-allanime",
+      label: "Server 3 (Fast · Pulse)",
+      provider: "SHADOW Pulse",
+      kind: "stream",
+      streamUrl: params.enBackups.hianimeAllAnime.source.url,
+      streamType: params.enBackups.hianimeAllAnime.source.type,
+      subtitles: params.enBackups.hianimeAllAnime.source.subtitles ?? params.subtitles,
+      downloadUrl:
+        params.enBackups.hianimeAllAnime.downloadUrl ?? params.enBackups.hianimeAllAnime.source.url,
+      downloadType: params.enBackups.hianimeAllAnime.downloadType ?? "hls",
+      available: true,
+    };
+  } else {
+    const fallbackStream3 = takeExtraStream();
+    if (fallbackStream3) {
+      server3 = {
+        id: "hianime-allanime",
+        label: "Server 3 (Fast · Pulse)",
+        provider: "SHADOW Pulse",
+        kind: "stream",
+        streamUrl: fallbackStream3.url,
+        streamType: fallbackStream3.type,
+        subtitles: fallbackStream3.subtitles ?? params.subtitles,
+        embedUrl: null,
+        embedFallbacks: workingEmbeds,
+        downloadUrl: fallbackStream3.downloadUrl ?? fallbackStream3.url,
+        downloadType: fallbackStream3.downloadType ?? fallbackStream3.type,
+        available: true,
+      };
+    } else {
+      const embedPool3 = takeWorkingEmbed();
+      if (embedPool3.length > 0) {
+        server3 = {
+          id: "hianime-allanime",
+          label: "Server 3 (Fast · Pulse)",
+          provider: "SHADOW Pulse",
+          kind: "embed",
+          streamUrl: null,
+          subtitles: params.subtitles,
+          embedUrl: embedPool3[0]!.url,
+          embedFallbacks: embedPool3,
+          downloadUrl: null,
+          available: true,
+        };
+      } else {
+        server3 = {
+          id: "hianime-allanime",
+          label: "Server 3 (Fast · Pulse)",
+          provider: "SHADOW Pulse",
+          kind: "stream",
+          streamUrl: null,
+          downloadUrl: null,
+          downloadType: "hls",
+          available: false,
+        };
+      }
+    }
+  }
+
+  return [server1, server2, server3];
 }
 
 export async function resolveAnimeStream(
@@ -714,7 +901,7 @@ export async function resolveAnimeStream(
         source: {
           ...animoEntry.source,
           serverId: "server-1",
-          provider: "AnimoTV",
+          provider: "SHADOW Core",
           ...(animoSubs.length > 0 ? { subtitles: animoSubs } : {}),
         },
         quality: animoEntry.quality,
@@ -868,37 +1055,12 @@ export async function resolveAnimeStream(
                 directSources: voirDirect,
               }),
             ]
-          : [
-              {
-                id: "server-1",
-                label: "Server 1 (Default)",
-                provider: "Default",
-                kind: "embed",
-                streamUrl: null,
-                embedUrl: resolvedDefaultEmbeds[0]?.url ?? null,
-                embedFallbacks: resolvedDefaultEmbeds,
-                downloadUrl: null,
-                available: resolvedDefaultEmbeds.some((e) => e.available !== false),
-              },
-              {
-                id: "animepahe",
-                label: "Server 2 (Backup · AnimePahe)",
-                provider: "AnimePahe",
-                kind: "stream",
-                streamUrl: null,
-                downloadUrl: null,
-                available: false,
-              },
-              {
-                id: "hianime-allanime",
-                label: "Server 3 (Fast · Hianime / AllAnime)",
-                provider: "Hianime / AllAnime",
-                kind: "stream",
-                streamUrl: null,
-                downloadUrl: null,
-                available: false,
-              },
-            ];
+          : buildEnglishServers({
+              sources: [],
+              subtitles: [],
+              resolvedDefaultEmbeds,
+              enBackups,
+            });
 
       return {
         ok: false,
@@ -929,9 +1091,8 @@ export async function resolveAnimeStream(
       seenUrls.add(entry.source.url);
       const keepCustomLabel =
         entry.source.label.includes("VOSTFR") ||
-        entry.source.label.includes("AnimePahe") ||
-        entry.source.label.includes("Hianime") ||
-        entry.source.label.includes("AllAnime");
+        entry.source.label.includes("Nova") ||
+        entry.source.label.includes("Pulse");
       sources.push({
         ...entry.source,
         label: keepCustomLabel
@@ -1079,52 +1240,12 @@ export async function resolveAnimeStream(
               subtitles,
             }),
           ]
-        : [
-            {
-              id: "server-1",
-              label: "Server 1 (Default)",
-              provider: server1Primary?.provider || "SHADOW Server 1",
-              kind: server1Primary ? "stream" : "embed",
-              streamUrl: server1Primary?.url ?? null,
-              ...(server1Primary ? { streamType: server1Primary.type } : {}),
-              subtitles: server1Primary?.subtitles ?? subtitles,
-              embedUrl: resolvedDefaultEmbeds[0]?.url ?? null,
-              embedFallbacks: resolvedDefaultEmbeds,
-              downloadUrl: server1Primary?.downloadUrl ?? server1Primary?.url ?? null,
-              downloadType: server1Primary?.downloadType ?? server1Primary?.type ?? "hls",
-              available: Boolean(server1Primary) || server1HasWorkingEmbed,
-            },
-            {
-              id: "animepahe",
-              label: "Server 2 (Backup · AnimePahe)",
-              provider: "AnimePahe",
-              kind: "stream",
-              streamUrl: enBackups.animePahe?.source.url ?? null,
-              ...(enBackups.animePahe ? { streamType: enBackups.animePahe.source.type } : {}),
-              subtitles,
-              downloadUrl:
-                enBackups.animePahe?.downloadUrl ?? enBackups.animePahe?.source.url ?? null,
-              downloadType: enBackups.animePahe?.downloadType ?? "mp4",
-              available: Boolean(enBackups.animePahe?.source.url),
-            },
-            {
-              id: "hianime-allanime",
-              label: `Server 3 (Fast · ${enBackups.hianimeAllAnime?.provider ?? "Hianime / AllAnime"})`,
-              provider: enBackups.hianimeAllAnime?.provider ?? "Hianime / AllAnime",
-              kind: "stream",
-              streamUrl: enBackups.hianimeAllAnime?.source.url ?? null,
-              ...(enBackups.hianimeAllAnime
-                ? { streamType: enBackups.hianimeAllAnime.source.type }
-                : {}),
-              subtitles: enBackups.hianimeAllAnime?.source.subtitles ?? subtitles,
-              downloadUrl:
-                enBackups.hianimeAllAnime?.downloadUrl ??
-                enBackups.hianimeAllAnime?.source.url ??
-                null,
-              downloadType: enBackups.hianimeAllAnime?.downloadType ?? "hls",
-              available: Boolean(enBackups.hianimeAllAnime?.source.url),
-            },
-          ];
+        : buildEnglishServers({
+            sources,
+            subtitles,
+            resolvedDefaultEmbeds,
+            enBackups,
+          });
 
     return {
       ok: true,

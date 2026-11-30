@@ -162,8 +162,8 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
           },
           {
             id: "animepahe",
-            label: "Server 2 (Backup · AnimePahe)",
-            provider: "AnimePahe",
+            label: "Server 2 (Backup · Nova)",
+            provider: "SHADOW Nova",
             kind: "stream",
             streamUrl: "/api/media/segment?token=pahe-hls",
             streamType: "hls",
@@ -173,8 +173,8 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
           },
           {
             id: "hianime-allanime",
-            label: "Server 3 (Fast · Hianime)",
-            provider: "Hianime",
+            label: "Server 3 (Fast · Pulse)",
+            provider: "SHADOW Pulse",
             kind: "stream",
             streamUrl: "/api/media/segment?token=hianime-hls",
             streamType: "hls",
@@ -313,8 +313,8 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
         },
         {
           id: "animepahe",
-          label: "Server 2 (Backup · AnimePahe)",
-          provider: "AnimePahe",
+          label: "Server 2 (Backup · Nova)",
+          provider: "SHADOW Nova",
           kind: "stream",
           streamUrl: "/api/media/segment?token=pahe-fallback",
           streamType: "mp4",
@@ -324,8 +324,8 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
         },
         {
           id: "hianime-allanime",
-          label: "Server 3 (Fast · AllAnime)",
-          provider: "AllAnime",
+          label: "Server 3 (Fast · Pulse)",
+          provider: "SHADOW Pulse",
           kind: "stream",
           streamUrl: null,
           downloadUrl: null,
@@ -435,7 +435,8 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
       audio: "dub",
     });
     expect(dubRes).not.toBeNull();
-    expect(dubRes?.source.label).toContain("AnimePahe (DUB)");
+    expect(dubRes?.source.label).toContain("Nova (DUB)");
+    expect(dubRes?.provider).toBe("SHADOW Nova");
     expect(dubRes?.upstreamUrl).toBe("https://vault.kwik.example/12-dub.m3u8");
     expect(dubRes?.downloadUrl).toContain("/api/media/segment?token=");
     expect(dubRes?.downloadType).toBe("mp4");
@@ -533,7 +534,8 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
       audio: "dub",
     });
     expect(res).not.toBeNull();
-    expect(res?.provider).toBe("AllAnime");
+    expect(res?.provider).toBe("SHADOW Pulse");
+    expect(res?.source.label).toContain("Pulse (DUB)");
     expect(res?.source.type).toBe("mp4");
     expect(res?.downloadUrl).toContain("/api/media/segment?token=");
   });
@@ -773,5 +775,90 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
     expect(errorSpy).not.toHaveBeenCalled();
     expect(requestedUrls.some((u) => u.includes("/ajax/search/suggest"))).toBe(true);
     expect(requestedUrls.some((u) => u.includes("/black-clover-2404"))).toBe(true);
+  });
+
+  it("keeps Server 2 (Nova) and Server 3 (Pulse) available with distinct backup streams and hides upstream provider names", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("graphql.anilist.co")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              Media: {
+                idMal: 34572,
+                format: "TV",
+                title: { english: "Black Clover", romaji: "Black Clover" },
+                synonyms: [],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("api.ani.zip/mappings")) {
+        return new Response(JSON.stringify({ mappings: { imdb_id: "tt7441658", mal_id: 34572 } }), {
+          status: 200,
+        });
+      }
+      if (url.includes("animotvslash.ru/api/stream/sources/animo-ss")) {
+        return new Response(
+          JSON.stringify({
+            lang: "sub",
+            sources: [{ url: "https://cdn.animo.test/s1-main.m3u8", quality: "1080p" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("animotvslash.ru/api/stream/sources/koto")) {
+        return new Response(
+          JSON.stringify({
+            lang: "sub",
+            sources: [{ url: "https://cdn.animo.test/s2-nova.m3u8", quality: "1080p" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("animotvslash.ru/api/stream/sources/kaa")) {
+        return new Response(
+          JSON.stringify({
+            lang: "sub",
+            sources: [{ url: "https://cdn.animo.test/s3-pulse.m3u8", quality: "1080p" }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("https://cdn.animo.test/")) {
+        return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n1080.m3u8\n", {
+          status: 200,
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    mockPaheClient.search.mockRejectedValue(new Error("blocked"));
+
+    const res = await resolveAnimeStream({
+      anilistId: "97940",
+      malId: 34572,
+      episode: 1,
+      audio: "sub",
+      lang: "en",
+      title: "Black Clover",
+    });
+
+    expect(res.servers?.map((s) => s.id)).toEqual(["server-1", "animepahe", "hianime-allanime"]);
+    expect(res.servers?.[0]?.available).toBe(true);
+    expect(res.servers?.[1]?.available).toBe(true);
+    expect(res.servers?.[2]?.available).toBe(true);
+    expect(res.servers?.[1]?.streamUrl).toBeTruthy();
+    expect(res.servers?.[2]?.streamUrl).toBeTruthy();
+    expect(res.servers?.[0]?.streamUrl).not.toBe(res.servers?.[1]?.streamUrl);
+    expect(res.servers?.[1]?.streamUrl).not.toBe(res.servers?.[2]?.streamUrl);
+
+    for (const srv of res.servers ?? []) {
+      expect(`${srv.label} ${srv.provider}`).not.toMatch(/animepahe|hianime|allanime/i);
+    }
+    expect(res.servers?.[1]?.label).toBe("Server 2 (Backup · Nova)");
+    expect(res.servers?.[2]?.label).toBe("Server 3 (Fast · Pulse)");
   });
 });

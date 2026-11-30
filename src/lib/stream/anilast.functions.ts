@@ -64,7 +64,7 @@ export function buildAnimeEmbedFallbacks(params: {
         `https://tryembed.us.cc/embed/anime/${params.anilistId}/${params.episode}/dub`,
       );
       push(
-        "vidnest.fun (Pahe)",
+        "vidnest.fun (Mirror)",
         `https://vidnest.fun/animepahe/${params.anilistId}/${params.episode}/dub`,
       );
       push(
@@ -110,7 +110,7 @@ export function buildAnimeEmbedFallbacks(params: {
       `https://tryembed.us.cc/embed/anime/${params.anilistId}/${params.episode}/${params.audio}`,
     );
     push(
-      "vidnest.fun (Pahe)",
+      "vidnest.fun (Mirror)",
       `https://vidnest.fun/animepahe/${params.anilistId}/${params.episode}/${params.audio}`,
     );
   }

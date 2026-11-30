@@ -380,10 +380,10 @@ export async function resolveAnimePaheServer(params: {
     const source: StreamSource = {
       url: proxiedStreamUrl,
       type: streamType,
-      label: `Server 2 · AnimePahe (${params.audio.toUpperCase()})`,
+      label: `Server 2 · Nova (${params.audio.toUpperCase()})`,
       lang: params.audio === "dub" ? "en" : "ja",
       serverId: "animepahe",
-      provider: "AnimePahe",
+      provider: "SHADOW Nova",
       ...(downloadUrl ? { downloadUrl, downloadType: "mp4" as const } : {}),
     };
 
@@ -393,7 +393,7 @@ export async function resolveAnimePaheServer(params: {
       upstreamUrl: chosen.url,
       downloadUrl,
       downloadType: "mp4",
-      provider: "AnimePahe",
+      provider: "SHADOW Nova",
     };
   } catch {
     return null;
@@ -517,10 +517,10 @@ export async function resolveHianimeServer(params: {
       source: {
         url: proxiedUrl,
         type: streamType,
-        label: `Server 3 · Hianime (${params.audio.toUpperCase()})`,
+        label: `Server 3 · Pulse (${params.audio.toUpperCase()})`,
         lang: params.audio === "dub" ? "en" : "ja",
         serverId: "hianime-allanime",
-        provider: "Hianime",
+        provider: "SHADOW Pulse",
         ...(subtitles.length > 0 ? { subtitles } : {}),
         ...(streamType === "mp4" ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const } : {}),
       },
@@ -528,7 +528,7 @@ export async function resolveHianimeServer(params: {
       upstreamUrl: chosen.url,
       downloadUrl: streamType === "mp4" ? proxiedUrl : null,
       downloadType: streamType,
-      provider: "Hianime",
+      provider: "SHADOW Pulse",
     };
   } catch {
     return null;
@@ -698,10 +698,10 @@ export async function resolveAllAnimeServer(params: {
             source: {
               url: proxiedUrl,
               type: streamType,
-              label: `Server 3 · AllAnime (${params.audio.toUpperCase()})`,
+              label: `Server 3 · Pulse (${params.audio.toUpperCase()})`,
               lang: params.audio === "dub" ? "en" : "ja",
               serverId: "hianime-allanime",
-              provider: "AllAnime",
+              provider: "SHADOW Pulse",
               ...(streamType === "mp4"
                 ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const }
                 : {}),
@@ -710,7 +710,7 @@ export async function resolveAllAnimeServer(params: {
             upstreamUrl: targetUrl,
             downloadUrl: streamType === "mp4" ? proxiedUrl : null,
             downloadType: streamType,
-            provider: "AllAnime",
+            provider: "SHADOW Pulse",
           };
         } catch {
           /* try next sourceUrl */
@@ -722,10 +722,10 @@ export async function resolveAllAnimeServer(params: {
           source: {
             url: proxiedUrl,
             type: streamType,
-            label: `Server 3 · AllAnime (${params.audio.toUpperCase()})`,
+            label: `Server 3 · Pulse (${params.audio.toUpperCase()})`,
             lang: params.audio === "dub" ? "en" : "ja",
             serverId: "hianime-allanime",
-            provider: "AllAnime",
+            provider: "SHADOW Pulse",
             ...(streamType === "mp4"
               ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const }
               : {}),
@@ -734,7 +734,7 @@ export async function resolveAllAnimeServer(params: {
           upstreamUrl: decoded,
           downloadUrl: streamType === "mp4" ? proxiedUrl : null,
           downloadType: streamType,
-          provider: "AllAnime",
+          provider: "SHADOW Pulse",
         };
       }
     }

@@ -1166,8 +1166,8 @@ export function WatchPage({
             },
             {
               id: "animepahe",
-              label: "Server 2 (Backup · AnimePahe)",
-              provider: "AnimePahe",
+              label: "Server 2 (Backup · Nova)",
+              provider: "SHADOW Nova",
               kind: "stream",
               streamUrl: null,
               downloadUrl: null,
@@ -1175,8 +1175,8 @@ export function WatchPage({
             },
             {
               id: "hianime-allanime",
-              label: "Server 3 (Fast · Hianime / AllAnime)",
-              provider: "Hianime / AllAnime",
+              label: "Server 3 (Fast · Pulse)",
+              provider: "SHADOW Pulse",
               kind: "stream",
               streamUrl: null,
               downloadUrl: null,
