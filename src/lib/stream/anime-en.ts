@@ -1,3 +1,4 @@
+import { probeSingleEmbed } from "./embed-probe";
 import { signMediaProxyUrl, signSubtitleProxyUrl } from "./media-proxy";
 import {
   inferStreamType,
@@ -19,6 +20,18 @@ export interface AnimeEnServerResolution {
   downloadUrl?: string | null;
   downloadType?: StreamType;
   provider: string;
+  embedUrl?: string | null;
+}
+
+export interface AnimeEnOnyxResolution {
+  source: StreamSource | null;
+  subtitles: SubtitleTrack[];
+  upstreamUrl: string;
+  downloadUrl?: string | null;
+  downloadType?: StreamType;
+  provider: string;
+  embedUrl: string | null;
+  embedAvailable: boolean;
 }
 
 function normalizeTitle(raw: string): string {
@@ -999,4 +1012,290 @@ export async function resolveHianimeOrAllAnimeServer(params: {
   if (hi) return hi;
   const all = allRes.status === "fulfilled" ? allRes.value : null;
   return all;
+}
+
+const ONYX_ORIGINS = ["https://9animetv.to", "https://aniwave.se", "https://9anime.pe"] as const;
+
+async function extractOnyxEmbedMedia(embedLink: string): Promise<{
+  sources: ConsumetSourceItem[];
+  subtitles: ConsumetSubtitleItem[];
+  referer: string;
+} | null> {
+  const urlObj = new URL(embedLink);
+  const host = urlObj.hostname.toLowerCase();
+  try {
+    const mod = host.includes("rapid")
+      ? await import("@consumet/extensions/dist/extractors/rapidcloud.js")
+      : await import("@consumet/extensions/dist/extractors/megacloud.js");
+    const Ctor = unwrapCtor<
+      new (
+        proxy?: unknown,
+        adapter?: unknown,
+      ) => {
+        extract(url: URL): Promise<ConsumetEpisodeResult | ConsumetSourceItem[]>;
+      }
+    >(mod);
+    if (!Ctor) return null;
+    const inst = new Ctor(undefined, "fetch");
+    await applyFetchAdapter(inst);
+    const extracted = await withTimeout(inst.extract(urlObj), 4800);
+    if (Array.isArray(extracted)) {
+      const valid = extracted.filter((s) => Boolean(s.url));
+      return valid.length ? { sources: valid, subtitles: [], referer: `${urlObj.origin}/` } : null;
+    }
+    const valid = (extracted?.sources ?? []).filter((s) => Boolean(s.url));
+    if (valid.length > 0) {
+      return {
+        sources: valid,
+        subtitles: extracted.subtitles ?? [],
+        referer: extracted.headers?.["Referer"] || `${urlObj.origin}/`,
+      };
+    }
+  } catch {
+    /* ignore extractor failure and allow embed fallback */
+  }
+  return null;
+}
+
+function parseOnyxSearchHtml(
+  html: string,
+  queries: string[],
+  isMovie?: boolean,
+): { slug: string; numId: string; title: string; score: number }[] {
+  const hits: { slug: string; numId: string; title: string; score: number }[] = [];
+  const seen = new Set<string>();
+  const anchorMatches = html.matchAll(
+    /<a\b([^>]*href=["'](?:https?:\/\/[^"']*)?\/watch\/([^"'?#]+)[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi,
+  );
+  for (const m of anchorMatches) {
+    const attrs = m[1] ?? "";
+    const slug = (m[2] ?? "").replace(/\/+$/, "");
+    const inner = m[3] ?? "";
+    if (!slug || seen.has(slug)) continue;
+    const numId = /-(\d+)$/.exec(slug)?.[1] ?? slug.split("-").pop() ?? "";
+    if (!/^\d+$/.test(numId)) continue;
+    const titleAttr = /\btitle=["']([^"']+)["']/i.exec(attrs)?.[1];
+    const jname = /\bdata-jname=["']([^"']+)["']/i.exec(inner)?.[1];
+    const filmName = /class=["'][^"']*film-name[^"']*["'][^>]*>([\s\S]*?)<\//i
+      .exec(inner)?.[1]
+      ?.replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const innerText = inner
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const displayTitle = filmName || titleAttr || innerText;
+    if (!displayTitle || displayTitle.length < 2) continue;
+    seen.add(slug);
+    let score = scoreTitleMatch([displayTitle, jname], queries);
+    const isMovieHit = /\bmovie\b/i.test(`${displayTitle} ${slug}`);
+    if (isMovie && isMovieHit) score += 80;
+    if (!isMovie && isMovieHit) score -= 180;
+    hits.push({ slug, numId, title: displayTitle, score });
+  }
+  return hits;
+}
+
+/**
+ * Resolves high-speed anime stream/embed sources using white-labeled codename "SHADOW Onyx"
+ * without exposing upstream provider branding in any user-facing label or metadata.
+ */
+export async function resolveOnyxServer(params: {
+  titles: (string | null | undefined)[];
+  episode: number;
+  audio: "sub" | "dub";
+  isMovie?: boolean;
+}): Promise<AnimeEnOnyxResolution | null> {
+  const queries = buildUniqueTitleQueries(params.titles);
+  if (queries.length === 0) return null;
+
+  for (const origin of ONYX_ORIGINS) {
+    try {
+      const searchHits: { slug: string; numId: string; title: string; score: number }[] = [];
+      const suggestRes = await Promise.allSettled(
+        queries.slice(0, 2).map(async (q) => {
+          const r = await fetch(`${origin}/ajax/search/suggest?keyword=${encodeURIComponent(q)}`, {
+            headers: {
+              "User-Agent": BROWSER_UA,
+              Referer: `${origin}/`,
+              "X-Requested-With": "XMLHttpRequest",
+              Accept: "application/json, text/html",
+            },
+            signal: AbortSignal.timeout(3200),
+          });
+          if (!r.ok) return "";
+          const ct = (r.headers.get("content-type") ?? "").toLowerCase();
+          if (ct.includes("json")) {
+            const json = (await r.json()) as { html?: string };
+            return json.html ?? "";
+          }
+          return r.text();
+        }),
+      );
+      for (const s of suggestRes) {
+        if (s.status === "fulfilled" && s.value) {
+          searchHits.push(...parseOnyxSearchHtml(s.value, queries, params.isMovie));
+        }
+      }
+
+      if (searchHits.length === 0) {
+        const pageRes = await fetch(`${origin}/search?keyword=${encodeURIComponent(queries[0]!)}`, {
+          headers: {
+            "User-Agent": BROWSER_UA,
+            Referer: `${origin}/`,
+            Accept: "text/html",
+          },
+          signal: AbortSignal.timeout(3400),
+        }).catch(() => null);
+        if (pageRes?.ok) {
+          searchHits.push(...parseOnyxSearchHtml(await pageRes.text(), queries, params.isMovie));
+        }
+      }
+
+      searchHits.sort((a, b) => b.score - a.score);
+      const best = searchHits[0];
+      if (!best || best.score < 160) continue;
+
+      const watchReferer = `${origin}/watch/${best.slug}`;
+      const epListRes = await fetch(`${origin}/ajax/episode/list/${best.numId}`, {
+        headers: {
+          "User-Agent": BROWSER_UA,
+          Referer: watchReferer,
+          "X-Requested-With": "XMLHttpRequest",
+          Accept: "application/json",
+        },
+        signal: AbortSignal.timeout(3400),
+      });
+      if (!epListRes.ok) continue;
+      const epListJson = (await epListRes.json()) as { html?: string };
+      const epListHtml = epListJson.html ?? "";
+      if (!epListHtml) continue;
+
+      let matchedEpDataId: string | null = null;
+      for (const tag of epListHtml.matchAll(/<a\b([^>]+)>/gi)) {
+        const attrs = tag[1] ?? "";
+        const numRaw = /\bdata-number=["'](\d+)["']/i.exec(attrs)?.[1];
+        const dataId = /\bdata-id=["']([^"']+)["']/i.exec(attrs)?.[1];
+        if (numRaw && dataId && Number(numRaw) === params.episode) {
+          matchedEpDataId = dataId;
+          break;
+        }
+      }
+      if (!matchedEpDataId) continue;
+
+      const srvRes = await fetch(
+        `${origin}/ajax/episode/servers?episodeId=${encodeURIComponent(matchedEpDataId)}`,
+        {
+          headers: {
+            "User-Agent": BROWSER_UA,
+            Referer: watchReferer,
+            "X-Requested-With": "XMLHttpRequest",
+            Accept: "application/json",
+          },
+          signal: AbortSignal.timeout(3400),
+        },
+      );
+      if (!srvRes.ok) continue;
+      const srvJson = (await srvRes.json()) as { html?: string };
+      const srvHtml = srvJson.html ?? "";
+      if (!srvHtml) continue;
+
+      const wantedType = params.audio === "dub" ? "dub" : "sub";
+      const matchingServerIds: string[] = [];
+      for (const tag of srvHtml.matchAll(/<div\b([^>]*server-item[^>]*)>/gi)) {
+        const attrs = tag[1] ?? "";
+        const dataType = /\bdata-type=["']([^"']+)["']/i.exec(attrs)?.[1]?.toLowerCase();
+        const dataId = /\bdata-id=["']([^"']+)["']/i.exec(attrs)?.[1];
+        if (dataId && dataType === wantedType) {
+          matchingServerIds.push(dataId);
+        }
+      }
+      if (matchingServerIds.length === 0) continue;
+
+      let chosenLink: string | null = null;
+      for (const srvId of matchingServerIds.slice(0, 2)) {
+        const srcRes = await fetch(
+          `${origin}/ajax/episode/sources?id=${encodeURIComponent(srvId)}`,
+          {
+            headers: {
+              "User-Agent": BROWSER_UA,
+              Referer: watchReferer,
+              "X-Requested-With": "XMLHttpRequest",
+              Accept: "application/json",
+            },
+            signal: AbortSignal.timeout(3400),
+          },
+        ).catch(() => null);
+        if (!srcRes?.ok) continue;
+        const srcJson = (await srcRes.json()) as { link?: string };
+        if (srcJson.link && /^https?:\/\//i.test(srcJson.link)) {
+          chosenLink = srcJson.link;
+          const extracted = await extractOnyxEmbedMedia(srcJson.link);
+          if (extracted && extracted.sources.length > 0) {
+            const sorted = [...extracted.sources]
+              .filter((s) => Boolean(s.url))
+              .sort((a, b) => parseQualityScore(b.quality) - parseQualityScore(a.quality));
+            const bestStream = sorted[0];
+            if (bestStream?.url) {
+              const proxiedUrl = signMediaProxyUrl(bestStream.url, extracted.referer);
+              const streamType = bestStream.isM3U8 ? "hls" : inferStreamType(bestStream.url);
+              const subtitles: SubtitleTrack[] = [];
+              const seenSub = new Set<string>();
+              for (const tr of extracted.subtitles) {
+                if (!tr.url || !/^https?:\/\//i.test(tr.url)) continue;
+                if (/\bthumb(nail)?s?\b/i.test(tr.label ?? tr.lang ?? "")) continue;
+                const signedSub = signSubtitleProxyUrl(tr.url, extracted.referer);
+                if (seenSub.has(signedSub)) continue;
+                seenSub.add(signedSub);
+                const rawLang = (tr.lang ?? tr.label ?? "en").toLowerCase();
+                const langCode = /\bfrench|fran[cç]ais|fr\b/i.test(rawLang) ? "fr" : "en";
+                subtitles.push({
+                  url: signedSub,
+                  lang: langCode,
+                  label: tr.label || tr.lang || "English",
+                });
+              }
+              return {
+                source: {
+                  url: proxiedUrl,
+                  type: streamType,
+                  label: `Server 7 · Onyx (${params.audio.toUpperCase()})`,
+                  lang: params.audio === "dub" ? "en" : "ja",
+                  serverId: "onyx",
+                  provider: "SHADOW Onyx",
+                  ...(subtitles.length > 0 ? { subtitles } : {}),
+                  ...(streamType === "mp4"
+                    ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const }
+                    : {}),
+                },
+                subtitles,
+                upstreamUrl: bestStream.url,
+                downloadUrl: streamType === "mp4" ? proxiedUrl : null,
+                downloadType: streamType,
+                provider: "SHADOW Onyx",
+                embedUrl: srcJson.link,
+                embedAvailable: true,
+              };
+            }
+          }
+        }
+      }
+
+      if (chosenLink) {
+        const alive = await probeSingleEmbed(chosenLink, 2200).catch(() => false);
+        return {
+          source: null,
+          subtitles: [],
+          upstreamUrl: chosenLink,
+          provider: "SHADOW Onyx",
+          embedUrl: chosenLink,
+          embedAvailable: alive,
+        };
+      }
+    } catch {
+      /* try next Onyx mirror origin cleanly */
+    }
+  }
+  return null;
 }

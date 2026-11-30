@@ -8,6 +8,7 @@ import {
   resolveAllAnimeServer,
   resolveAnimePaheServer,
   resolveHianimeServer,
+  resolveOnyxServer,
 } from "@/lib/stream/anime-en";
 import {
   buildFrenchSearchTerms,
@@ -828,6 +829,8 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
       "animekai",
       "aurora",
       "zenith",
+      "onyx",
+      "titan",
     ]);
     expect(enRes.servers?.[0]?.available).toBe(true);
     expect(enRes.servers?.[1]?.available).toBe(true);
@@ -942,6 +945,8 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
       "animekai",
       "aurora",
       "zenith",
+      "onyx",
+      "titan",
     ]);
     expect(res.servers?.[0]?.available).toBe(true);
     expect(res.servers?.[1]?.available).toBe(true);
@@ -952,9 +957,156 @@ describe("Backend English Backup Servers (AnimePahe + Hianime / AllAnime) & Fren
     expect(res.servers?.[1]?.streamUrl).not.toBe(res.servers?.[2]?.streamUrl);
 
     for (const srv of res.servers ?? []) {
-      expect(`${srv.label} ${srv.provider}`).not.toMatch(/animepahe|hianime|allanime/i);
+      expect(`${srv.label} ${srv.provider}`).not.toMatch(
+        /9anime|nineanime|aniwave|animepahe|hianime|allanime/i,
+      );
     }
     expect(res.servers?.[1]?.label).toBe("Server 2 (Backup · Nova)");
     expect(res.servers?.[2]?.label).toBe("Server 3 (Fast · Pulse)");
+    expect(res.servers?.[6]?.label).toBe("Server 7 (Turbo · Onyx)");
+    expect(res.servers?.[7]?.label).toBe("Server 8 (Ultra · Titan)");
+  });
+
+  it("resolves white-labeled Onyx server with strict Sub vs Dub separation and zero upstream naming leaks", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("/ajax/search/suggest")) {
+        return new Response(
+          JSON.stringify({
+            html: `<a href="/watch/solo-leveling-18718" class="nav-item"><div class="film-name" data-jname="Ore dake Level Up na Ken">Solo Leveling</div></a>`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/ajax/episode/list/18718")) {
+        return new Response(
+          JSON.stringify({
+            html: `<a data-number="1" data-id="90001" href="/watch/solo-leveling-18718?ep=90001">1</a>`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/ajax/episode/servers?episodeId=90001")) {
+        return new Response(
+          JSON.stringify({
+            html: `<div class="server-item" data-type="sub" data-id="srv-sub-1">Vidstream</div>`,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/ajax/episode/sources?id=srv-sub-1")) {
+        return new Response(
+          JSON.stringify({ link: "https://megacloud.test/embed-2/e-1/abc123?k=1" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.startsWith("https://megacloud.test/")) {
+        return new Response(
+          `<html><title>Player</title><body><div id="player"></div>${"x".repeat(160)}</body></html>`,
+          {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // Dub request must NOT accidentally return the sub-only server item!
+    const dubMiss = await resolveOnyxServer({
+      titles: ["Solo Leveling"],
+      episode: 1,
+      audio: "dub",
+    });
+    expect(dubMiss).toBeNull();
+
+    const subHit = await resolveOnyxServer({
+      titles: ["Solo Leveling"],
+      episode: 1,
+      audio: "sub",
+    });
+    expect(subHit).not.toBeNull();
+    expect(subHit?.embedUrl).toBe("https://megacloud.test/embed-2/e-1/abc123?k=1");
+    expect(subHit?.embedAvailable).toBe(true);
+    expect(subHit?.provider).toBe("SHADOW Onyx");
+    expect(subHit?.provider).not.toMatch(/9anime|nineanime|aniwave/i);
+  });
+
+  it("populates all 8 French servers (Server 1-8) without exposing forbidden upstream branding", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("graphql.anilist.co")) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              Media: {
+                idMal: 34572,
+                format: "TV",
+                title: { english: "Black Clover", romaji: "Black Clover" },
+                synonyms: [],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("api.ani.zip/mappings")) {
+        return new Response(JSON.stringify({ mappings: { imdb_id: "tt7441658", mal_id: 34572 } }), {
+          status: 200,
+        });
+      }
+      if (url.includes("animotvslash.ru/api/stream/sources/animo-ss")) {
+        return new Response(
+          JSON.stringify({
+            lang: "sub",
+            sources: [{ url: "https://cdn.animo.test/bc-fr-1.m3u8", quality: "1080p" }],
+            subtitles: [
+              { url: "https://cdn.animo.test/bc-fr-1.vtt", lang: "fr", label: "Français" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.startsWith("https://cdn.animo.test/")) {
+        return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\n1080.m3u8\n", {
+          status: 200,
+        });
+      }
+      if (url.includes("vidcore.io") || url.includes("vidlink.pro")) {
+        return new Response(
+          `<html><title>Embed</title><body><div id="embed"></div>${"x".repeat(160)}</body></html>`,
+          {
+            status: 200,
+            headers: { "content-type": "text/html" },
+          },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const frRes = await resolveAnimeStream({
+      anilistId: "97940",
+      malId: 34572,
+      episode: 1,
+      audio: "sub",
+      lang: "fr",
+      title: "Black Clover",
+    });
+
+    expect(frRes.servers?.map((s) => s.id)).toEqual([
+      "server-1",
+      "anime-sama",
+      "vostfree",
+      "voiranime",
+      "french-anime",
+      "fr-mirror",
+      "fr-onyx",
+      "fr-plus",
+    ]);
+    for (const srv of frRes.servers ?? []) {
+      expect(`${srv.id} ${srv.label} ${srv.provider}`).not.toMatch(/9anime|nineanime|aniwave/i);
+    }
+    expect(frRes.servers?.some((s) => s.id === "fr-onyx" && s.available)).toBe(true);
+    expect(frRes.servers?.some((s) => s.id === "fr-plus" && s.available)).toBe(true);
   });
 });

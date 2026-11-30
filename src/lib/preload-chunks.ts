@@ -4,6 +4,7 @@ const CHUNK_LOADERS: Record<string, (() => Promise<unknown>)[]> = {
   "/": [() => import("@/components/media/SectionPage")],
   "/anime": [
     () => import("@/components/media/SectionPage"),
+    () => import("@/components/media/AnimeScheduleSection"),
     () => import("@/components/media/AnimeCatalogGrid"),
   ],
   "/k-dramas": [() => import("@/components/media/SectionPage")],

@@ -87,7 +87,12 @@ function getProbeReferer(rawUrl: string): string | undefined {
   }
 }
 
-export type EmbedProbeStatus = "ok" | "blocked_or_timeout" | "unavailable";
+export type EmbedProbeStatus = "ok" | "cf_reachable" | "blocked_or_timeout" | "unavailable";
+
+function hasCloudflareHeaders(res: Response): boolean {
+  const server = (res.headers.get("server") ?? "").toLowerCase();
+  return server.includes("cloudflare") || Boolean(res.headers.get("cf-ray"));
+}
 
 export async function classifyEmbedProbe(url: string, timeoutMs = 2600): Promise<EmbedProbeStatus> {
   try {
@@ -103,11 +108,20 @@ export async function classifyEmbedProbe(url: string, timeoutMs = 2600): Promise
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.status === 404 || res.status === 410) return "unavailable";
-    if (!res.ok) return "blocked_or_timeout";
     if (blocksFraming(res)) return "unavailable";
-    const text = await res.text();
+    const text = await res.text().catch(() => "");
     if (looksPermanentlyUnavailableHtml(text)) return "unavailable";
-    if (text.length < 120 || looksLikeEdgeChallengeHtml(text)) return "blocked_or_timeout";
+    if (!res.ok) {
+      if (
+        (res.status === 403 || res.status === 429 || res.status === 503) &&
+        (hasCloudflareHeaders(res) || looksLikeEdgeChallengeHtml(text))
+      ) {
+        return "cf_reachable";
+      }
+      return "blocked_or_timeout";
+    }
+    if (looksLikeEdgeChallengeHtml(text)) return "cf_reachable";
+    if (text.length < 120) return "blocked_or_timeout";
     return "ok";
   } catch {
     return "blocked_or_timeout";
@@ -190,7 +204,7 @@ export async function filterAndRankEmbeds<T extends ProbeableEmbed>(
     .filter((p) => p.status !== "unavailable")
     .map((p) => ({
       ...p.item,
-      available: p.status === "ok",
+      available: p.status === "ok" || p.status === "cf_reachable",
     }));
 
   if (survivingHead.length > 0 || tail.length > 0) {

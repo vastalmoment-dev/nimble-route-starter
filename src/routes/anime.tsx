@@ -5,6 +5,11 @@ import { RouteFallback } from "@/components/layout/RouteFallback";
 const LazySectionPage = lazy(() =>
   import("@/components/media/SectionPage").then((m) => ({ default: m.SectionPage })),
 );
+const LazyAnimeScheduleSection = lazy(() =>
+  import("@/components/media/AnimeScheduleSection").then((m) => ({
+    default: m.AnimeScheduleSection,
+  })),
+);
 const LazyAnimeCatalogGrid = lazy(() =>
   import("@/components/media/AnimeCatalogGrid").then((m) => ({ default: m.AnimeCatalogGrid })),
 );
@@ -14,6 +19,11 @@ function AnimeRoutePage() {
     <Suspense fallback={<RouteFallback label="Loading Anime…" />}>
       <LazySectionPage
         section="anime"
+        renderMidShelves={(genres) => (
+          <Suspense fallback={null}>
+            <LazyAnimeScheduleSection genres={genres} />
+          </Suspense>
+        )}
         renderAfterShelves={(genres) => (
           <Suspense fallback={null}>
             <LazyAnimeCatalogGrid genres={genres} />

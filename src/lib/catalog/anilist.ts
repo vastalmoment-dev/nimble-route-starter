@@ -248,6 +248,99 @@ export async function fetchAnimeShelves(lang: SiteLanguage = "en") {
   );
 }
 
+export interface AnimeScheduleEntry {
+  scheduleId: number;
+  episode: number;
+  airingAt: number;
+  media: MediaItem;
+}
+
+/** Browser-direct AniList airing schedule for the upcoming 7–8 days (zero server calls). */
+export async function fetchAnimeSchedule(lang: SiteLanguage = "en"): Promise<AnimeScheduleEntry[]> {
+  return cachedAsync(
+    `anilist:schedule:${lang}`,
+    1000 * 60 * 10,
+    async () => {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const endSec = nowSec + 8 * 24 * 60 * 60;
+      const scheduleQuery = `query ($page: Int, $perPage: Int, $start: Int, $end: Int) {
+        Page(page: $page, perPage: $perPage) {
+          pageInfo { hasNextPage }
+          airingSchedules(airingAt_greater: $start, airingAt_lesser: $end, notYetAired: true, sort: TIME) {
+            id
+            episode
+            airingAt
+            media {
+              ${MEDIA_FIELDS}
+            }
+          }
+        }
+      }`;
+
+      type SchedulePageRes = {
+        Page: {
+          pageInfo: { hasNextPage: boolean };
+          airingSchedules: {
+            id: number;
+            episode: number;
+            airingAt: number;
+            media: (AniMedia & { type?: string | null }) | null;
+          }[];
+        };
+      };
+
+      const collect: AnimeScheduleEntry[] = [];
+      const seenIds = new Set<number>();
+
+      const pushPage = (res: SchedulePageRes | null | undefined) => {
+        for (const row of res?.Page?.airingSchedules ?? []) {
+          const m = row.media;
+          if (!m || m.isAdult || (m.type && m.type !== "ANIME")) continue;
+          if (seenIds.has(row.id)) continue;
+          seenIds.add(row.id);
+          collect.push({
+            scheduleId: row.id,
+            episode: row.episode,
+            airingAt: row.airingAt,
+            media: mapAniMedia(m, row.episode > 1 ? row.episode - 1 : 0, lang),
+          });
+        }
+      };
+
+      const page1 = await gql<SchedulePageRes>(scheduleQuery, {
+        page: 1,
+        perPage: 50,
+        start: nowSec - 60,
+        end: endSec,
+      });
+      pushPage(page1);
+
+      if (page1.Page.pageInfo.hasNextPage) {
+        const [p2, p3] = await Promise.allSettled([
+          gql<SchedulePageRes>(scheduleQuery, {
+            page: 2,
+            perPage: 50,
+            start: nowSec - 60,
+            end: endSec,
+          }),
+          gql<SchedulePageRes>(scheduleQuery, {
+            page: 3,
+            perPage: 50,
+            start: nowSec - 60,
+            end: endSec,
+          }),
+        ]);
+        if (p2.status === "fulfilled") pushPage(p2.value);
+        if (p3.status === "fulfilled") pushPage(p3.value);
+      }
+
+      collect.sort((a, b) => a.airingAt - b.airingAt || a.scheduleId - b.scheduleId);
+      return collect;
+    },
+    { persist: "local", swrMs: 1000 * 60 * 5 },
+  );
+}
+
 export type AnimeBrowseSort =
   "POPULARITY_DESC" | "TRENDING_DESC" | "START_DATE_DESC" | "SCORE_DESC" | "TITLE_ROMAJI";
 

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { RefreshCw, Settings, Trash2 } from "lucide-react";
+import { CalendarClock, RefreshCw, Settings, Trash2 } from "lucide-react";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { AdSlot } from "@/components/ads/AdSlot";
 import { PromoBanner } from "@/components/ads/PromoBanner";
@@ -17,9 +17,11 @@ import { Shelf, ShelfSkeleton } from "./Shelf";
 
 export function SectionPage({
   section,
+  renderMidShelves,
   renderAfterShelves,
 }: {
   section: SectionId | "home";
+  renderMidShelves?: ((genres: GenreChipId[]) => ReactNode) | undefined;
   renderAfterShelves?: ((genres: GenreChipId[]) => ReactNode) | undefined;
 }) {
   const { lang, t } = useT();
@@ -104,7 +106,18 @@ export function SectionPage({
             ) : (
               <div />
             )}
-            <LanguageToggle compact />
+            <div className="flex items-center gap-2">
+              {renderMidShelves && (
+                <a
+                  href="#schedule"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-foreground/15 bg-surface/85 px-3 py-1.5 text-xs font-semibold text-foreground transition hover:border-cerulean/50 hover:text-cerulean sm:min-h-8"
+                >
+                  <CalendarClock className="size-3.5 text-cerulean" aria-hidden="true" />
+                  <span>{t("schedule.jumpCta")}</span>
+                </a>
+              )}
+              <LanguageToggle compact />
+            </div>
           </div>
           <GenreChips value={genres} onChange={setGenres} />
         </div>
@@ -141,18 +154,24 @@ export function SectionPage({
         )}
         {watchlistItems.length > 0 && <Shelf title={t("watchlist.title")} items={watchlistItems} />}
         {shelves.length === 0 ? (
-          <div className="px-4 py-16 text-center text-muted-foreground sm:px-8 lg:px-12">
-            {t("section.emptyGenres")}
-          </div>
+          <>
+            <div className="px-4 py-16 text-center text-muted-foreground sm:px-8 lg:px-12">
+              {t("section.emptyGenres")}
+            </div>
+            {renderMidShelves?.(genres)}
+          </>
         ) : (
           shelves.map((shelf, i) => (
             <Fragment key={shelf.id}>
               <Shelf title={shelf.title} items={shelf.items} />
               {i === 0 && <PromoBanner />}
               {i === 1 && (
-                <div className="px-4 sm:px-8 lg:px-12">
-                  <AdSlot slot="leaderboard" />
-                </div>
+                <>
+                  <div className="px-4 sm:px-8 lg:px-12">
+                    <AdSlot slot="leaderboard" />
+                  </div>
+                  {renderMidShelves?.(genres)}
+                </>
               )}
               {i === 4 && shelves.length > 4 && (
                 <div className="px-4 sm:px-8 lg:px-12">
@@ -162,6 +181,7 @@ export function SectionPage({
             </Fragment>
           ))
         )}
+        {shelves.length > 0 && shelves.length < 2 && renderMidShelves?.(genres)}
         {renderAfterShelves?.(genres)}
       </div>
     </div>

@@ -201,6 +201,18 @@ const EN = {
   "anime.loadMore": "Load more anime",
   "anime.shown": "shown",
 
+  // Anime Release Schedule
+  "schedule.title": "Schedule",
+  "schedule.subtitle": "Upcoming anime releases in your local timezone",
+  "schedule.allUpcoming": "Upcoming",
+  "schedule.jumpCta": "Schedule",
+  "schedule.episodeShort": "Ep",
+  "schedule.countdownPrefix": "Releases in",
+  "schedule.emptyDay": "No upcoming anime scheduled for this day yet.",
+  "schedule.errorLoad": "Unable to load release schedule right now.",
+  "schedule.showMore": "Show all {count} scheduled",
+  "schedule.showLess": "Show fewer",
+
   // Show Detail
   "detail.episodes": "Episodes",
   "detail.episode": "Episode",
@@ -658,6 +670,18 @@ const FR: Record<TranslationKey, string> = {
   "anime.loadingMore": "Chargement d'autres animés…",
   "anime.loadMore": "Charger plus d'animés",
   "anime.shown": "affichés",
+
+  // Anime Release Schedule
+  "schedule.title": "Calendrier",
+  "schedule.subtitle": "Prochaines sorties d'animés selon votre fuseau horaire",
+  "schedule.allUpcoming": "À venir",
+  "schedule.jumpCta": "Calendrier",
+  "schedule.episodeShort": "Ép.",
+  "schedule.countdownPrefix": "Sortie dans",
+  "schedule.emptyDay": "Aucune sortie d'animé prévue pour ce jour pour le moment.",
+  "schedule.errorLoad": "Impossible de charger le calendrier des sorties pour le moment.",
+  "schedule.showMore": "Voir les {count} sorties",
+  "schedule.showLess": "Réduire",
 
   // Show Detail
   "detail.episodes": "Épisodes",
