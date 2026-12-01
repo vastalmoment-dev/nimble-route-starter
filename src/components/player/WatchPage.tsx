@@ -25,6 +25,12 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadButton } from "@/components/media/DownloadButton";
 import { LanguageToggle } from "@/components/media/LanguageToggle";
+import {
+  usePlayback,
+  WatchPlayerStageSlot,
+  type PlaybackCallbacks,
+  type PlaybackSessionInput,
+} from "@/components/player/PlaybackContext";
 import { Button } from "@/components/ui/button";
 import { detailQuery } from "@/lib/catalog";
 import {
@@ -50,6 +56,7 @@ import {
   getMediaStream,
   prioritizeEmbedsForLanguage,
 } from "@/lib/stream/media.functions";
+import { preconnectMediaOriginsForItem, preconnectOrigin } from "@/lib/stream/preconnect";
 import {
   inferStreamType,
   type AudioOption,
@@ -165,12 +172,95 @@ function WatchDiscordPrompt() {
   );
 }
 
-function PlayerSpinner() {
+function WatchPosterSkeleton({
+  poster,
+  label,
+}: {
+  poster?: string | null | undefined;
+  label?: string | undefined;
+}) {
   return (
-    <div className="flex size-full items-center justify-center bg-scrim">
-      <Loader2 className="size-12 animate-spin text-cerulean" />
+    <div
+      data-testid="watch-poster-skeleton"
+      className="relative flex size-full flex-col items-center justify-center overflow-hidden bg-scrim p-4 text-center"
+    >
+      {poster && (
+        <img
+          src={poster}
+          alt=""
+          aria-hidden="true"
+          className="absolute inset-0 size-full object-cover opacity-35 blur-sm"
+        />
+      )}
+      <div className="absolute inset-0 bg-gradient-to-t from-scrim via-scrim/60 to-scrim/40" />
+      <div className="relative z-10 flex flex-col items-center gap-3">
+        <div className="h-1 w-40 overflow-hidden rounded-full bg-foreground/20">
+          <div className="h-full w-1/2 animate-pulse rounded-full bg-cerulean" />
+        </div>
+        {label && (
+          <p className="rounded-full border border-foreground/10 bg-scrim/80 px-3.5 py-1 text-xs font-medium text-muted-foreground backdrop-blur-md">
+            {label}
+          </p>
+        )}
+      </div>
     </div>
   );
+}
+
+function NativePlayerSlot({
+  session,
+  callbacks,
+}: {
+  session: PlaybackSessionInput;
+  callbacks: PlaybackCallbacks;
+}) {
+  const playback = usePlayback();
+
+  useEffect(() => {
+    if (!playback) return;
+    playback.activateSession(session, callbacks);
+  }, [playback, session, callbacks]);
+
+  if (!playback) {
+    return (
+      <Suspense fallback={<WatchPosterSkeleton poster={session.poster} />}>
+        <LazyVideoPlayer
+          key={session.sessionKey}
+          stream={session.stream}
+          title={session.title}
+          subtitle={session.subtitle}
+          poster={session.poster}
+          initialTime={session.initialTime}
+          onTimeProgress={callbacks.onTimeProgress}
+          onBack={callbacks.onBack}
+          onPrev={callbacks.onPrev}
+          onNext={callbacks.onNext}
+          nextLabel={session.nextLabel}
+          onSwitchEmbed={callbacks.onSwitchEmbed}
+          selectedSourceIndex={session.selectedSourceIndex}
+          onSelectSourceIndex={callbacks.onSelectSourceIndex}
+          skipIntroSeconds={session.skipIntroSeconds}
+          preferSubtitles={session.preferSubtitles}
+          preferredAudioLang={session.preferredAudioLang}
+          hideTopBar={session.hideTopBar}
+          topRight={session.topRight}
+          pausedOverlay={session.pausedOverlay}
+          active
+          preload="auto"
+        />
+      </Suspense>
+    );
+  }
+
+  return <WatchPlayerStageSlot className="size-full" />;
+}
+
+function EmbedModeSync() {
+  const playback = usePlayback();
+  useEffect(() => {
+    playback?.stop();
+  }, [playback]);
+  return null;
 }
 
 function AudioToggle({
@@ -240,6 +330,7 @@ export function WatchPage({
 }: WatchPageProps) {
   const { lang, setLang, t } = useT();
   const settings = useUserSettings();
+  const playback = usePlayback();
 
   const { last: lastWatched } = useShowProgress(source, id);
   const ep = searchEp ?? lastWatched?.episode ?? 1;
@@ -374,6 +465,18 @@ export function WatchPage({
   }, [season]);
 
   const prevEpKeyRef = useRef<string>(epKey);
+  const trackKey = `${epKey}:${lang}:${audio}`;
+  const prevTrackKeyRef = useRef<string>(trackKey);
+
+  useEffect(() => {
+    if (playback?.session && !playback.session.sessionKey.startsWith(`${epKey}:`)) {
+      playback.stop();
+    }
+    if (prevTrackKeyRef.current !== trackKey) {
+      prevTrackKeyRef.current = trackKey;
+      playback?.stop();
+    }
+  }, [playback, epKey, trackKey]);
 
   useEffect(() => {
     const sameEpisode = prevEpKeyRef.current === epKey;
@@ -477,10 +580,20 @@ export function WatchPage({
     };
   }, [source, id, season, ep, audio, isAnime]);
 
+  useEffect(() => {
+    if (detail.data) {
+      preconnectMediaOriginsForItem(detail.data);
+    }
+  }, [detail.data]);
+
   const title = detail.data?.title ?? "";
   const streamUrl = detail.data
     ? customStreamUrl(detail.data.key, detail.data.videoStreamUrl)
     : null;
+
+  useEffect(() => {
+    if (streamUrl) preconnectOrigin(streamUrl);
+  }, [streamUrl]);
 
   const continuousEp = useMemo(() => {
     if (source === "anilist" || season <= 1) return ep;
@@ -914,12 +1027,24 @@ export function WatchPage({
     }
   };
 
+  const watchHref = `/watch/${source}/${id}?ep=${ep}${source !== "anilist" && season > 1 ? `&season=${season}` : ""}${isAnime ? `&audio=${audio}` : ""}${offlineId ? `&offline=${encodeURIComponent(offlineId)}` : ""}`;
+  const watchTarget = {
+    source,
+    id,
+    search: {
+      ep,
+      ...(source !== "anilist" && season > 1 ? { season } : {}),
+      ...(isAnime ? { audio } : {}),
+      ...(offlineId ? { offline: offlineId } : {}),
+    },
+  };
+
   if (offlineId) {
     if (offlineState.loading) {
       return (
         <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
           <div className="flex-1">
-            <PlayerSpinner />
+            <WatchPosterSkeleton poster={detail.data?.backdrop ?? detail.data?.poster ?? null} />
           </div>
           <WatchDiscordPrompt />
         </div>
@@ -944,10 +1069,12 @@ export function WatchPage({
     return (
       <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
         <div className="relative min-h-0 flex-1">
-          <Suspense fallback={<PlayerSpinner />}>
-            <LazyVideoPlayer
-              key={epKey}
-              stream={{
+          <NativePlayerSlot
+            session={{
+              sessionKey: `${epKey}:offline:${offEntry.id}`,
+              watchHref,
+              watchTarget,
+              stream: {
                 url: offlineState.videoUrl,
                 type: "mp4",
                 provider: "SHADOW Offline",
@@ -963,25 +1090,26 @@ export function WatchPage({
                       ],
                     }
                   : {}),
-              }}
-              title={offEntry.title || title}
-              subtitle={`${offSubLabel} · ${t("watch.offlineBadge")}`}
-              poster={offEntry.poster ?? detail.data?.backdrop ?? detail.data?.poster ?? null}
-              initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
-              preferSubtitles={Boolean(offlineState.subtitleUrl)}
-              preferredAudioLang={
-                offEntry.audio === "dub" ? (offEntry.lang === "fr" ? "fr" : "en") : "ja"
-              }
-              onTimeProgress={handleTimeProgress}
-              onBack={goBack}
-              topRight={
+              },
+              title: offEntry.title || title,
+              subtitle: `${offSubLabel} · ${t("watch.offlineBadge")}`,
+              poster: offEntry.poster ?? detail.data?.backdrop ?? detail.data?.poster ?? null,
+              initialTime: Math.max(resumeTime, liveProgressRef.current.time),
+              preferSubtitles: Boolean(offlineState.subtitleUrl),
+              preferredAudioLang:
+                offEntry.audio === "dub" ? (offEntry.lang === "fr" ? "fr" : "en") : "ja",
+              topRight: (
                 <span className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-emerald-400/30 bg-scrim/80 px-3 py-1 text-xs font-semibold text-foreground backdrop-blur-md">
                   <HardDrive className="size-3.5 text-emerald-400" />
                   <span>{t("watch.offlineBadge")}</span>
                 </span>
-              }
-            />
-          </Suspense>
+              ),
+            }}
+            callbacks={{
+              onTimeProgress: handleTimeProgress,
+              onBack: goBack,
+            }}
+          />
         </div>
         <WatchDiscordPrompt />
       </div>
@@ -1000,22 +1128,22 @@ export function WatchPage({
     return (
       <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
         <div className="relative min-h-0 flex-1">
-          <Suspense fallback={<PlayerSpinner />}>
-            <LazyVideoPlayer
-              key={epKey}
-              stream={{
+          <NativePlayerSlot
+            session={{
+              sessionKey: `${epKey}:direct`,
+              watchHref,
+              watchTarget,
+              stream: {
                 url: streamUrl,
                 type: inferStreamType(streamUrl),
                 provider: "SHADOW Stream",
                 isDemo: false,
-              }}
-              title={title}
-              poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
-              initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
-              preferredAudioLang={lang}
-              onTimeProgress={handleTimeProgress}
-              onBack={goBack}
-              topRight={
+              },
+              title,
+              poster: detail.data?.backdrop ?? detail.data?.poster ?? null,
+              initialTime: Math.max(resumeTime, liveProgressRef.current.time),
+              preferredAudioLang: lang,
+              topRight: (
                 <>
                   <LiveWatchingBadge count={liveWatchers} />
                   <DownloadButton
@@ -1025,9 +1153,13 @@ export function WatchPage({
                     className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
                   />
                 </>
-              }
-            />
-          </Suspense>
+              ),
+            }}
+            callbacks={{
+              onTimeProgress: handleTimeProgress,
+              onBack: goBack,
+            }}
+          />
         </div>
         <WatchDiscordPrompt />
       </div>
@@ -1751,67 +1883,70 @@ export function WatchPage({
             )}
           >
             {detail.isLoading || waitingForAnimeResolve ? (
-              <div className="m-auto flex flex-col items-center gap-3 p-4 text-center">
-                <Loader2 className="size-12 animate-spin text-cerulean" />
-                <p className="text-sm text-muted-foreground">
-                  {t("watch.loadingAudioEp")
-                    .replace(
-                      "{audio}",
-                      lang === "fr" ? (audio === "dub" ? "VF" : "VOSTFR") : audio.toUpperCase(),
-                    )
-                    .replace("{ep}", String(ep))}
-                </p>
-              </div>
+              <WatchPosterSkeleton
+                poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
+                label={t("watch.loadingAudioEp")
+                  .replace(
+                    "{audio}",
+                    lang === "fr" ? (audio === "dub" ? "VF" : "VOSTFR") : audio.toUpperCase(),
+                  )
+                  .replace("{ep}", String(ep))}
+              />
             ) : showAniNative && activeServer?.streamUrl ? (
-              <Suspense fallback={<PlayerSpinner />}>
-                <LazyVideoPlayer
-                  key={`${epKey}:${activeServer.id}`}
-                  hideTopBar
-                  stream={{
+              <NativePlayerSlot
+                session={{
+                  sessionKey: `${epKey}:${activeServer.id}:${lang}:${audio}`,
+                  watchHref,
+                  watchTarget,
+                  hideTopBar: true,
+                  stream: {
                     url: activeServer.streamUrl,
                     type: activeServer.streamType ?? inferStreamType(activeServer.streamUrl),
                     provider: activeServer.provider,
                     isDemo: false,
                     subtitles: activeServer.subtitles ?? aniStream.data?.subtitles ?? [],
                     ...(nativePlayerSources.length ? { sources: nativePlayerSources } : {}),
-                  }}
-                  title={title || t("common.loading")}
-                  subtitle={subtitleLabel}
-                  poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
-                  initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
-                  onTimeProgress={handleTimeProgress}
-                  onBack={goBack}
-                  onPrev={hasPrev ? () => switchEpisode(ep - 1) : null}
-                  onNext={nextAction}
-                  nextLabel={nextLabel}
-                  onSwitchEmbed={
-                    aniEmbedUrl
-                      ? switchToEmbedMode
-                      : () => {
-                          if (activeServer) markServerFailedAndAdvance(activeServer.id);
-                        }
-                  }
-                  selectedSourceIndex={activeNativeIdx}
-                  onSelectSourceIndex={(idx) => {
+                  },
+                  title: title || t("common.loading"),
+                  subtitle: subtitleLabel,
+                  poster: detail.data?.backdrop ?? detail.data?.poster ?? null,
+                  initialTime: Math.max(resumeTime, liveProgressRef.current.time),
+                  nextLabel,
+                  selectedSourceIndex: activeNativeIdx,
+                  skipIntroSeconds: settings.skipIntroSeconds,
+                  preferSubtitles: settings.autoShowSubtitles,
+                  preferredAudioLang: audio === "dub" ? (lang === "fr" ? "fr" : "en") : "ja",
+                }}
+                callbacks={{
+                  onTimeProgress: handleTimeProgress,
+                  onBack: goBack,
+                  onPrev: hasPrev ? () => switchEpisode(ep - 1) : null,
+                  onNext: nextAction,
+                  onSwitchEmbed: aniEmbedUrl
+                    ? switchToEmbedMode
+                    : () => {
+                        if (activeServer) markServerFailedAndAdvance(activeServer.id);
+                      },
+                  onSelectSourceIndex: (idx) => {
                     const target = nativePlayerSources[idx];
                     if (target?.serverId && target.serverId !== activeServer.id) {
                       setSelectedServerId(target.serverId);
                       setPlayerMode("native");
                     }
-                  }}
-                  skipIntroSeconds={settings.skipIntroSeconds}
-                  preferSubtitles={settings.autoShowSubtitles}
-                  preferredAudioLang={audio === "dub" ? (lang === "fr" ? "fr" : "en") : "ja"}
-                />
-              </Suspense>
-            ) : aniEmbedUrl ? (
-              <EmbedPlayerFrame
-                src={aniEmbedUrl}
-                title={`${title || "Anime"} — ${t("detail.episode")} ${ep}`}
-                className="h-full w-full flex-1 self-stretch border-0 rounded-none"
-                onLoad={() => setIframeLoaded(true)}
-                onError={() => advanceEmbedServer(aniEmbedUrl, activeEmbeds)}
+                  },
+                }}
               />
+            ) : aniEmbedUrl ? (
+              <>
+                <EmbedModeSync />
+                <EmbedPlayerFrame
+                  src={aniEmbedUrl}
+                  title={`${title || "Anime"} — ${t("detail.episode")} ${ep}`}
+                  className="h-full w-full flex-1 self-stretch border-0 rounded-none"
+                  onLoad={() => setIframeLoaded(true)}
+                  onError={() => advanceEmbedServer(aniEmbedUrl, activeEmbeds)}
+                />
+              </>
             ) : (
               <div className="m-auto flex max-w-md flex-col items-center gap-4 p-6 text-center">
                 <p className="font-display text-lg font-semibold sm:text-xl">
@@ -2322,10 +2457,12 @@ export function WatchPage({
       return (
         <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
           <div className="relative min-h-0 flex-1">
-            <Suspense fallback={<PlayerSpinner />}>
-              <LazyVideoPlayer
-                key={epKey}
-                stream={{
+            <NativePlayerSlot
+              session={{
+                sessionKey: `${epKey}:media:${lang}`,
+                watchHref,
+                watchTarget,
+                stream: {
                   url: mediaStream.data.streamUrl,
                   type: mediaStream.data.type,
                   provider: mediaStream.data.provider,
@@ -2334,41 +2471,38 @@ export function WatchPage({
                   ...(mediaStream.data.sources?.length
                     ? { sources: mediaStream.data.sources }
                     : {}),
-                }}
-                title={title || t("common.loading")}
-                subtitle={
-                  isMovie
-                    ? `${t("watch.fullMovie")}${lang === "fr" ? " · FR" : ""}`
-                    : `${seasons.length > 1 ? `${t("detail.season")} ${season} · ` : ""}${t("detail.episode")} ${ep}${
-                        currentEp?.title && currentEp.title !== `Episode ${ep}`
-                          ? ` — ${currentEp.title}`
-                          : ""
-                      }`
-                }
-                poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
-                initialTime={Math.max(resumeTime, liveProgressRef.current.time)}
-                onTimeProgress={handleTimeProgress}
-                onBack={goBack}
-                onPrev={prevTarget ? () => switchEpisode(prevTarget.ep, prevTarget.season) : null}
-                onNext={nextTarget ? () => switchEpisode(nextTarget.ep, nextTarget.season) : null}
-                nextLabel={
-                  nextTarget
-                    ? seasons.length > 1
-                      ? `${t("detail.season")} ${nextTarget.season} · Ep ${nextTarget.ep}`
-                      : `${t("detail.episode")} ${nextTarget.ep}`
-                    : null
-                }
-                onSwitchEmbed={mediaEmbedUrl ? switchToEmbedMode : undefined}
-                selectedSourceIndex={selectedSourceIndex}
-                onSelectSourceIndex={setSelectedSourceIndex}
-                skipIntroSeconds={
-                  settings.skipIntroSeconds === 0 ? 0 : isMovie ? 90 : settings.skipIntroSeconds
-                }
-                preferSubtitles={settings.autoShowSubtitles}
-                preferredAudioLang={lang}
-                topRight={mediaControls}
-              />
-            </Suspense>
+                },
+                title: title || t("common.loading"),
+                subtitle: isMovie
+                  ? `${t("watch.fullMovie")}${lang === "fr" ? " · FR" : ""}`
+                  : `${seasons.length > 1 ? `${t("detail.season")} ${season} · ` : ""}${t("detail.episode")} ${ep}${
+                      currentEp?.title && currentEp.title !== `Episode ${ep}`
+                        ? ` — ${currentEp.title}`
+                        : ""
+                    }`,
+                poster: detail.data?.backdrop ?? detail.data?.poster ?? null,
+                initialTime: Math.max(resumeTime, liveProgressRef.current.time),
+                nextLabel: nextTarget
+                  ? seasons.length > 1
+                    ? `${t("detail.season")} ${nextTarget.season} · Ep ${nextTarget.ep}`
+                    : `${t("detail.episode")} ${nextTarget.ep}`
+                  : null,
+                selectedSourceIndex,
+                skipIntroSeconds:
+                  settings.skipIntroSeconds === 0 ? 0 : isMovie ? 90 : settings.skipIntroSeconds,
+                preferSubtitles: settings.autoShowSubtitles,
+                preferredAudioLang: lang,
+                topRight: mediaControls,
+              }}
+              callbacks={{
+                onTimeProgress: handleTimeProgress,
+                onBack: goBack,
+                onPrev: prevTarget ? () => switchEpisode(prevTarget.ep, prevTarget.season) : null,
+                onNext: nextTarget ? () => switchEpisode(nextTarget.ep, nextTarget.season) : null,
+                onSwitchEmbed: mediaEmbedUrl ? switchToEmbedMode : undefined,
+                onSelectSourceIndex: setSelectedSourceIndex,
+              }}
+            />
           </div>
           <WatchDiscordPrompt />
           {mediaDrawer}
@@ -2455,24 +2589,29 @@ export function WatchPage({
           {detail.isLoading ||
           (!mediaEmbedUrl && mediaStream.isPending) ||
           (playerMode === "native" && mediaStream.isPending) ? (
-            <div className="m-auto flex flex-col items-center gap-3 text-center">
-              <Loader2 className="size-12 animate-spin text-cerulean" />
-              <p className="text-sm text-muted-foreground">
-                {isMovie
-                  ? t("watch.loadingMovie")
-                  : t("watch.loadingSeasonEp")
-                      .replace("{season}", String(season))
-                      .replace("{ep}", String(ep))}
-              </p>
+            <div className="relative aspect-video w-full max-w-6xl overflow-hidden rounded-xl border border-foreground/10">
+              <WatchPosterSkeleton
+                poster={detail.data?.backdrop ?? detail.data?.poster ?? null}
+                label={
+                  isMovie
+                    ? t("watch.loadingMovie")
+                    : t("watch.loadingSeasonEp")
+                        .replace("{season}", String(season))
+                        .replace("{ep}", String(ep))
+                }
+              />
             </div>
           ) : mediaEmbedUrl ? (
-            <EmbedPlayerFrame
-              src={mediaEmbedUrl}
-              title={isMovie ? `${title || "Movie"}` : `${title || "Series"} — S${season} E${ep}`}
-              className="h-full w-full max-w-7xl flex-1 self-stretch"
-              onLoad={() => setIframeLoaded(true)}
-              onError={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
-            />
+            <>
+              <EmbedModeSync />
+              <EmbedPlayerFrame
+                src={mediaEmbedUrl}
+                title={isMovie ? `${title || "Movie"}` : `${title || "Series"} — S${season} E${ep}`}
+                className="h-full w-full max-w-7xl flex-1 self-stretch"
+                onLoad={() => setIframeLoaded(true)}
+                onError={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
+              />
+            </>
           ) : (
             <div className="m-auto flex max-w-md flex-col items-center gap-4 text-center">
               <p className="font-display text-xl font-semibold">
@@ -2523,14 +2662,19 @@ export function WatchPage({
       </div>
       <div className="flex min-h-[280px] flex-1 items-center justify-center px-2 pb-4 sm:min-h-0 sm:px-4 sm:pb-6">
         {detail.isLoading ? (
-          <Loader2 className="size-12 animate-spin text-cerulean" />
+          <div className="relative aspect-video w-full max-w-6xl overflow-hidden rounded-xl border border-foreground/10">
+            <WatchPosterSkeleton poster={null} />
+          </div>
         ) : streamUrl ? (
-          <EmbedPlayerFrame
-            src={streamUrl}
-            title={title}
-            className="aspect-video w-full max-w-6xl self-stretch"
-            referrerPolicy="strict-origin-when-cross-origin"
-          />
+          <>
+            <EmbedModeSync />
+            <EmbedPlayerFrame
+              src={streamUrl}
+              title={title}
+              className="aspect-video w-full max-w-6xl self-stretch"
+              referrerPolicy="strict-origin-when-cross-origin"
+            />
+          </>
         ) : (
           <div className="flex flex-col items-center gap-4 text-center">
             <p className="font-display text-xl font-semibold">{t("watch.streamUnavailable")}</p>

@@ -437,6 +437,11 @@ const EN = {
   "downloads.queued": "Queued…",
   "downloads.resolving": "Finding stream…",
   "downloads.saving": "Saving for offline",
+  "downloads.throttled": "Yielding to video buffer (<10s)…",
+  "downloads.retrying": "Connection dropped — retrying…",
+  "downloads.startedToast": "Download queued in background",
+  "downloads.doneToast": "Saved offline — ready to watch",
+  "downloads.retryToast": "Network hiccup — retrying download automatically",
   "downloads.done": "Saved to your device",
   "downloads.openOffline": "Offline Library",
   "downloads.openTab": "Open Downloads Tab",
@@ -446,6 +451,13 @@ const EN = {
   "downloads.cancelled": "Cancelled",
   "downloads.cancelAria": "Cancel download",
   "downloads.dismissAria": "Dismiss",
+
+  // Persistent Mini-Player Bar
+  "miniPlayer.playing": "Now Playing",
+  "miniPlayer.paused": "Paused",
+  "miniPlayer.expand": "Return to full player",
+  "miniPlayer.close": "Stop & close mini-player",
+  "miniPlayer.pip": "Picture in Picture",
 
   // Policy Page
   "policy.kicker": "Privacy Policy, Legal & Service Guidelines",
@@ -909,6 +921,11 @@ const FR: Record<TranslationKey, string> = {
   "downloads.queued": "En attente…",
   "downloads.resolving": "Recherche du flux…",
   "downloads.saving": "Enregistrement hors ligne",
+  "downloads.throttled": "Priorité au lecteur vidéo (<10s)…",
+  "downloads.retrying": "Connexion interrompue — nouvelle tentative…",
+  "downloads.startedToast": "Téléchargement lancé en arrière-plan",
+  "downloads.doneToast": "Enregistré hors ligne — prêt à lire",
+  "downloads.retryToast": "Coupure réseau — reprise automatique du téléchargement",
   "downloads.done": "Enregistré sur votre appareil",
   "downloads.openOffline": "Hors ligne",
   "downloads.openTab": "Onglet Téléchargements",
@@ -918,6 +935,13 @@ const FR: Record<TranslationKey, string> = {
   "downloads.cancelled": "Annulé",
   "downloads.cancelAria": "Annuler le téléchargement",
   "downloads.dismissAria": "Fermer",
+
+  // Persistent Mini-Player Bar
+  "miniPlayer.playing": "Lecture en cours",
+  "miniPlayer.paused": "En pause",
+  "miniPlayer.expand": "Revenir au lecteur complet",
+  "miniPlayer.close": "Arrêter et fermer le mini-lecteur",
+  "miniPlayer.pip": "Image dans l'image",
 
   // Policy Page
   "policy.kicker": "Confidentialité, Mentions Légales & Règlement",

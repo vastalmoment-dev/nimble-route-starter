@@ -1,10 +1,12 @@
+import { QueryClientContext } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Info, Play, Star } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SECTION_META, type MediaItem } from "@/lib/catalog/types";
 import { getSectionMeta, useT } from "@/lib/i18n";
 import { useShowProgress } from "@/lib/player/progress";
+import { prefetchPlayIntentMetadata } from "@/lib/stream/preconnect";
 import { cn } from "@/lib/utils";
 import { DownloadButton } from "./DownloadButton";
 import { MediaImage } from "./MediaImage";
@@ -13,6 +15,7 @@ import { WatchlistButton } from "./WatchlistButton";
 
 function HeroWatchLink({ item }: { item: MediaItem }) {
   const { lang, t } = useT();
+  const queryClient = useContext(QueryClientContext);
   const { last } = useShowProgress(item.source, item.id);
   const label = last
     ? item.mediaType === "movie"
@@ -31,9 +34,28 @@ function HeroWatchLink({ item }: { item: MediaItem }) {
         : { season: last.season, ep: last.episode }
     : {};
 
+  const warm = () =>
+    prefetchPlayIntentMetadata({
+      item,
+      queryClient,
+      lang,
+      season: last?.season ?? 1,
+      episode: last?.episode ?? 1,
+      audio: last?.audio ?? "sub",
+      includeStream: true,
+    });
+
   return (
     <Button asChild variant="hero" size="xl">
-      <Link to="/watch/$source/$id" params={{ source: item.source, id: item.id }} search={search}>
+      <Link
+        to="/watch/$source/$id"
+        params={{ source: item.source, id: item.id }}
+        search={search}
+        onMouseEnter={warm}
+        onFocus={warm}
+        onPointerDown={warm}
+        onTouchStart={warm}
+      >
         <Play /> {label}
       </Link>
     </Button>

@@ -4,8 +4,9 @@ import type { SiteLanguage } from "@/lib/i18n/language";
 import type { AudioOption } from "@/lib/stream/resolver";
 
 const DB_NAME = "shadow-offline-library";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = "episodes";
+const CHUNKS_STORE = "chunks";
 
 export interface OfflineMediaEntry {
   id: string;
@@ -29,6 +30,13 @@ export interface OfflineMediaEntry {
 
 export type OfflineMediaSummary = Omit<OfflineMediaEntry, "videoBlob" | "subtitleVtt">;
 
+interface StoredChunkRecord {
+  id: string;
+  jobId: string;
+  index: number;
+  data: Blob;
+}
+
 function toSummary(entry: OfflineMediaEntry): OfflineMediaSummary {
   return {
     id: entry.id,
@@ -49,19 +57,23 @@ function toSummary(entry: OfflineMediaEntry): OfflineMediaSummary {
   };
 }
 
-function hasIndexedDb(): boolean {
-  return typeof window !== "undefined" && typeof window.indexedDB !== "undefined";
+export function hasIndexedDb(): boolean {
+  return typeof globalThis !== "undefined" && typeof globalThis.indexedDB !== "undefined";
 }
 
 function openDb(): Promise<IDBDatabase | null> {
   if (!hasIndexedDb()) return Promise.resolve(null);
   return new Promise((resolve) => {
     try {
-      const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+      const req = globalThis.indexedDB.open(DB_NAME, DB_VERSION);
       req.onupgradeneeded = () => {
         const db = req.result;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
           db.createObjectStore(STORE_NAME, { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains(CHUNKS_STORE)) {
+          const chunkStore = db.createObjectStore(CHUNKS_STORE, { keyPath: "id" });
+          chunkStore.createIndex("by_job", "jobId", { unique: false });
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -119,6 +131,83 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
+
+export const chunkStorage = {
+  async putChunk(jobId: string, index: number, data: Blob): Promise<boolean> {
+    const db = await openDb();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(CHUNKS_STORE, "readwrite");
+        const rec: StoredChunkRecord = {
+          id: `${jobId}#${String(index).padStart(8, "0")}`,
+          jobId,
+          index,
+          data,
+        };
+        tx.objectStore(CHUNKS_STORE).put(rec);
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
+      } catch {
+        resolve(false);
+      }
+    });
+  },
+
+  async assembleJobBlob(jobId: string, mimeType: string): Promise<Blob | null> {
+    const db = await openDb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction(CHUNKS_STORE, "readonly");
+        const index = tx.objectStore(CHUNKS_STORE).index("by_job");
+        const req = index.getAll(jobId);
+        req.onsuccess = () => {
+          const rows = Array.isArray(req.result) ? (req.result as StoredChunkRecord[]) : [];
+          if (!rows.length) {
+            resolve(null);
+            return;
+          }
+          rows.sort((a, b) => a.index - b.index);
+          resolve(
+            new Blob(
+              rows.map((r) => r.data),
+              { type: mimeType },
+            ),
+          );
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  },
+
+  async clearJobChunks(jobId: string): Promise<void> {
+    const db = await openDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(CHUNKS_STORE, "readwrite");
+        const store = tx.objectStore(CHUNKS_STORE);
+        const index = store.index("by_job");
+        const req = index.getAllKeys(jobId);
+        req.onsuccess = () => {
+          const keys = Array.isArray(req.result) ? req.result : [];
+          for (const key of keys) {
+            store.delete(key);
+          }
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  },
+};
 
 export const offlineLibrary = {
   buildId(params: {

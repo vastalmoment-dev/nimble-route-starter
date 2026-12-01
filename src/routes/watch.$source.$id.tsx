@@ -1,5 +1,4 @@
 import { createFileRoute, notFound } from "@tanstack/react-router";
-import { Loader2 } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { z } from "zod";
 import type { Source } from "@/lib/catalog/types";
@@ -10,17 +9,26 @@ const LazyWatchPage = lazy(() =>
   import("@/components/player/WatchPage").then((m) => ({ default: m.WatchPage })),
 );
 
+function WatchRouteSkeleton() {
+  return (
+    <div
+      data-testid="watch-route-skeleton"
+      className="fixed inset-0 z-50 flex flex-col bg-scrim px-3 py-4 sm:px-6"
+    >
+      <div className="mb-3 flex h-10 items-center justify-between gap-3">
+        <div className="h-9 w-44 rounded-full skeleton-shimmer" />
+        <div className="h-9 w-28 rounded-full skeleton-shimmer" />
+      </div>
+      <div className="mx-auto aspect-video w-full max-w-6xl overflow-hidden rounded-xl border border-foreground/10 skeleton-shimmer" />
+    </div>
+  );
+}
+
 function WatchRoutePage() {
   const { source, id } = Route.useParams();
   const search = Route.useSearch();
   return (
-    <Suspense
-      fallback={
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-scrim">
-          <Loader2 className="size-12 animate-spin text-cerulean" />
-        </div>
-      }
-    >
+    <Suspense fallback={<WatchRouteSkeleton />}>
       <LazyWatchPage
         source={source as Source}
         id={id}

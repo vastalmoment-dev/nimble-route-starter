@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { toast } from "sonner";
+import { t as translate } from "@/lib/i18n";
 import { siteLanguage } from "@/lib/i18n/language";
 import { resolveStream, type ResolvedStream, type StreamRequest } from "@/lib/stream/resolver";
 import { downloadStream, safeFilename } from "./downloader";
@@ -14,12 +16,24 @@ export interface DownloadJob {
   status: DownloadStatus;
   progress: number;
   error?: string;
+  throttled?: boolean;
+  retrying?: boolean;
+}
+
+export type DownloadRequest = StreamRequest & { poster?: string | null };
+
+interface QueuedTask {
+  id: string;
+  req: DownloadRequest;
+  resolve: () => void;
 }
 
 let jobs: DownloadJob[] = [];
 const controllers = new Map<string, AbortController>();
 const cancelledQueued = new Set<string>();
 const requestsById = new Map<string, DownloadRequest>();
+const pendingQueue: QueuedTask[] = [];
+let activeRunning = false;
 const listeners = new Set<() => void>();
 
 const emit = () => listeners.forEach((l) => l());
@@ -27,6 +41,17 @@ const update = (id: string, patch: Partial<DownloadJob>) => {
   jobs = jobs.map((j) => (j.id === id ? { ...j, ...patch } : j));
   emit();
 };
+
+function notifyToast(kind: "info" | "success" | "warning", message: string) {
+  if (typeof document === "undefined") return;
+  try {
+    if (kind === "success") toast.success(message, { duration: 2800 });
+    else if (kind === "warning") toast.warning(message, { duration: 3000 });
+    else toast.info(message, { duration: 2400 });
+  } catch {
+    /* ignore in headless environments */
+  }
+}
 
 function buildJobMeta(req: StreamRequest) {
   const audio = req.audio ?? "sub";
@@ -58,23 +83,26 @@ function buildJobMeta(req: StreamRequest) {
   return { id, offlineId, title, audio, lang, includeSubs, seasonTag, isMovie, isAnime };
 }
 
-async function runDownload(req: StreamRequest & { poster?: string | null }) {
+async function runDownload(req: DownloadRequest) {
   const { id, offlineId, title, audio, lang, includeSubs, seasonTag, isMovie, isAnime } =
     buildJobMeta(req);
   requestsById.set(id, req);
   if (cancelledQueued.delete(id)) {
-    update(id, { status: "cancelled" });
+    update(id, { status: "cancelled", throttled: false, retrying: false });
     return;
   }
   const existing = jobs.find((j) => j.id === id);
   if (existing && (existing.status === "downloading" || existing.status === "resolving")) return;
   jobs = [
-    { id, offlineId, title, status: "resolving", progress: 0 },
+    { id, offlineId, title, status: "resolving", progress: 0, throttled: false, retrying: false },
     ...jobs.filter((j) => j.id !== id),
   ];
   emit();
+
   const controller = new AbortController();
   controllers.set(id, controller);
+  let notifiedRetry = false;
+
   try {
     const pref = req.preferredStream;
     let stream: ResolvedStream = pref?.url
@@ -130,7 +158,7 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
       }
     }
 
-    update(id, { status: "downloading" });
+    update(id, { status: "downloading", retrying: false });
     const filePart = isMovie ? "Movie" : `${seasonTag ? `${seasonTag}_` : ""}E${req.episode}`;
     const filename = safeFilename(
       `${req.title}_${filePart}${isAnime ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
@@ -153,14 +181,26 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
     for (const candidate of candidates) {
       if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
       try {
-        update(id, { progress: 0 });
+        update(id, { progress: 0, retrying: false });
         downloaded = await downloadStream(candidate, {
+          jobId: id,
           filename,
           includeSubtitles: includeSubs,
           audio,
           lang,
           signal: controller.signal,
-          onProgress: (p) => update(id, { progress: p }),
+          onProgress: (p) => update(id, { progress: p, retrying: false }),
+          onThrottleChange: (throttled) => update(id, { throttled }),
+          onRetry: () => {
+            update(id, { retrying: true });
+            if (!notifiedRetry) {
+              notifiedRetry = true;
+              notifyToast(
+                "warning",
+                translate(siteLanguage.get(), "downloads.retryToast").replace("{title}", title),
+              );
+            }
+          },
         });
         break;
       } catch (err) {
@@ -176,14 +216,19 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
           lang,
           isAnime,
         });
-        update(id, { progress: 0 });
+        update(id, { progress: 0, retrying: false });
         downloaded = await downloadStream(freshStream, {
+          jobId: id,
           filename,
           includeSubtitles: includeSubs,
           audio,
           lang,
           signal: controller.signal,
-          onProgress: (p) => update(id, { progress: p }),
+          onProgress: (p) => update(id, { progress: p, retrying: false }),
+          onThrottleChange: (throttled) => update(id, { throttled }),
+          onRetry: () => {
+            update(id, { retrying: true });
+          },
         });
       } catch (err) {
         if (controller.signal.aborted) throw err;
@@ -214,20 +259,80 @@ async function runDownload(req: StreamRequest & { poster?: string | null }) {
         subtitleVtt: downloaded.subtitleVtt,
       })
       .catch(() => false);
-    update(id, { status: "done", progress: 1, offlineId });
+    update(id, { status: "done", progress: 1, offlineId, throttled: false, retrying: false });
+    notifyToast(
+      "success",
+      translate(siteLanguage.get(), "downloads.doneToast").replace("{title}", title),
+    );
   } catch (error) {
-    if (controller.signal.aborted) update(id, { status: "cancelled" });
-    else
+    if (controller.signal.aborted) {
+      update(id, { status: "cancelled", throttled: false, retrying: false });
+    } else {
       update(id, {
         status: "error",
+        throttled: false,
+        retrying: false,
         error: error instanceof Error ? error.message : "Download failed",
       });
+    }
   } finally {
     controllers.delete(id);
   }
 }
 
-export type DownloadRequest = StreamRequest & { poster?: string | null };
+async function drainQueue(): Promise<void> {
+  if (activeRunning) return;
+  activeRunning = true;
+  try {
+    while (pendingQueue.length > 0) {
+      const task = pendingQueue.shift()!;
+      try {
+        await runDownload(task.req);
+      } finally {
+        task.resolve();
+      }
+    }
+  } finally {
+    activeRunning = false;
+  }
+}
+
+function enqueueRequest(req: DownloadRequest): Promise<void> {
+  const { id, offlineId, title } = buildJobMeta(req);
+  requestsById.set(id, req);
+
+  const existing = jobs.find((j) => j.id === id);
+  if (
+    existing &&
+    (existing.status === "queued" ||
+      existing.status === "resolving" ||
+      existing.status === "downloading")
+  ) {
+    return Promise.resolve();
+  }
+  if (pendingQueue.some((t) => t.id === id)) {
+    return Promise.resolve();
+  }
+
+  cancelledQueued.delete(id);
+  jobs = [
+    { id, offlineId, title, status: "queued", progress: 0, throttled: false, retrying: false },
+    ...jobs.filter((j) => j.id !== id),
+  ];
+  emit();
+
+  if (activeRunning || pendingQueue.length > 0) {
+    notifyToast(
+      "info",
+      translate(siteLanguage.get(), "downloads.startedToast").replace("{title}", title),
+    );
+  }
+
+  return new Promise<void>((resolve) => {
+    pendingQueue.push({ id, req, resolve });
+    void drainQueue();
+  });
+}
 
 export const downloads = {
   subscribe(fn: () => void) {
@@ -236,51 +341,20 @@ export const downloads = {
   },
   snapshot: () => jobs,
   async start(req: DownloadRequest) {
-    await runDownload(req);
+    await enqueueRequest(req);
   },
-  async startBatch(requests: DownloadRequest[], concurrency = 2) {
+  async startBatch(requests: DownloadRequest[], _concurrency = 1) {
     if (!requests.length) return;
-    const uniqueReqs: DownloadRequest[] = [];
-    const queuedEntries: DownloadJob[] = [];
-    const seenIds = new Set<string>();
-
+    const promises: Promise<void>[] = [];
     for (const req of requests) {
-      const { id, offlineId, title } = buildJobMeta(req);
-      requestsById.set(id, req);
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
-      const existing = jobs.find((j) => j.id === id);
-      if (
-        existing &&
-        (existing.status === "queued" ||
-          existing.status === "resolving" ||
-          existing.status === "downloading")
-      ) {
-        continue;
-      }
-      cancelledQueued.delete(id);
-      uniqueReqs.push(req);
-      queuedEntries.push({ id, offlineId, title, status: "queued", progress: 0 });
+      promises.push(enqueueRequest(req));
     }
-
-    if (!uniqueReqs.length) return;
-    jobs = [...queuedEntries, ...jobs.filter((j) => !seenIds.has(j.id))];
-    emit();
-
-    let cursor = 0;
-    const workerCount = Math.min(Math.max(1, concurrency), uniqueReqs.length);
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (cursor < uniqueReqs.length) {
-        const idx = cursor++;
-        await runDownload(uniqueReqs[idx]!);
-      }
-    });
-    await Promise.all(workers);
+    await Promise.all(promises);
   },
   retry(id: string) {
     const req = requestsById.get(id);
     if (!req) return;
-    void runDownload(req);
+    void enqueueRequest(req);
   },
   cancel(id: string) {
     const active = controllers.get(id);
@@ -288,10 +362,18 @@ export const downloads = {
       active.abort();
       return;
     }
+    const queueIdx = pendingQueue.findIndex((t) => t.id === id);
+    if (queueIdx >= 0) {
+      const [removed] = pendingQueue.splice(queueIdx, 1);
+      cancelledQueued.add(id);
+      update(id, { status: "cancelled", throttled: false, retrying: false });
+      removed?.resolve();
+      return;
+    }
     const job = jobs.find((j) => j.id === id);
     if (job?.status === "queued") {
       cancelledQueued.add(id);
-      update(id, { status: "cancelled" });
+      update(id, { status: "cancelled", throttled: false, retrying: false });
     }
   },
   dismiss(id: string) {

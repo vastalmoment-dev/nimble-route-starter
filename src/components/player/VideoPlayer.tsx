@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useT, type SiteLanguage } from "@/lib/i18n";
+import { computeBufferAheadSeconds, playbackBufferMonitor } from "@/lib/player/buffer-monitor";
 import {
   exitLandscapeFullscreen,
   getFullscreenElement,
@@ -38,6 +39,16 @@ import { cn } from "@/lib/utils";
 
 export const PRIMARY_SERVER_TIMEOUT_MS = 16_000;
 
+export interface PlayerLiveState {
+  playing: boolean;
+  waiting: boolean;
+  currentTime: number;
+  duration: number;
+  bufferedEnd: number;
+  bufferAheadSeconds: number;
+  pipActive: boolean;
+}
+
 export interface VideoPlayerProps {
   stream: ResolvedStream;
   title: string;
@@ -45,6 +56,7 @@ export interface VideoPlayerProps {
   poster?: string | null | undefined;
   initialTime?: number | undefined;
   onTimeProgress?: ((currentTime: number, duration: number) => void) | undefined;
+  onPlaybackState?: ((snapshot: PlayerLiveState) => void) | undefined;
   onBack: () => void;
   onPrev?: (() => void) | null | undefined;
   onNext?: (() => void) | null | undefined;
@@ -64,6 +76,14 @@ export interface VideoPlayerProps {
   preferredAudioLang?: "en" | "fr" | "ja" | undefined;
   /** Hide the internal overlay top bar when WatchPage renders an external header. */
   hideTopBar?: boolean | undefined;
+  /** Feed items set active=false (preload="metadata"); active playback immediately switches to preload="auto". */
+  active?: boolean | undefined;
+  /** Explicit override for HTMLVideoElement preload attribute. */
+  preload?: "none" | "metadata" | "auto" | undefined;
+  /** Compact mode strips full overlay controls when docked in MiniPlayerBar. */
+  compact?: boolean | undefined;
+  /** Optional ref callback to expose underlying HTMLVideoElement for mini-player controls & PiP. */
+  videoElementRef?: ((el: HTMLVideoElement | null) => void) | undefined;
 }
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -219,6 +239,7 @@ export default function VideoPlayer({
   poster,
   initialTime = 0,
   onTimeProgress,
+  onPlaybackState,
   onBack,
   onPrev,
   onNext,
@@ -232,6 +253,10 @@ export default function VideoPlayer({
   preferSubtitles = true,
   preferredAudioLang,
   hideTopBar = false,
+  active = true,
+  preload,
+  compact = false,
+  videoElementRef,
 }: VideoPlayerProps) {
   const { lang, t } = useT();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -242,12 +267,18 @@ export default function VideoPlayer({
   const resumeOverrideRef = useRef<number | null>(null);
   const initialTimeRef = useRef(initialTime);
   const onProgressRef = useRef(onTimeProgress);
+  const onPlaybackStateRef = useRef(onPlaybackState);
   const onSelectSourceRef = useRef(onSelectSourceIndex);
+  const videoElementCallbackRef = useRef(videoElementRef);
   const lastReportRef = useRef(0);
 
   initialTimeRef.current = initialTime;
   onProgressRef.current = onTimeProgress;
+  onPlaybackStateRef.current = onPlaybackState;
   onSelectSourceRef.current = onSelectSourceIndex;
+  videoElementCallbackRef.current = videoElementRef;
+
+  const effectivePreload: "none" | "metadata" | "auto" = preload ?? (active ? "auto" : "metadata");
 
   const sourcesSignature = JSON.stringify(
     stream.sources?.length
@@ -291,7 +322,9 @@ export default function VideoPlayer({
   const activeType = currentSource.type;
 
   const [playing, setPlaying] = useState(false);
-  const [waiting, setWaiting] = useState(true);
+  const [waiting, setWaiting] = useState(active);
+  const [hasFirstFrame, setHasFirstFrame] = useState(false);
+  const [pipActive, setPipActive] = useState(false);
   const [current, setCurrent] = useState(initialTime > 0 ? initialTime : 0);
   const [duration, setDuration] = useState(0);
   const [buffered, setBuffered] = useState(0);
@@ -325,6 +358,51 @@ export default function VideoPlayer({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [osdMessage, setOsdMessage] = useState<string | null>(null);
   const osdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const reportBufferAndState = useCallback(
+    (
+      v: HTMLVideoElement | null,
+      overrides?: { playing?: boolean; waiting?: boolean; pipActive?: boolean },
+    ) => {
+      if (!v) return;
+      const isPlaying = overrides?.playing ?? !v.paused;
+      const isWaiting = overrides?.waiting ?? false;
+      const isPip =
+        overrides?.pipActive ??
+        Boolean(typeof document !== "undefined" && document.pictureInPictureElement === v);
+      const { bufferedEnd, bufferAheadSeconds } = computeBufferAheadSeconds(
+        v.buffered,
+        v.currentTime,
+      );
+      playbackBufferMonitor.report({
+        active: Boolean(active),
+        playing: isPlaying,
+        waiting: isWaiting,
+        currentTime: v.currentTime || 0,
+        bufferedEnd,
+        bufferAheadSeconds,
+      });
+      onPlaybackStateRef.current?.({
+        playing: isPlaying,
+        waiting: isWaiting,
+        currentTime: v.currentTime || 0,
+        duration: Number.isFinite(v.duration) ? v.duration : 0,
+        bufferedEnd,
+        bufferAheadSeconds,
+        pipActive: isPip,
+      });
+    },
+    [active],
+  );
+
+  useEffect(() => {
+    const el = videoRef.current;
+    videoElementCallbackRef.current?.(el);
+    return () => {
+      videoElementCallbackRef.current?.(null);
+      playbackBufferMonitor.reset();
+    };
+  }, []);
 
   const announce = useCallback((msg: string) => {
     setOsdMessage(msg);
@@ -590,7 +668,8 @@ export default function VideoPlayer({
     const video = videoRef.current;
     if (!video) return;
     setError(null);
-    setWaiting(true);
+    setHasFirstFrame(false);
+    setWaiting(active);
     setLevels([]);
     setLevel(-1);
     setAudioTracks([]);
@@ -600,6 +679,22 @@ export default function VideoPlayer({
     userPausedRef.current = false;
     preRacedOffsetRef.current = null;
     fallbackAttemptKeyRef.current = null;
+
+    if (!active) {
+      if (activeType !== "hls") {
+        video.src = activeUrl;
+      }
+      playbackBufferMonitor.report({
+        active: false,
+        playing: false,
+        waiting: false,
+        bufferAheadSeconds: 0,
+      });
+      return () => {
+        video.removeAttribute("src");
+      };
+    }
+
     const myRaceSeq = ++raceSeqRef.current;
 
     let disposed = false;
@@ -659,14 +754,23 @@ export default function VideoPlayer({
       hasStarted = true;
       networkRetries = 0;
       mediaRetries = 0;
+      setHasFirstFrame(true);
       clearStartupWatchers();
       setSwitchingMessage(null);
     };
 
     const onLoadedMetadata = () => {
+      if (video.readyState >= 2) {
+        setHasFirstFrame(true);
+      }
       if (video.readyState >= 3) {
         markPlayable();
       }
+    };
+
+    const onLoadedData = () => {
+      setHasFirstFrame(true);
+      setWaiting(false);
     };
 
     const onVideoPlayIntent = () => {
@@ -684,11 +788,23 @@ export default function VideoPlayer({
       }
     };
 
+    const onEnterPip = () => {
+      setPipActive(true);
+      reportBufferAndState(video, { pipActive: true });
+    };
+    const onLeavePip = () => {
+      setPipActive(false);
+      reportBufferAndState(video, { pipActive: false });
+    };
+
     video.addEventListener("loadedmetadata", onLoadedMetadata);
+    video.addEventListener("loadeddata", onLoadedData);
     video.addEventListener("canplay", markPlayable);
     video.addEventListener("playing", markPlayable);
     video.addEventListener("play", onVideoPlayIntent);
     video.addEventListener("pause", onVideoPauseIntent);
+    video.addEventListener("enterpictureinpicture", onEnterPip);
+    video.addEventListener("leavepictureinpicture", onLeavePip);
 
     const startTarget = resumeOverrideRef.current ?? initialTimeRef.current;
 
@@ -717,7 +833,19 @@ export default function VideoPlayer({
     if (activeType === "hls" && Hls.isSupported()) {
       const hls = new Hls({
         enableWorker: false,
-        backBufferLength: 60,
+        startLevel: 0,
+        abrEwmaDefaultEstimate: 500_000,
+        abrEwmaFastLive: 2.0,
+        abrEwmaSlowLive: 6.0,
+        abrEwmaFastVoD: 2.0,
+        abrEwmaSlowVoD: 6.0,
+        abrBandWidthUpFactor: 0.8,
+        startFragPrefetch: true,
+        lowLatencyMode: false,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 45,
+        maxBufferHole: 0.5,
+        backBufferLength: 30,
         startPosition: startTarget > 0.5 ? startTarget : -1,
       });
       hlsRef.current = hls;
@@ -743,6 +871,7 @@ export default function VideoPlayer({
       hls.on(Hls.Events.FRAG_BUFFERED, () => {
         networkRetries = 0;
         mediaRetries = 0;
+        reportBufferAndState(video);
       });
       hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, () => {
         syncHlsAudioTracks(hls);
@@ -785,10 +914,13 @@ export default function VideoPlayer({
         if (retryTimer) clearTimeout(retryTimer);
         clearStartupWatchers();
         video.removeEventListener("loadedmetadata", onLoadedMetadata);
+        video.removeEventListener("loadeddata", onLoadedData);
         video.removeEventListener("canplay", markPlayable);
         video.removeEventListener("playing", markPlayable);
         video.removeEventListener("play", onVideoPlayIntent);
         video.removeEventListener("pause", onVideoPauseIntent);
+        video.removeEventListener("enterpictureinpicture", onEnterPip);
+        video.removeEventListener("leavepictureinpicture", onLeavePip);
         if (video.currentTime > 0) {
           onProgressRef.current?.(video.currentTime, video.duration || 0);
         }
@@ -800,10 +932,13 @@ export default function VideoPlayer({
     if (activeType === "hls" && !video.canPlayType("application/vnd.apple.mpegurl")) {
       clearStartupWatchers();
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
+      video.removeEventListener("loadeddata", onLoadedData);
       video.removeEventListener("canplay", markPlayable);
       video.removeEventListener("playing", markPlayable);
       video.removeEventListener("play", onVideoPlayIntent);
       video.removeEventListener("pause", onVideoPauseIntent);
+      video.removeEventListener("enterpictureinpicture", onEnterPip);
+      video.removeEventListener("leavepictureinpicture", onLeavePip);
       triggerFallbackRef.current();
       return;
     }
@@ -823,10 +958,13 @@ export default function VideoPlayer({
       disposed = true;
       clearStartupWatchers();
       video.removeEventListener("loadedmetadata", onLoadedMetadata);
+      video.removeEventListener("loadeddata", onLoadedData);
       video.removeEventListener("canplay", markPlayable);
       video.removeEventListener("playing", markPlayable);
       video.removeEventListener("play", onVideoPlayIntent);
       video.removeEventListener("pause", onVideoPauseIntent);
+      video.removeEventListener("enterpictureinpicture", onEnterPip);
+      video.removeEventListener("leavepictureinpicture", onLeavePip);
       if (video.currentTime > 0) {
         onProgressRef.current?.(video.currentTime, video.duration || 0);
       }
@@ -838,7 +976,7 @@ export default function VideoPlayer({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeUrl, activeType, reloadNonce]);
+  }, [activeUrl, activeType, reloadNonce, active]);
 
   // Stall watchdog: if buffering stays stuck for > 16s mid-playback without user pausing or progressing, fail over cleanly.
   useEffect(() => {
@@ -1225,11 +1363,12 @@ export default function VideoPlayer({
       >
         <video
           ref={videoRef}
-          className="size-full object-contain"
+          className="relative z-[1] size-full object-contain"
           playsInline
+          preload={effectivePreload}
           {...(poster ? { poster } : {})}
-          onClick={togglePlay}
-          onDoubleClick={() => void toggleFullscreen()}
+          onClick={compact ? undefined : togglePlay}
+          onDoubleClick={compact ? undefined : () => void toggleFullscreen()}
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
             if (v.videoWidth > 0 && v.videoHeight > 0) {
@@ -1257,25 +1396,39 @@ export default function VideoPlayer({
               }
             }
             applyInitialSeek(v);
+            reportBufferAndState(v);
           }}
-          onPlay={() => {
+          onLoadedData={() => {
+            setHasFirstFrame(true);
+            setWaiting(false);
+          }}
+          onPlay={(e) => {
             setPlaying(true);
             poke();
+            reportBufferAndState(e.currentTarget, { playing: true });
           }}
           onPause={(e) => {
             setPlaying(false);
             setControlsVisible(true);
             onProgressRef.current?.(e.currentTarget.currentTime, e.currentTarget.duration || 0);
+            reportBufferAndState(e.currentTarget, { playing: false });
           }}
-          onWaiting={() => setWaiting(true)}
-          onPlaying={() => {
+          onWaiting={(e) => {
+            setWaiting(true);
+            reportBufferAndState(e.currentTarget, { waiting: true });
+          }}
+          onPlaying={(e) => {
             setWaiting(false);
+            setHasFirstFrame(true);
             setSwitchingMessage(null);
+            reportBufferAndState(e.currentTarget, { playing: true, waiting: false });
           }}
           onCanPlay={(e) => {
             setWaiting(false);
+            setHasFirstFrame(true);
             setSwitchingMessage(null);
             applyInitialSeek(e.currentTarget);
+            reportBufferAndState(e.currentTarget, { waiting: false });
           }}
           onTimeUpdate={(e) => {
             const v = e.currentTarget;
@@ -1284,7 +1437,9 @@ export default function VideoPlayer({
             setCurrent(cur);
             if (!v.paused && v.readyState >= 3) {
               setWaiting(false);
+              setHasFirstFrame(true);
             }
+            reportBufferAndState(v);
             const now = Date.now();
             if (now - lastReportRef.current >= 1500) {
               lastReportRef.current = now;
@@ -1301,11 +1456,16 @@ export default function VideoPlayer({
               setWaiting(false);
             }
             syncSubtitlesAt(v.currentTime);
+            reportBufferAndState(v);
           }}
-          onDurationChange={(e) => setDuration(e.currentTarget.duration)}
+          onDurationChange={(e) => {
+            setDuration(e.currentTarget.duration);
+            reportBufferAndState(e.currentTarget);
+          }}
           onProgress={(e) => {
             const b = e.currentTarget.buffered;
             if (b.length) setBuffered(b.end(b.length - 1));
+            reportBufferAndState(e.currentTarget);
           }}
           onVolumeChange={(e) => {
             setVolume(e.currentTarget.volume);
@@ -1314,6 +1474,7 @@ export default function VideoPlayer({
           onEnded={(e) => {
             setPlaying(false);
             setWaiting(false);
+            reportBufferAndState(e.currentTarget, { playing: false, waiting: false });
             const d = e.currentTarget.duration || 0;
             const cur = e.currentTarget.currentTime || 0;
             if (d > 5 && cur >= d - 5) {
@@ -1341,7 +1502,25 @@ export default function VideoPlayer({
           ))}
         </video>
 
-        {captionText && !error && (
+        {!hasFirstFrame && !error && (
+          <div
+            data-testid="player-poster-skeleton"
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 overflow-hidden bg-surface"
+          >
+            {poster && (
+              <img
+                src={poster}
+                alt=""
+                className="size-full scale-105 object-cover opacity-55 blur-[2px]"
+              />
+            )}
+            <div className="absolute inset-0 skeleton-shimmer opacity-40" />
+            <div className="absolute inset-0 bg-gradient-to-t from-scrim/90 via-scrim/35 to-scrim/60" />
+          </div>
+        )}
+
+        {captionText && !error && !compact && (
           <div
             data-testid="video-subtitles"
             className={cn(
@@ -1356,19 +1535,22 @@ export default function VideoPlayer({
         )}
       </div>
 
-      {(waiting || switchingMessage) && !error && (
+      {(waiting || switchingMessage) && !error && !compact && (
         <div
           role="status"
           aria-live="polite"
           data-testid="player-buffering-status"
-          className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3 px-4 text-center"
+          className="pointer-events-none absolute inset-0 z-[5] flex flex-col justify-between p-4"
         >
-          <Loader2 className="size-12 animate-spin text-cerulean" />
-          {switchingMessage && (
-            <span className="rounded-full border border-foreground/15 bg-scrim/90 px-4 py-1.5 text-xs font-semibold text-foreground shadow-card backdrop-blur-md">
-              {switchingMessage}
+          <div className="h-0.5 w-full overflow-hidden rounded-full bg-foreground/15">
+            <div className="h-full w-1/2 animate-pulse rounded-full bg-cerulean" />
+          </div>
+          <div className="mb-14 flex items-center justify-center sm:mb-20">
+            <span className="inline-flex items-center gap-2 rounded-full border border-foreground/15 bg-scrim/85 px-3.5 py-1.5 text-xs font-semibold text-foreground shadow-card backdrop-blur-md">
+              <Loader2 className="size-3.5 animate-spin text-cerulean" />
+              <span>{switchingMessage ?? t("common.loading")}</span>
             </span>
-          )}
+          </div>
         </div>
       )}
 
@@ -1410,9 +1592,16 @@ export default function VideoPlayer({
         </div>
       )}
 
-      {!playing && !waiting && !error && upNextIn === null && !endedManual && pausedOverlay}
+      {!compact &&
+        !playing &&
+        !waiting &&
+        !error &&
+        upNextIn === null &&
+        !endedManual &&
+        pausedOverlay}
 
-      {skipIntroSeconds > 0 &&
+      {!compact &&
+        skipIntroSeconds > 0 &&
         !introDismissed &&
         !error &&
         !waiting &&
@@ -1432,7 +1621,7 @@ export default function VideoPlayer({
           </button>
         )}
 
-      {osdMessage && (
+      {!compact && osdMessage && (
         <div
           role="status"
           aria-live="polite"
@@ -1443,7 +1632,7 @@ export default function VideoPlayer({
         </div>
       )}
 
-      {shortcutsOpen && (
+      {!compact && shortcutsOpen && (
         <div
           role="dialog"
           aria-label={t("player.shortcuts")}
@@ -1511,7 +1700,7 @@ export default function VideoPlayer({
         </div>
       )}
 
-      {onNext && (upNextIn !== null || endedManual) && (
+      {!compact && onNext && (upNextIn !== null || endedManual) && (
         <div
           onClick={(e) => e.stopPropagation()}
           className="absolute bottom-24 right-4 z-20 w-72 rounded-2xl border border-foreground/15 bg-popover/95 p-4 shadow-card backdrop-blur-xl sm:bottom-28 sm:right-6"
@@ -1552,7 +1741,7 @@ export default function VideoPlayer({
       )}
 
       {/* Top bar */}
-      {!hideTopBar && (
+      {!compact && !hideTopBar && (
         <div
           className={cn(
             "absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-2 bg-player-top px-3 py-2.5 transition-opacity duration-300 sm:gap-3 sm:p-6 [@media(max-height:500px)]:py-2",
@@ -1593,7 +1782,7 @@ export default function VideoPlayer({
       )}
 
       {/* Center play */}
-      {!playing && !waiting && !error && (
+      {!compact && !playing && !waiting && !error && (
         <button
           type="button"
           onClick={togglePlay}
@@ -1605,253 +1794,189 @@ export default function VideoPlayer({
       )}
 
       {/* Bottom controls */}
-      <div
-        data-testid="player-bottom-controls"
-        onClick={(e) => e.stopPropagation()}
-        className={cn(
-          "absolute inset-x-0 bottom-0 z-10 space-y-1 bg-player-bottom px-2 pb-1.5 pt-2 transition-opacity duration-300 sm:space-y-2 sm:px-6 sm:pb-4 sm:pt-16 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-2",
-          showUi ? "opacity-100" : "pointer-events-none opacity-0",
-        )}
-      >
-        <div className="group/seek relative flex h-5 items-center sm:h-6">
-          <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-foreground/20">
-            <div className="h-full rounded-full bg-foreground/25" style={{ width: `${bufPct}%` }} />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={duration || 0}
-            step={0.1}
-            value={current}
-            aria-label={t("player.seek")}
-            onChange={(e) => {
-              const next = Number(e.target.value);
-              const v = videoRef.current;
-              if (v) v.currentTime = next;
-              setCurrent(next);
-              syncSubtitlesAt(next);
-            }}
-            className="range-brand relative h-full w-full cursor-pointer"
-            style={{ "--fill": `${pct}%` } as React.CSSProperties}
-          />
-        </div>
-        <div className="flex flex-nowrap items-center justify-between gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-2 sm:overflow-visible">
-          <div className="flex items-center gap-0.5 sm:gap-1.5">
-            {onPrev && (
-              <CtrlButton
-                label={t("player.prevEpisode")}
-                shortcutHint={t("player.prevEpisode")}
-                onClick={onPrev}
-              >
-                <SkipBack />
-              </CtrlButton>
-            )}
-            <CtrlButton
-              label={playing ? t("player.pause") : t("player.play")}
-              shortcutHint={`${playing ? t("player.pause") : t("player.play")} (Space / K)`}
-              keyShortcuts="Space k"
-              onClick={togglePlay}
-            >
-              {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
-            </CtrlButton>
-            <CtrlButton
-              label={t("player.back10")}
-              shortcutHint={`${t("player.back10")} (← / J)`}
-              keyShortcuts="ArrowLeft j"
-              onClick={() => seekBy(-10)}
-            >
-              <RotateCcw />
-            </CtrlButton>
-            <CtrlButton
-              label={t("player.forward10")}
-              shortcutHint={`${t("player.forward10")} (→ / L)`}
-              keyShortcuts="ArrowRight l"
-              onClick={() => seekBy(10)}
-            >
-              <RotateCw />
-            </CtrlButton>
-            {onNext && (
-              <CtrlButton
-                label={t("player.nextEpisode")}
-                shortcutHint={`${t("player.nextEpisode")} (Shift+N)`}
-                keyShortcuts="Shift+N"
-                onClick={onNext}
-              >
-                <SkipForward />
-              </CtrlButton>
-            )}
-            {skipIntroSeconds > 0 && !introDismissed && current < 240 && (
-              <button
-                type="button"
-                aria-keyshortcuts="s"
-                title={`${t("player.skipIntro")} (S)`}
-                onClick={skipIntro}
-                className="hidden min-h-[36px] items-center gap-1 rounded-full border border-foreground/15 bg-foreground/10 px-2.5 py-1 text-xs font-medium text-foreground/90 transition hover:border-cerulean/60 hover:bg-cerulean/20 sm:inline-flex"
-              >
-                <FastForward className="size-3.5" />
-                <span>{t("player.skipIntro")}</span>
-              </button>
-            )}
-            <div className="group/vol flex items-center">
-              <CtrlButton
-                label={muted ? t("player.unmute") : t("player.mute")}
-                shortcutHint={`${muted ? t("player.unmute") : t("player.mute")} (M)`}
-                keyShortcuts="m"
-                onClick={toggleMute}
-              >
-                <VolumeIcon />
-              </CtrlButton>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={muted ? 0 : volume}
-                aria-label={t("player.volume")}
-                onChange={(e) => {
-                  const v = videoRef.current;
-                  if (!v) return;
-                  v.volume = Number(e.target.value);
-                  v.muted = v.volume === 0;
-                }}
-                className="range-brand hidden w-0 transition-all duration-300 group-hover/vol:w-24 sm:block"
-                style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
-              />
-            </div>
-            <span className="ml-0.5 text-[11px] tabular-nums text-foreground/85 sm:ml-1 sm:text-sm">
-              {formatTime(current)}{" "}
-              <span className="text-muted-foreground">/ {formatTime(duration)}</span>
-            </span>
-          </div>
-
-          <div className="ml-auto flex items-center gap-0.5 sm:gap-1.5">
-            {onNext && (
-              <button
-                type="button"
-                onClick={toggleAutoNext}
-                aria-pressed={autoNext}
-                title={t("player.autoNextTitle")}
-                className={cn(
-                  "hidden min-h-[36px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition md:inline-flex",
-                  autoNext
-                    ? "border-cerulean/50 bg-cerulean/20 text-foreground"
-                    : "border-foreground/15 bg-foreground/5 text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <span>{autoNext ? t("player.autoNextOn") : t("player.autoNextOff")}</span>
-              </button>
-            )}
-
-            {menu && (
+      {!compact && (
+        <div
+          data-testid="player-bottom-controls"
+          onClick={(e) => e.stopPropagation()}
+          className={cn(
+            "absolute inset-x-0 bottom-0 z-10 space-y-1 bg-player-bottom px-2 pb-1.5 pt-2 transition-opacity duration-300 sm:space-y-2 sm:px-6 sm:pb-4 sm:pt-16 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-2",
+            showUi ? "opacity-100" : "pointer-events-none opacity-0",
+          )}
+        >
+          <div className="group/seek relative flex h-5 items-center sm:h-6">
+            <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-foreground/20">
               <div
-                aria-hidden="true"
-                className="fixed inset-0 z-30 bg-scrim/40 sm:hidden"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMenu(null);
-                }}
+                className="h-full rounded-full bg-foreground/25"
+                style={{ width: `${bufPct}%` }}
               />
-            )}
-
-            {hasServerMenu && (
-              <div className="relative">
-                <CtrlButton
-                  label={t("player.switchServer")}
-                  shortcutHint={t("player.switchServer")}
-                  onClick={() => setMenu((m) => (m === "servers" ? null : "servers"))}
-                >
-                  <Server className={cn(menu === "servers" && "text-cerulean")} />
-                </CtrlButton>
-                {menu === "servers" && (
-                  <div
-                    role="menu"
-                    aria-label={t("player.streamServers")}
-                    className="fixed inset-x-3 bottom-24 z-40 max-h-[min(60dvh,18rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-56"
-                  >
-                    <div className="flex items-center justify-between px-2 pb-1 pt-1">
-                      <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                        {t("player.streamServers")}
-                      </p>
-                      <button
-                        type="button"
-                        aria-label={lang === "fr" ? "Fermer" : "Close"}
-                        onClick={() => setMenu(null)}
-                        className="flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground sm:hidden"
-                      >
-                        <X className="size-3.5" />
-                      </button>
-                    </div>
-                    {activeSources.map((src, idx) => (
-                      <MenuItem
-                        key={`${src.url}-${idx}`}
-                        active={idx === sourceIndex}
-                        onClick={() => switchToSource(idx)}
-                      >
-                        <span className="truncate">{src.label}</span>
-                      </MenuItem>
-                    ))}
-                    {onSwitchEmbed && (
-                      <>
-                        <div className="my-1.5 h-px bg-foreground/10" />
-                        <MenuItem
-                          active={false}
-                          onClick={() => {
-                            setMenu(null);
-                            onSwitchEmbed();
-                          }}
-                        >
-                          <span className="flex items-center gap-1.5">
-                            <MonitorPlay className="size-3.5 text-cerulean" />
-                            {t("watch.server3Embed")}
-                          </span>
-                        </MenuItem>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="hidden sm:block">
-              <CtrlButton
-                label={t("player.shortcuts")}
-                shortcutHint={`${t("player.shortcuts")} (?)`}
-                keyShortcuts="?"
-                onClick={() => setShortcutsOpen((o) => !o)}
-              >
-                <Keyboard />
-              </CtrlButton>
             </div>
-            <div className="relative">
+            <input
+              type="range"
+              min={0}
+              max={duration || 0}
+              step={0.1}
+              value={current}
+              aria-label={t("player.seek")}
+              onChange={(e) => {
+                const next = Number(e.target.value);
+                const v = videoRef.current;
+                if (v) v.currentTime = next;
+                setCurrent(next);
+                syncSubtitlesAt(next);
+              }}
+              className="range-brand relative h-full w-full cursor-pointer"
+              style={{ "--fill": `${pct}%` } as React.CSSProperties}
+            />
+          </div>
+          <div className="flex flex-nowrap items-center justify-between gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-2 sm:overflow-visible">
+            <div className="flex items-center gap-0.5 sm:gap-1.5">
+              {onPrev && (
+                <CtrlButton
+                  label={t("player.prevEpisode")}
+                  shortcutHint={t("player.prevEpisode")}
+                  onClick={onPrev}
+                >
+                  <SkipBack />
+                </CtrlButton>
+              )}
               <CtrlButton
-                label={t("player.settings")}
-                onClick={() => setMenu((m) => (m === "settings" ? null : "settings"))}
+                label={playing ? t("player.pause") : t("player.play")}
+                shortcutHint={`${playing ? t("player.pause") : t("player.play")} (Space / K)`}
+                keyShortcuts="Space k"
+                onClick={togglePlay}
               >
-                <Settings className={cn("transition", menu === "settings" && "rotate-45")} />
+                {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
               </CtrlButton>
-              {menu === "settings" && (
-                <div className="fixed inset-x-3 bottom-24 z-40 max-h-[min(65dvh,22rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-60">
-                  <div className="mb-1 flex items-center justify-between border-b border-foreground/10 px-2 pb-1.5 sm:hidden">
-                    <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                      <Settings className="size-3.5 text-cerulean" /> {t("player.settings")}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={lang === "fr" ? "Fermer" : "Close"}
-                      onClick={() => setMenu(null)}
-                      className="flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+              <CtrlButton
+                label={t("player.back10")}
+                shortcutHint={`${t("player.back10")} (← / J)`}
+                keyShortcuts="ArrowLeft j"
+                onClick={() => seekBy(-10)}
+              >
+                <RotateCcw />
+              </CtrlButton>
+              <CtrlButton
+                label={t("player.forward10")}
+                shortcutHint={`${t("player.forward10")} (→ / L)`}
+                keyShortcuts="ArrowRight l"
+                onClick={() => seekBy(10)}
+              >
+                <RotateCw />
+              </CtrlButton>
+              {onNext && (
+                <CtrlButton
+                  label={t("player.nextEpisode")}
+                  shortcutHint={`${t("player.nextEpisode")} (Shift+N)`}
+                  keyShortcuts="Shift+N"
+                  onClick={onNext}
+                >
+                  <SkipForward />
+                </CtrlButton>
+              )}
+              {skipIntroSeconds > 0 && !introDismissed && current < 240 && (
+                <button
+                  type="button"
+                  aria-keyshortcuts="s"
+                  title={`${t("player.skipIntro")} (S)`}
+                  onClick={skipIntro}
+                  className="hidden min-h-[36px] items-center gap-1 rounded-full border border-foreground/15 bg-foreground/10 px-2.5 py-1 text-xs font-medium text-foreground/90 transition hover:border-cerulean/60 hover:bg-cerulean/20 sm:inline-flex"
+                >
+                  <FastForward className="size-3.5" />
+                  <span>{t("player.skipIntro")}</span>
+                </button>
+              )}
+              <div className="group/vol flex items-center">
+                <CtrlButton
+                  label={muted ? t("player.unmute") : t("player.mute")}
+                  shortcutHint={`${muted ? t("player.unmute") : t("player.mute")} (M)`}
+                  keyShortcuts="m"
+                  onClick={toggleMute}
+                >
+                  <VolumeIcon />
+                </CtrlButton>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  value={muted ? 0 : volume}
+                  aria-label={t("player.volume")}
+                  onChange={(e) => {
+                    const v = videoRef.current;
+                    if (!v) return;
+                    v.volume = Number(e.target.value);
+                    v.muted = v.volume === 0;
+                  }}
+                  className="range-brand hidden w-0 transition-all duration-300 group-hover/vol:w-24 sm:block"
+                  style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as React.CSSProperties}
+                />
+              </div>
+              <span className="ml-0.5 text-[11px] tabular-nums text-foreground/85 sm:ml-1 sm:text-sm">
+                {formatTime(current)}{" "}
+                <span className="text-muted-foreground">/ {formatTime(duration)}</span>
+              </span>
+            </div>
+
+            <div className="ml-auto flex items-center gap-0.5 sm:gap-1.5">
+              {onNext && (
+                <button
+                  type="button"
+                  onClick={toggleAutoNext}
+                  aria-pressed={autoNext}
+                  title={t("player.autoNextTitle")}
+                  className={cn(
+                    "hidden min-h-[36px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition md:inline-flex",
+                    autoNext
+                      ? "border-cerulean/50 bg-cerulean/20 text-foreground"
+                      : "border-foreground/15 bg-foreground/5 text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <span>{autoNext ? t("player.autoNextOn") : t("player.autoNextOff")}</span>
+                </button>
+              )}
+
+              {menu && (
+                <div
+                  aria-hidden="true"
+                  className="fixed inset-0 z-30 bg-scrim/40 sm:hidden"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenu(null);
+                  }}
+                />
+              )}
+
+              {hasServerMenu && (
+                <div className="relative">
+                  <CtrlButton
+                    label={t("player.switchServer")}
+                    shortcutHint={t("player.switchServer")}
+                    onClick={() => setMenu((m) => (m === "servers" ? null : "servers"))}
+                  >
+                    <Server className={cn(menu === "servers" && "text-cerulean")} />
+                  </CtrlButton>
+                  {menu === "servers" && (
+                    <div
+                      role="menu"
+                      aria-label={t("player.streamServers")}
+                      className="fixed inset-x-3 bottom-24 z-40 max-h-[min(60dvh,18rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-56"
                     >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                  {hasServerMenu && (
-                    <>
-                      <p className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                        <Server className="size-3" /> {t("player.server")} · {currentSource.label}
-                      </p>
+                      <div className="flex items-center justify-between px-2 pb-1 pt-1">
+                        <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                          {t("player.streamServers")}
+                        </p>
+                        <button
+                          type="button"
+                          aria-label={lang === "fr" ? "Fermer" : "Close"}
+                          onClick={() => setMenu(null)}
+                          className="flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground sm:hidden"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </div>
                       {activeSources.map((src, idx) => (
                         <MenuItem
-                          key={`settings-${src.url}-${idx}`}
+                          key={`${src.url}-${idx}`}
                           active={idx === sourceIndex}
                           onClick={() => switchToSource(idx)}
                         >
@@ -1859,162 +1984,235 @@ export default function VideoPlayer({
                         </MenuItem>
                       ))}
                       {onSwitchEmbed && (
-                        <MenuItem
-                          active={false}
-                          onClick={() => {
-                            setMenu(null);
-                            onSwitchEmbed();
-                          }}
-                        >
-                          <span>{t("watch.server3Embed")}</span>
-                        </MenuItem>
-                      )}
-                      <div className="my-1.5 h-px bg-foreground/10" />
-                    </>
-                  )}
-                  {audioTracks.length > 1 && (
-                    <>
-                      <p className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                        {t("player.audioTrack")}
-                      </p>
-                      {audioTracks.map((tr) => (
-                        <MenuItem
-                          key={`audio-${tr.id}`}
-                          active={audioTrackIndex === tr.id}
-                          onClick={() => chooseAudioTrack(tr.id)}
-                        >
-                          <span className="truncate">{tr.name}</span>
-                        </MenuItem>
-                      ))}
-                      <div className="my-1.5 h-px bg-foreground/10" />
-                    </>
-                  )}
-                  {levels.length > 0 && (
-                    <>
-                      <p className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                        {t("player.quality")} · {currentQuality}
-                      </p>
-                      <MenuItem active={level === -1} onClick={() => chooseLevel(-1)}>
-                        {t("player.auto")}
-                      </MenuItem>
-                      {levels
-                        .map((l, i) => ({ l, i }))
-                        .sort((a, b) => (b.l.height || b.l.bitrate) - (a.l.height || a.l.bitrate))
-                        .map(({ l, i }) => (
-                          <MenuItem key={i} active={level === i} onClick={() => chooseLevel(i)}>
-                            {levelLabel(l)}
+                        <>
+                          <div className="my-1.5 h-px bg-foreground/10" />
+                          <MenuItem
+                            active={false}
+                            onClick={() => {
+                              setMenu(null);
+                              onSwitchEmbed();
+                            }}
+                          >
+                            <span className="flex items-center gap-1.5">
+                              <MonitorPlay className="size-3.5 text-cerulean" />
+                              {t("watch.server3Embed")}
+                            </span>
                           </MenuItem>
-                        ))}
-                      <div className="my-1.5 h-px bg-foreground/10" />
-                    </>
-                  )}
-                  {subtitles.length > 0 && (
-                    <>
-                      <p className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                        <Captions className="size-3" /> {t("player.subtitles")} (C)
-                      </p>
-                      <MenuItem active={subTrack === -1} onClick={() => setSubTrack(-1)}>
-                        {t("player.off")}
-                      </MenuItem>
-                      {subtitles.map((track, i) => (
-                        <MenuItem
-                          key={track.url}
-                          active={subTrack === i}
-                          onClick={() => setSubTrack(i)}
-                        >
-                          <span className="truncate">{track.label}</span>
-                        </MenuItem>
-                      ))}
-                      {subTrack >= 0 && (
-                        <div className="mt-1 flex items-center justify-between gap-1 px-2 py-1 text-xs">
-                          <span className="text-muted-foreground">{t("player.subtitleSync")}</span>
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSubOffset((o) => Math.round((o - 0.25) * 100) / 100)
-                              }
-                              className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-foreground/10"
-                            >
-                              -0.25s
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setSubOffset(0)}
-                              className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] tabular-nums hover:bg-foreground/10"
-                            >
-                              {subOffset === 0 ? "0s" : `${subOffset > 0 ? "+" : ""}${subOffset}s`}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setSubOffset((o) => Math.round((o + 0.25) * 100) / 100)
-                              }
-                              className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-foreground/10"
-                            >
-                              +0.25s
-                            </button>
-                          </div>
-                        </div>
+                        </>
                       )}
-                      <div className="my-1.5 h-px bg-foreground/10" />
-                    </>
+                    </div>
                   )}
-                  <p className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
-                    <Gauge className="size-3" /> {t("player.speed")}
-                  </p>
-                  <div className="grid grid-cols-3 gap-1 px-1 pb-1">
-                    {SPEEDS.map((s) => (
-                      <button
-                        key={s}
-                        type="button"
-                        onClick={() => chooseRate(s)}
-                        className={cn(
-                          "min-h-[36px] rounded-md py-1.5 text-xs transition",
-                          rate === s ? "bg-brand-gradient font-semibold" : "hover:bg-foreground/10",
-                        )}
-                      >
-                        {s}×
-                      </button>
-                    ))}
-                  </div>
-                  {onNext && (
-                    <>
-                      <div className="my-1.5 h-px bg-foreground/10" />
-                      <MenuItem active={autoNext} onClick={toggleAutoNext}>
-                        <span>{t("player.autoPlayNextMenu")}</span>
-                      </MenuItem>
-                    </>
-                  )}
-                  <div className="my-1.5 h-px bg-foreground/10" />
-                  <MenuItem
-                    active={shortcutsOpen}
-                    onClick={() => {
-                      setMenu(null);
-                      setShortcutsOpen(true);
-                    }}
-                  >
-                    <span>{t("player.shortcuts")} (?)</span>
-                  </MenuItem>
                 </div>
               )}
-            </div>
-            <div className="hidden sm:block">
+
+              <div className="hidden sm:block">
+                <CtrlButton
+                  label={t("player.shortcuts")}
+                  shortcutHint={`${t("player.shortcuts")} (?)`}
+                  keyShortcuts="?"
+                  onClick={() => setShortcutsOpen((o) => !o)}
+                >
+                  <Keyboard />
+                </CtrlButton>
+              </div>
+              <div className="relative">
+                <CtrlButton
+                  label={t("player.settings")}
+                  onClick={() => setMenu((m) => (m === "settings" ? null : "settings"))}
+                >
+                  <Settings className={cn("transition", menu === "settings" && "rotate-45")} />
+                </CtrlButton>
+                {menu === "settings" && (
+                  <div className="fixed inset-x-3 bottom-24 z-40 max-h-[min(65dvh,22rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-60">
+                    <div className="mb-1 flex items-center justify-between border-b border-foreground/10 px-2 pb-1.5 sm:hidden">
+                      <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                        <Settings className="size-3.5 text-cerulean" /> {t("player.settings")}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label={lang === "fr" ? "Fermer" : "Close"}
+                        onClick={() => setMenu(null)}
+                        className="flex size-7 items-center justify-center rounded-full text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                    {hasServerMenu && (
+                      <>
+                        <p className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                          <Server className="size-3" /> {t("player.server")} · {currentSource.label}
+                        </p>
+                        {activeSources.map((src, idx) => (
+                          <MenuItem
+                            key={`settings-${src.url}-${idx}`}
+                            active={idx === sourceIndex}
+                            onClick={() => switchToSource(idx)}
+                          >
+                            <span className="truncate">{src.label}</span>
+                          </MenuItem>
+                        ))}
+                        {onSwitchEmbed && (
+                          <MenuItem
+                            active={false}
+                            onClick={() => {
+                              setMenu(null);
+                              onSwitchEmbed();
+                            }}
+                          >
+                            <span>{t("watch.server3Embed")}</span>
+                          </MenuItem>
+                        )}
+                        <div className="my-1.5 h-px bg-foreground/10" />
+                      </>
+                    )}
+                    {audioTracks.length > 1 && (
+                      <>
+                        <p className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                          {t("player.audioTrack")}
+                        </p>
+                        {audioTracks.map((tr) => (
+                          <MenuItem
+                            key={`audio-${tr.id}`}
+                            active={audioTrackIndex === tr.id}
+                            onClick={() => chooseAudioTrack(tr.id)}
+                          >
+                            <span className="truncate">{tr.name}</span>
+                          </MenuItem>
+                        ))}
+                        <div className="my-1.5 h-px bg-foreground/10" />
+                      </>
+                    )}
+                    {levels.length > 0 && (
+                      <>
+                        <p className="px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                          {t("player.quality")} · {currentQuality}
+                        </p>
+                        <MenuItem active={level === -1} onClick={() => chooseLevel(-1)}>
+                          {t("player.auto")}
+                        </MenuItem>
+                        {levels
+                          .map((l, i) => ({ l, i }))
+                          .sort((a, b) => (b.l.height || b.l.bitrate) - (a.l.height || a.l.bitrate))
+                          .map(({ l, i }) => (
+                            <MenuItem key={i} active={level === i} onClick={() => chooseLevel(i)}>
+                              {levelLabel(l)}
+                            </MenuItem>
+                          ))}
+                        <div className="my-1.5 h-px bg-foreground/10" />
+                      </>
+                    )}
+                    {subtitles.length > 0 && (
+                      <>
+                        <p className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                          <Captions className="size-3" /> {t("player.subtitles")} (C)
+                        </p>
+                        <MenuItem active={subTrack === -1} onClick={() => setSubTrack(-1)}>
+                          {t("player.off")}
+                        </MenuItem>
+                        {subtitles.map((track, i) => (
+                          <MenuItem
+                            key={track.url}
+                            active={subTrack === i}
+                            onClick={() => setSubTrack(i)}
+                          >
+                            <span className="truncate">{track.label}</span>
+                          </MenuItem>
+                        ))}
+                        {subTrack >= 0 && (
+                          <div className="mt-1 flex items-center justify-between gap-1 px-2 py-1 text-xs">
+                            <span className="text-muted-foreground">
+                              {t("player.subtitleSync")}
+                            </span>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSubOffset((o) => Math.round((o - 0.25) * 100) / 100)
+                                }
+                                className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-foreground/10"
+                              >
+                                -0.25s
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSubOffset(0)}
+                                className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] tabular-nums hover:bg-foreground/10"
+                              >
+                                {subOffset === 0
+                                  ? "0s"
+                                  : `${subOffset > 0 ? "+" : ""}${subOffset}s`}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setSubOffset((o) => Math.round((o + 0.25) * 100) / 100)
+                                }
+                                className="min-h-[32px] rounded border border-foreground/15 px-1.5 py-0.5 text-[11px] font-semibold hover:bg-foreground/10"
+                              >
+                                +0.25s
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        <div className="my-1.5 h-px bg-foreground/10" />
+                      </>
+                    )}
+                    <p className="flex items-center gap-1.5 px-2 pb-1 pt-1 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+                      <Gauge className="size-3" /> {t("player.speed")}
+                    </p>
+                    <div className="grid grid-cols-3 gap-1 px-1 pb-1">
+                      {SPEEDS.map((s) => (
+                        <button
+                          key={s}
+                          type="button"
+                          onClick={() => chooseRate(s)}
+                          className={cn(
+                            "min-h-[36px] rounded-md py-1.5 text-xs transition",
+                            rate === s
+                              ? "bg-brand-gradient font-semibold"
+                              : "hover:bg-foreground/10",
+                          )}
+                        >
+                          {s}×
+                        </button>
+                      ))}
+                    </div>
+                    {onNext && (
+                      <>
+                        <div className="my-1.5 h-px bg-foreground/10" />
+                        <MenuItem active={autoNext} onClick={toggleAutoNext}>
+                          <span>{t("player.autoPlayNextMenu")}</span>
+                        </MenuItem>
+                      </>
+                    )}
+                    <div className="my-1.5 h-px bg-foreground/10" />
+                    <MenuItem
+                      active={shortcutsOpen}
+                      onClick={() => {
+                        setMenu(null);
+                        setShortcutsOpen(true);
+                      }}
+                    >
+                      <span>{t("player.shortcuts")} (?)</span>
+                    </MenuItem>
+                  </div>
+                )}
+              </div>
               <CtrlButton label={t("player.pip")} onClick={() => void togglePip()}>
-                <PictureInPicture2 />
+                <PictureInPicture2 className={cn(pipActive && "text-cerulean")} />
+              </CtrlButton>
+              <CtrlButton
+                label={fullscreen ? t("player.exitFullScreen") : t("player.fullScreen")}
+                shortcutHint={`${fullscreen ? t("player.exitFullScreen") : t("player.fullScreen")} (F)`}
+                keyShortcuts="f"
+                onClick={() => void toggleFullscreen()}
+              >
+                {fullscreen ? <Minimize /> : <Maximize />}
               </CtrlButton>
             </div>
-            <CtrlButton
-              label={fullscreen ? t("player.exitFullScreen") : t("player.fullScreen")}
-              shortcutHint={`${fullscreen ? t("player.exitFullScreen") : t("player.fullScreen")} (F)`}
-              keyShortcuts="f"
-              onClick={() => void toggleFullscreen()}
-            >
-              {fullscreen ? <Minimize /> : <Maximize />}
-            </CtrlButton>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

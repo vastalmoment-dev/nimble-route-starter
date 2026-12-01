@@ -69,4 +69,16 @@ describe("Isolated ChristmasTheme holiday overlay", () => {
     expect(screen.queryByTestId("christmas-tree-badge")).toBeNull();
     expect(screen.queryByTestId("christmas-snow")).toBeNull();
   });
+
+  it("stops falling snow while watching a show and resumes falling after leaving the show", () => {
+    window.sessionStorage.setItem("shadow:christmas-welcome-played", "1");
+    const { rerender } = render(<ChristmasTheme pauseSnow={false} />);
+    expect(screen.getByTestId("christmas-snow")).toBeTruthy();
+
+    rerender(<ChristmasTheme pauseSnow={true} />);
+    expect(screen.queryByTestId("christmas-snow")).toBeNull();
+
+    rerender(<ChristmasTheme pauseSnow={false} />);
+    expect(screen.getByTestId("christmas-snow")).toBeTruthy();
+  });
 });

@@ -1,11 +1,14 @@
+import { QueryClientContext } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Bookmark, BookmarkCheck, Play, Star, X } from "lucide-react";
+import { useContext } from "react";
 import { isAnimeItem } from "@/lib/catalog/anime-bridge";
 import type { MediaItem } from "@/lib/catalog/types";
 import { useT } from "@/lib/i18n";
 import { preloadChunk } from "@/lib/preload-chunks";
 import { playbackProgress, useShowProgress } from "@/lib/player/progress";
 import { resolvePreferredAnimeAudio, useUserSettings } from "@/lib/settings/store";
+import { preconnectMediaOriginsForItem, prefetchPlayIntentMetadata } from "@/lib/stream/preconnect";
 import { useIsInWatchlist, watchlist } from "@/lib/watchlist/store";
 import { cn } from "@/lib/utils";
 import { DownloadButton } from "./DownloadButton";
@@ -32,6 +35,7 @@ export function MediaCard({
   onRemove?: ((item: MediaItem) => void) | undefined;
 }) {
   const { lang, t } = useT();
+  const queryClient = useContext(QueryClientContext);
   const { open } = useMediaModal();
   const saved = useIsInWatchlist(item.key);
   const { last, progressPct } = useShowProgress(item.source, item.id);
@@ -74,11 +78,43 @@ export function MediaCard({
       ? { audio: preferredAnimeAudio }
       : {};
 
+  const warmCard = () => {
+    preloadChunk("/watch");
+    preconnectMediaOriginsForItem(item);
+  };
+
+  const warmPlayStream = () => {
+    prefetchPlayIntentMetadata({
+      item,
+      queryClient,
+      lang,
+      season: item.mediaType === "movie" ? 1 : playSeason,
+      episode: item.mediaType === "movie" ? 1 : playEp,
+      audio: preferredAnimeAudio,
+      includeStream: true,
+    });
+  };
+
   return (
-    <div className={cn("group/card relative shrink-0", className)}>
+    <div
+      className={cn("group/card relative shrink-0", className)}
+      onMouseEnter={warmCard}
+      onTouchStart={warmCard}
+    >
       <button
         type="button"
         onClick={() => open(item)}
+        onPointerDown={() =>
+          prefetchPlayIntentMetadata({
+            item,
+            queryClient,
+            lang,
+            season: item.mediaType === "movie" ? 1 : playSeason,
+            episode: item.mediaType === "movie" ? 1 : playEp,
+            audio: preferredAnimeAudio,
+            includeStream: false,
+          })
+        }
         className="relative block aspect-[2/3] w-full overflow-hidden rounded-lg bg-surface text-left shadow-card ring-1 ring-foreground/5 transition duration-300 ease-out group-hover/card:-translate-y-1 group-hover/card:shadow-glow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         aria-label={lang === "fr" ? `${item.title} — plus d'infos` : `${item.title} — more info`}
       >
@@ -187,8 +223,10 @@ export function MediaCard({
             item,
           });
         }}
-        onMouseEnter={() => preloadChunk("/watch")}
-        onFocus={() => preloadChunk("/watch")}
+        onMouseEnter={warmPlayStream}
+        onFocus={warmPlayStream}
+        onPointerDown={warmPlayStream}
+        onTouchStart={warmPlayStream}
         aria-label={
           last
             ? lang === "fr"

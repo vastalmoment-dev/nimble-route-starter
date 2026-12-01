@@ -158,7 +158,11 @@ export function DownloadsTray() {
                     {job.status === "queued" && t("downloads.queued")}
                     {job.status === "resolving" && t("downloads.resolving")}
                     {job.status === "downloading" &&
-                      `${t("downloads.saving")} · ${Math.round(job.progress * 100)}%`}
+                      (job.throttled
+                        ? `${t("downloads.throttled")} · ${Math.round(job.progress * 100)}%`
+                        : job.retrying
+                          ? `${t("downloads.retrying")} · ${Math.round(job.progress * 100)}%`
+                          : `${t("downloads.saving")} · ${Math.round(job.progress * 100)}%`)}
                     {job.status === "done" && (
                       <Link
                         to="/watchlist"

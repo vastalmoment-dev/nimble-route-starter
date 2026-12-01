@@ -163,7 +163,7 @@ function FestiveTreeSvg() {
  * Delete `/src/components/holiday/` and its single mount inside `src/routes/__root.tsx`
  * after December to cleanly remove every holiday asset, CSS keyframe, and behavior.
  */
-export function ChristmasTheme() {
+export function ChristmasTheme({ pauseSnow = false }: { pauseSnow?: boolean } = {}) {
   const [mounted, setMounted] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [showWelcome, setShowWelcome] = useState(false);
@@ -249,30 +249,32 @@ export function ChristmasTheme() {
 
   return (
     <>
-      {/* Subtle GPU-accelerated falling snow dots — strictly pointer-events-none */}
-      <div
-        data-testid="christmas-snow"
-        aria-hidden="true"
-        className="christmas-snow-container pointer-events-none"
-      >
-        {SNOW_DOTS.map((dot, idx) => (
-          <span
-            key={idx}
-            className="christmas-snowflake"
-            style={
-              {
-                left: `${dot.left}%`,
-                width: `${dot.size}px`,
-                height: `${dot.size}px`,
-                "--snow-duration": `${dot.duration}s`,
-                "--snow-delay": `${dot.delay}s`,
-                "--snow-drift": `${dot.drift}px`,
-                "--snow-opacity": dot.opacity,
-              } as CSSProperties
-            }
-          />
-        ))}
-      </div>
+      {/* Subtle GPU-accelerated falling snow dots — strictly pointer-events-none, paused while watching */}
+      {!pauseSnow && (
+        <div
+          data-testid="christmas-snow"
+          aria-hidden="true"
+          className="christmas-snow-container pointer-events-none"
+        >
+          {SNOW_DOTS.map((dot, idx) => (
+            <span
+              key={idx}
+              className="christmas-snowflake"
+              style={
+                {
+                  left: `${dot.left}%`,
+                  width: `${dot.size}px`,
+                  height: `${dot.size}px`,
+                  "--snow-duration": `${dot.duration}s`,
+                  "--snow-delay": `${dot.delay}s`,
+                  "--snow-drift": `${dot.drift}px`,
+                  "--snow-opacity": dot.opacity,
+                } as CSSProperties
+              }
+            />
+          ))}
+        </div>
+      )}
 
       {/* Once-per-session Santa & Sleigh welcome flight + glowing Merry Christmas message */}
       {showWelcome && welcomeReady && (

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   ArrowLeft,
@@ -14,7 +14,7 @@ import {
   Subtitles,
   Users,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo, useState } from "react";
 import { AdSlot } from "@/components/ads/AdSlot";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
@@ -25,6 +25,7 @@ import { downloads } from "@/lib/download/store";
 import { getSectionMeta, useT } from "@/lib/i18n";
 import { playbackProgress, type LastWatchedEntry } from "@/lib/player/progress";
 import { resolvePreferredAnimeAudio, useUserSettings } from "@/lib/settings/store";
+import { preconnectMediaOriginsForItem, prefetchPlayIntentMetadata } from "@/lib/stream/preconnect";
 import type { AudioOption } from "@/lib/stream/resolver";
 import { cn } from "@/lib/utils";
 import { DownloadButton } from "./DownloadButton";
@@ -61,6 +62,7 @@ export function ShowDetailBody({
   onBack,
 }: ShowDetailBodyProps) {
   const { lang, t } = useT();
+  const queryClient = useContext(QueryClientContext);
   const { open } = useMediaModal();
   const { data, isLoading, isError } = useQuery(detailQuery(item.source, item.id, lang));
   const settings = useUserSettings();
@@ -98,6 +100,10 @@ export function ShowDetailBody({
     settings.defaultAnimeAudioUpdatedAt,
     settings.downloadIncludeSubtitles,
   ]);
+
+  useEffect(() => {
+    preconnectMediaOriginsForItem(item);
+  }, [item]);
 
   const d: MediaItem | MediaDetail = data ?? item;
   const isAnime = isAnimeItem(d);
@@ -224,6 +230,28 @@ export function ShowDetailBody({
                 to="/watch/$source/$id"
                 params={{ source: item.source, id: item.id }}
                 search={watchSearch}
+                onMouseEnter={() =>
+                  prefetchPlayIntentMetadata({
+                    item: d,
+                    queryClient,
+                    lang,
+                    season: isMovie ? 1 : resumeSeason,
+                    episode: isMovie ? 1 : resumeEp,
+                    audio,
+                    includeStream: true,
+                  })
+                }
+                onPointerDown={() =>
+                  prefetchPlayIntentMetadata({
+                    item: d,
+                    queryClient,
+                    lang,
+                    season: isMovie ? 1 : resumeSeason,
+                    episode: isMovie ? 1 : resumeEp,
+                    audio,
+                    includeStream: true,
+                  })
+                }
                 onClick={() => {
                   playbackProgress.save({
                     source: item.source,

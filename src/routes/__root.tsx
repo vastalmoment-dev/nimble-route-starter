@@ -14,7 +14,10 @@ import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { IntroAnimation } from "../components/branding/IntroAnimation";
 import { AppShell } from "../components/layout/AppShell";
 import { MediaModalProvider } from "../components/media/MediaModalContext";
+import { MiniPlayerBar } from "../components/player/MiniPlayerBar";
+import { PlaybackProvider } from "../components/player/PlaybackContext";
 import { WatchNavigationProvider } from "../components/player/WatchNavigation";
+import { Toaster } from "../components/ui/sonner";
 import { LanguageProvider, useT } from "../lib/i18n";
 
 import { ChristmasTheme } from "../components/holiday/ChristmasTheme";
@@ -147,18 +150,22 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <LanguageProvider>
         <WatchNavigationProvider>
-          <MediaModalProvider>
-            {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-            {isPlayer ? (
-              <Outlet />
-            ) : (
-              <AppShell>
+          <PlaybackProvider>
+            <MediaModalProvider>
+              {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+              {isPlayer ? (
                 <Outlet />
-              </AppShell>
-            )}
-          </MediaModalProvider>
+              ) : (
+                <AppShell>
+                  <Outlet />
+                </AppShell>
+              )}
+            </MediaModalProvider>
+            <MiniPlayerBar isWatchRoute={isPlayer} />
+            <Toaster position="top-center" theme="dark" />
+          </PlaybackProvider>
           <IntroAnimation />
-          <ChristmasTheme />
+          <ChristmasTheme pauseSnow={isPlayer} />
           <Suspense fallback={null}>
             <LazyDownloadsTray />
           </Suspense>

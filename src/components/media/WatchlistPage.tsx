@@ -249,7 +249,11 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
                           {job.status === "queued" && t("downloads.queued")}
                           {job.status === "resolving" && t("downloads.resolving")}
                           {job.status === "downloading" &&
-                            `${t("downloads.saving")} · ${Math.round(job.progress * 100)}%`}
+                            (job.throttled
+                              ? `${t("downloads.throttled")} · ${Math.round(job.progress * 100)}%`
+                              : job.retrying
+                                ? `${t("downloads.retrying")} · ${Math.round(job.progress * 100)}%`
+                                : `${t("downloads.saving")} · ${Math.round(job.progress * 100)}%`)}
                           {job.status === "done" && t("downloads.done")}
                           {job.status === "cancelled" && t("downloads.cancelled")}
                           {job.status === "error" && (job.error || "Download failed")}
