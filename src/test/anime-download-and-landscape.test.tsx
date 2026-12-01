@@ -328,5 +328,114 @@ describe("Anime download failover, Web Worker origin resolution, and player Land
     const settingsBtn = screen.getByRole("button", { name: "Settings" });
     fireEvent.click(settingsBtn);
     expect(screen.getByText(/Portrait mode/i)).toBeTruthy();
+
+    // Clicking Portrait again exits CSS landscape and pseudoFullscreen cleanly
+    fireEvent.click(rotateBtn);
+    await waitFor(() => {
+      expect(stage).toHaveAttribute("data-landscape", "false");
+      expect(stage.className).not.toContain("rotate-90");
+      expect(stage.className).not.toContain("fixed inset-0");
+    });
+  });
+
+  it("supports Landscape mode on desktop wide screens, R shortcut, pinned right controls, hideTopBar reveal, and TrailerFrame", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
+    const origOrient = window.screen.orientation;
+
+    try {
+      // Desktop wide viewport
+      Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: 720, configurable: true });
+      Object.defineProperty(window.screen, "orientation", {
+        value: {
+          type: "landscape-primary",
+          lock: vi.fn().mockRejectedValue(new Error("Desktop")),
+          unlock: vi.fn(),
+        },
+        configurable: true,
+      });
+
+      const { container, unmount } = render(
+        <VideoPlayer
+          stream={{
+            url: "https://cdn.example.net/ep1.mp4",
+            type: "mp4",
+            provider: "SHADOW",
+            isDemo: false,
+            subtitles: [],
+          }}
+          title="Dandadan"
+          subtitle="Episode 1"
+          hideTopBar
+          onBack={() => {}}
+        />,
+      );
+
+      const stage = container.firstElementChild as HTMLDivElement;
+      const rotateBtn = screen.getByTestId("player-rotate-toggle");
+      // On desktop inline, button clearly starts as "Landscape" (not "Portrait")
+      expect(rotateBtn.textContent).toMatch(/Landscape/i);
+      expect(stage).toHaveAttribute("data-landscape", "false");
+
+      // Landscape & Fullscreen sit in a shrink-0 pinned container so they never scroll off-screen
+      expect(rotateBtn.parentElement?.className).toContain("shrink-0");
+      // Back button is hidden while inline with hideTopBar
+      expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+
+      // Press R or click Landscape -> enters fullscreen landscape and reveals Back/title top bar
+      fireEvent.keyDown(window, { key: "r" });
+      await waitFor(() => {
+        expect(stage).toHaveAttribute("data-landscape", "true");
+        expect(rotateBtn.textContent).toMatch(/Portrait/i);
+        expect(stage.className).toContain("fixed inset-0");
+        expect(screen.getByRole("button", { name: "Back" })).toBeInTheDocument();
+      });
+
+      // Clicking Portrait exits fullscreen landscape cleanly
+      fireEvent.click(rotateBtn);
+      await waitFor(() => {
+        expect(stage).toHaveAttribute("data-landscape", "false");
+        expect(stage.className).not.toContain("fixed inset-0");
+      });
+      unmount();
+
+      // TrailerFrame also supports Landscape mode on portrait mobile
+      Object.defineProperty(window, "innerWidth", { value: 390, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: 844, configurable: true });
+      Object.defineProperty(window.screen, "orientation", {
+        value: {
+          type: "portrait-primary",
+          lock: vi.fn().mockRejectedValue(new Error("iOS")),
+          unlock: vi.fn(),
+        },
+        configurable: true,
+      });
+
+      const { TrailerFrame } = await import("@/components/player/TrailerFrame");
+      render(
+        <TrailerFrame youtubeId="abc123" title="Dandadan Trailer" registerStop={() => () => {}} />,
+      );
+      const trailerContainer = screen.getByTestId("trailer-player-container");
+      const trailerLandscapeBtn = screen.getByTestId("trailer-landscape-toggle");
+      expect(trailerLandscapeBtn.textContent).toMatch(/Landscape/i);
+
+      fireEvent.click(trailerLandscapeBtn);
+      await waitFor(() => {
+        expect(trailerContainer).toHaveAttribute("data-landscape", "true");
+        expect(trailerContainer.className).toContain("rotate-90");
+        expect(trailerLandscapeBtn.textContent).toMatch(/Portrait/i);
+      });
+    } finally {
+      Object.defineProperty(window, "innerWidth", { value: origW, configurable: true });
+      Object.defineProperty(window, "innerHeight", { value: origH, configurable: true });
+      Object.defineProperty(window.screen, "orientation", {
+        value: origOrient,
+        configurable: true,
+      });
+    }
   });
 });

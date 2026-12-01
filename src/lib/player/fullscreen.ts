@@ -133,9 +133,18 @@ export function useLandscapeFullscreen(
   const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
   const [manualOrientation, setManualOrientation] = useState<PlayerOrientationMode>("auto");
   const [cssLandscapeForced, setCssLandscapeForced] = useState(false);
-  const [isLandscape, setIsLandscape] = useState<boolean>(detectCurrentlyLandscape);
+  const [isScreenLandscape, setIsScreenLandscape] = useState<boolean>(detectCurrentlyLandscape);
 
   const fullscreen = nativeFullscreen || pseudoFullscreen;
+  const mobileViewport = isMobileDeviceViewport();
+  // On portrait/mobile screens, landscape reflects CSS forced rotation or landscape screen orientation.
+  // On desktop wide screens, landscape activates once fullscreen/expanded or manually toggled so the button starts as "Landscape" and actually expands the player.
+  const effectiveLandscape =
+    cssLandscapeForced ||
+    manualOrientation === "landscape" ||
+    (mobileViewport || !isScreenLandscape
+      ? manualOrientation !== "portrait" && isScreenLandscape
+      : fullscreen);
 
   const toggleFullscreen = useCallback(async () => {
     if (getFullscreenElement()) {
@@ -160,8 +169,7 @@ export function useLandscapeFullscreen(
   }, [containerRef, pseudoFullscreen, videoRef]);
 
   const toggleOrientation = useCallback(async (): Promise<"landscape" | "portrait"> => {
-    const currentlyLandscape = cssLandscapeForced || isLandscape;
-    const nextTarget: "landscape" | "portrait" = currentlyLandscape ? "portrait" : "landscape";
+    const nextTarget: "landscape" | "portrait" = effectiveLandscape ? "portrait" : "landscape";
     setManualOrientation(nextTarget);
 
     if (nextTarget === "landscape") {
@@ -176,18 +184,22 @@ export function useLandscapeFullscreen(
       } else {
         setCssLandscapeForced(false);
       }
-      setIsLandscape(true);
+      setIsScreenLandscape(detectCurrentlyLandscape() || locked);
       return "landscape";
     }
 
     setCssLandscapeForced(false);
+    setPseudoFullscreen(false);
     const lockedPortrait = await lockScreenOrientation("portrait");
     if (!lockedPortrait) {
       unlockScreenOrientation();
     }
-    setIsLandscape(false);
+    if (getFullscreenElement()) {
+      await exitLandscapeFullscreen();
+    }
+    setIsScreenLandscape(false);
     return "portrait";
-  }, [containerRef, cssLandscapeForced, isLandscape, pseudoFullscreen, videoRef]);
+  }, [containerRef, effectiveLandscape, pseudoFullscreen, videoRef]);
 
   useEffect(() => {
     if (!pseudoFullscreen && !cssLandscapeForced) return;
@@ -206,13 +218,18 @@ export function useLandscapeFullscreen(
   useEffect(() => {
     const onResizeOrOrient = () => {
       const next = detectCurrentlyLandscape();
-      setIsLandscape(next);
+      setIsScreenLandscape(next);
       if (next && cssLandscapeForced) {
         setCssLandscapeForced(false);
       }
     };
     window.addEventListener("resize", onResizeOrOrient);
     window.addEventListener("orientationchange", onResizeOrOrient);
+    const screenOrient =
+      typeof screen !== "undefined"
+        ? (screen.orientation as ScreenOrientation | undefined)
+        : undefined;
+    screenOrient?.addEventListener?.("change", onResizeOrOrient);
     const v = videoRef?.current ?? null;
     const onFs = () => {
       const fs = Boolean(getFullscreenElement());
@@ -244,6 +261,7 @@ export function useLandscapeFullscreen(
     return () => {
       window.removeEventListener("resize", onResizeOrOrient);
       window.removeEventListener("orientationchange", onResizeOrOrient);
+      screenOrient?.removeEventListener?.("change", onResizeOrOrient);
       document.removeEventListener("fullscreenchange", onFs);
       document.removeEventListener("webkitfullscreenchange", onFs);
       v?.removeEventListener("webkitbeginfullscreen", onWebkitBegin);
@@ -255,7 +273,7 @@ export function useLandscapeFullscreen(
   return {
     fullscreen,
     pseudoFullscreen,
-    isLandscape: cssLandscapeForced || isLandscape,
+    isLandscape: effectiveLandscape,
     manualOrientation,
     cssLandscapeForced,
     toggleFullscreen,

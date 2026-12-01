@@ -608,14 +608,21 @@ export default function VideoPlayer({
       setContainerSize({ width: el.clientWidth, height: el.clientHeight });
     };
     measure();
+    const rafId = requestAnimationFrame(measure);
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(measure);
       ro.observe(el);
-      return () => ro.disconnect();
+      return () => {
+        cancelAnimationFrame(rafId);
+        ro.disconnect();
+      };
     }
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, []);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", measure);
+    };
+  }, [cssLandscapeForced, pseudoFullscreen, fullscreen]);
 
   const applyInitialSeek = useCallback(
     (video: HTMLVideoElement, markApplied = true) => {
@@ -1425,6 +1432,14 @@ export default function VideoPlayer({
           e.preventDefault();
           void toggleFullscreen();
           break;
+        case "r":
+          if (!e.shiftKey) {
+            e.preventDefault();
+            void toggleOrientation();
+          } else {
+            return;
+          }
+          break;
         case "m":
           e.preventDefault();
           toggleMute();
@@ -1471,6 +1486,7 @@ export default function VideoPlayer({
     togglePlay,
     seekBy,
     toggleFullscreen,
+    toggleOrientation,
     toggleMute,
     cycleSubtitles,
     skipIntro,
@@ -1559,10 +1575,12 @@ export default function VideoPlayer({
       ref={containerRef}
       data-landscape={isLandscape ? "true" : "false"}
       className={cn(
-        "relative flex size-full select-none items-center justify-center overflow-hidden bg-scrim",
-        pseudoFullscreen && "fixed inset-0 z-[9999] h-[100dvh] w-screen",
-        cssLandscapeForced &&
-          "fixed left-1/2 top-1/2 z-[9999] !h-[100vw] !w-[100dvh] -translate-x-1/2 -translate-y-1/2 rotate-90",
+        "flex select-none items-center justify-center overflow-hidden bg-scrim",
+        cssLandscapeForced
+          ? "fixed left-1/2 top-1/2 z-[9999] h-[100vw] w-[100dvh] -translate-x-1/2 -translate-y-1/2 rotate-90"
+          : pseudoFullscreen
+            ? "fixed inset-0 z-[9999] h-[100dvh] w-screen"
+            : "relative size-full",
         !showUi && "cursor-none",
       )}
       onMouseMove={poke}
@@ -1954,6 +1972,10 @@ export default function VideoPlayer({
                 <dd className="font-mono text-[11px] font-semibold text-foreground">F</dd>
               </div>
               <div className="flex items-center justify-between gap-2">
+                <dt className="text-muted-foreground">{t("player.landscapeShort")}</dt>
+                <dd className="font-mono text-[11px] font-semibold text-foreground">R</dd>
+              </div>
+              <div className="flex items-center justify-between gap-2">
                 <dt className="text-muted-foreground">{t("player.shortcutSubtitles")}</dt>
                 <dd className="font-mono text-[11px] font-semibold text-foreground">C</dd>
               </div>
@@ -2015,10 +2037,11 @@ export default function VideoPlayer({
       )}
 
       {/* Top bar */}
-      {!compact && !hideTopBar && (
+      {!compact && (!hideTopBar || fullscreen || cssLandscapeForced) && (
         <div
           className={cn(
             "absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-2 bg-player-top px-3 py-2.5 transition-opacity duration-300 sm:gap-3 sm:p-6 [@media(max-height:500px)]:py-2",
+            cssLandscapeForced && "py-2",
             showUi ? "opacity-100" : "pointer-events-none opacity-0",
           )}
         >
@@ -2091,6 +2114,7 @@ export default function VideoPlayer({
           onClick={(e) => e.stopPropagation()}
           className={cn(
             "absolute inset-x-0 bottom-0 z-10 space-y-1 bg-player-bottom px-2 pb-1.5 pt-2 transition-opacity duration-300 sm:space-y-2 sm:px-6 sm:pb-4 sm:pt-16 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-2",
+            cssLandscapeForced && "pb-1.5 pt-2",
             showUi ? "opacity-100" : "pointer-events-none opacity-0",
           )}
         >
@@ -2125,8 +2149,8 @@ export default function VideoPlayer({
               style={{ "--fill": `${pct}%` } as React.CSSProperties}
             />
           </div>
-          <div className="flex flex-nowrap items-center justify-between gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-2 sm:overflow-visible">
-            <div className="flex items-center gap-0.5 sm:gap-1.5">
+          <div className="flex items-center justify-between gap-1 sm:gap-2">
+            <div className="flex min-w-0 flex-1 flex-nowrap items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:gap-1.5 sm:overflow-visible">
               {onPrev && (
                 <CtrlButton
                   label={t("player.prevEpisode")}
@@ -2220,7 +2244,7 @@ export default function VideoPlayer({
               </span>
             </div>
 
-            <div className="ml-auto flex items-center gap-0.5 sm:gap-1.5">
+            <div className="ml-1 flex shrink-0 items-center gap-0.5 sm:ml-auto sm:gap-1.5">
               {onNext && (
                 <button
                   type="button"
@@ -2262,7 +2286,11 @@ export default function VideoPlayer({
                     <div
                       role="menu"
                       aria-label={t("player.streamServers")}
-                      className="fixed inset-x-3 bottom-24 z-40 max-h-[min(60dvh,18rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-56"
+                      className={cn(
+                        "fixed inset-x-3 bottom-24 z-40 max-h-[min(60dvh,18rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-56",
+                        cssLandscapeForced &&
+                          "inset-x-auto bottom-16 right-0 max-h-[calc(100%-5rem)] w-56",
+                      )}
                     >
                       <div className="flex items-center justify-between px-2 pb-1 pt-1">
                         <p className="text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
@@ -2326,7 +2354,13 @@ export default function VideoPlayer({
                   <Settings className={cn("transition", menu === "settings" && "rotate-45")} />
                 </CtrlButton>
                 {menu === "settings" && (
-                  <div className="fixed inset-x-3 bottom-24 z-40 max-h-[min(65dvh,22rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-60">
+                  <div
+                    className={cn(
+                      "fixed inset-x-3 bottom-24 z-40 max-h-[min(65dvh,22rem)] overflow-y-auto rounded-xl border border-foreground/10 bg-popover/95 p-2 text-sm shadow-card backdrop-blur-xl [@media(max-height:500px)]:bottom-16 [@media(max-height:500px)]:max-h-[calc(100dvh-5rem)] sm:absolute sm:inset-x-auto sm:bottom-12 sm:right-0 sm:z-auto sm:max-h-72 sm:w-60",
+                      cssLandscapeForced &&
+                        "inset-x-auto bottom-16 right-0 max-h-[calc(100%-5rem)] w-60",
+                    )}
+                  >
                     <div className="mb-1 flex items-center justify-between border-b border-foreground/10 px-2 pb-1.5 sm:hidden">
                       <span className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
                         <Settings className="size-3.5 text-cerulean" /> {t("player.settings")}
@@ -2515,12 +2549,16 @@ export default function VideoPlayer({
                   </div>
                 )}
               </div>
-              <CtrlButton label={t("player.pip")} onClick={() => void togglePip()}>
-                <PictureInPicture2 className={cn(pipActive && "text-cerulean")} />
-              </CtrlButton>
+              <div className="hidden sm:block">
+                <CtrlButton label={t("player.pip")} onClick={() => void togglePip()}>
+                  <PictureInPicture2 className={cn(pipActive && "text-cerulean")} />
+                </CtrlButton>
+              </div>
               <CtrlButton
                 testId="player-rotate-toggle"
                 label={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
+                shortcutHint={`${isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")} (R)`}
+                keyShortcuts="r"
                 ariaPressed={isLandscape}
                 wide
                 onClick={() => void toggleOrientation()}

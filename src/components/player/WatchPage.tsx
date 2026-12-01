@@ -123,9 +123,9 @@ function EmbedPlayerFrame({
       className={cn(
         "group/embed relative flex min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[min(72vh,680px)]",
         cssLandscapeForced
-          ? "fixed left-1/2 top-1/2 z-[70] h-[100vw] min-h-0 w-[100dvh] max-w-none -translate-x-1/2 -translate-y-1/2 rotate-90 rounded-none border-0"
+          ? "fixed left-1/2 top-1/2 z-[9999] h-[100vw] min-h-0 w-[100dvh] max-w-none -translate-x-1/2 -translate-y-1/2 rotate-90 rounded-none border-0"
           : fullscreen
-            ? "fixed inset-0 z-[70] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
+            ? "fixed inset-0 z-[9999] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
             : className,
       )}
     >
