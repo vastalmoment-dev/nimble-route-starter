@@ -1917,6 +1917,8 @@ export function WatchPage({
                     ...(activeServer.headers ? { headers: activeServer.headers } : {}),
                     subtitles: activeServer.subtitles ?? aniStream.data?.subtitles ?? [],
                     ...(nativePlayerSources.length ? { sources: nativePlayerSources } : {}),
+                    skipSegments:
+                      activeServer.skipSegments ?? aniStream.data?.skipSegments ?? undefined,
                   },
                   title: title || t("common.loading"),
                   subtitle: subtitleLabel,
@@ -1925,6 +1927,10 @@ export function WatchPage({
                   nextLabel,
                   selectedSourceIndex: activeNativeIdx,
                   skipIntroSeconds: settings.skipIntroSeconds,
+                  skipLookup: {
+                    malId: aniStream.data?.malId ?? targetMalId,
+                    episode: animeEpNumber,
+                  },
                   preferSubtitles: settings.autoShowSubtitles,
                   preferredAudioLang: audio === "dub" ? (lang === "fr" ? "fr" : "en") : "ja",
                 }}

@@ -22,6 +22,7 @@ import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "./animo
 import { filterAndRankEmbeds, probeSingleEmbed, type ProbeableEmbed } from "./embed-probe";
 import { signMediaProxyUrl } from "./media-proxy";
 import { inferStreamType, type StreamSource, type SubtitleTrack } from "./resolver";
+import { fetchAniSkipSegments, mergeSkipSegments, type SkipSegments } from "./skip-times";
 
 const ANILAST_ORIGIN = "https://anilast.xyz";
 
@@ -519,6 +520,9 @@ function buildEnglishServers(params: {
           : {}),
         downloadUrl: opts.resolved.downloadUrl ?? opts.resolved.source.url,
         downloadType: opts.resolved.downloadType ?? opts.resolved.source.type,
+        ...(opts.resolved.source.skipSegments
+          ? { skipSegments: opts.resolved.source.skipSegments }
+          : {}),
         available: true,
       };
     }
@@ -598,6 +602,7 @@ function buildEnglishServers(params: {
     embedFallbacks: params.resolvedDefaultEmbeds,
     downloadUrl: server1Primary?.downloadUrl ?? server1Primary?.url ?? null,
     downloadType: server1Primary?.downloadType ?? server1Primary?.type ?? "hls",
+    ...(server1Primary?.skipSegments ? { skipSegments: server1Primary.skipSegments } : {}),
     available: Boolean(server1Primary) || server1HasWorkingEmbed,
   };
 
@@ -705,6 +710,9 @@ export async function resolveAnimeStream(
     try {
       const ext = validAnilistId ? await fetchAnimeExternalIds(validAnilistId) : emptyExt;
       if (!effectiveMalId && ext.malId) effectiveMalId = ext.malId;
+      const vfAniSkipPromise = effectiveMalId
+        ? fetchAniSkipSegments(effectiveMalId, data.episode)
+        : Promise.resolve(null);
       const titles = [
         data.title,
         data.englishTitle,
@@ -722,7 +730,7 @@ export async function resolveAnimeStream(
         isMovie: Boolean(data.isMovie || ext.isMovie),
       });
 
-      const [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect] =
+      const [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect, vfAniSkip] =
         await Promise.all([
           extractDirectStreamsFromEmbeds(frProviders.animeSama, {
             langLabel: "VF",
@@ -754,6 +762,7 @@ export async function resolveAnimeStream(
             serverId: "fr-mirror",
             provider: "Multi-FR",
           }),
+          vfAniSkipPromise,
         ]);
 
       const mergedVfEmbeds = dedupeEmbeds([
@@ -806,6 +815,8 @@ export async function resolveAnimeStream(
           hasFrenchSubtitles: false,
           isFrenchAudio: true,
           dubFallbackToEnglish: false,
+          malId: effectiveMalId,
+          skipSegments: vfAniSkip,
         };
       }
 
@@ -932,6 +943,10 @@ export async function resolveAnimeStream(
         }).catch(() => ({ sources: [], subtitles: [] }))
       : Promise.resolve({ sources: [], subtitles: [] });
 
+    let aniSkipPromise: Promise<SkipSegments | null> = effectiveMalId
+      ? fetchAniSkipSegments(effectiveMalId, data.episode)
+      : Promise.resolve(null);
+
     const [settledInitial, ext, frProviders, enBackups, initialMp, animoResult] = await Promise.all(
       [
         Promise.allSettled(
@@ -957,6 +972,7 @@ export async function resolveAnimeStream(
     if (!effectiveMalId && ext?.malId) {
       effectiveMalId = ext.malId;
       megaplayUrl = `https://megaplay.buzz/stream/mal/${effectiveMalId}/${data.episode}/${data.audio}`;
+      aniSkipPromise = fetchAniSkipSegments(effectiveMalId, data.episode);
       const [extraAnilast, extraMp] = await Promise.all([
         !candidates.includes(effectiveMalId)
           ? queryAnimeEndpoint(effectiveMalId, data)
@@ -1337,6 +1353,7 @@ export async function resolveAnimeStream(
     addEnBackupSource(enBackups.onyxBackup, 2);
 
     const finalPrimaryEmbed = resolvedEmbedFallbacks[0]?.url ?? primaryEmbed;
+    const aniSkipSegments = await aniSkipPromise.catch(() => null);
 
     if (rawSources.length === 0) {
       const servers: AnimeServerOption[] = (
@@ -1387,6 +1404,8 @@ export async function resolveAnimeStream(
         hasFrenchSubtitles: vostfrEmbeds.length > 0,
         isFrenchAudio: false,
         dubFallbackToEnglish,
+        malId: effectiveMalId,
+        skipSegments: aniSkipSegments,
         error:
           data.audio === "dub"
             ? "Dub audio is not available for this episode yet — try Sub or another episode."
@@ -1549,6 +1568,13 @@ export async function resolveAnimeStream(
           })
     ).map(normalizeAnimeServerOption);
 
+    const extractorSkip =
+      sources.reduce<SkipSegments | null>(
+        (acc, src) => mergeSkipSegments(acc, src.skipSegments),
+        null,
+      ) ?? null;
+    const resolvedSkipSegments = mergeSkipSegments(aniSkipSegments, extractorSkip);
+
     return {
       ok: true,
       streamUrl: primarySource.url,
@@ -1563,6 +1589,8 @@ export async function resolveAnimeStream(
       hasFrenchSubtitles,
       isFrenchAudio: false,
       dubFallbackToEnglish,
+      malId: effectiveMalId,
+      skipSegments: resolvedSkipSegments,
     };
   } catch (error) {
     console.error("Anime stream lookup failed", error);
@@ -1620,6 +1648,8 @@ export async function resolveAnimeStream(
       hasFrenchSubtitles: false,
       isFrenchAudio: false,
       dubFallbackToEnglish,
+      malId: effectiveMalId,
+      skipSegments: null,
       error: "Stream server temporarily unavailable.",
     };
   }

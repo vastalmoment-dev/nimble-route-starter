@@ -34,6 +34,11 @@ import {
 } from "@/lib/player/fullscreen";
 import { activeCueText, parseVtt, type SubtitleCue } from "@/lib/player/subtitles";
 import type { ResolvedStream, StreamSource, SubtitleTrack } from "@/lib/stream/resolver";
+import {
+  fetchAniSkipSegments,
+  normalizeSkipInterval,
+  type SkipSegments,
+} from "@/lib/stream/skip-times";
 import { userSettings } from "@/lib/settings/store";
 import { cn } from "@/lib/utils";
 
@@ -64,8 +69,10 @@ export interface VideoPlayerProps {
   onSwitchEmbed?: (() => void) | undefined;
   selectedSourceIndex?: number | undefined;
   onSelectSourceIndex?: ((index: number) => void) | undefined;
-  /** Number of seconds to jump forward when Skip Intro is clicked (e.g. 85 for anime/movies). */
+  /** Number of seconds to jump forward when Skip Intro is clicked (0 disables skip buttons). */
   skipIntroSeconds?: number | undefined;
+  /** Optional MAL + episode metadata to resolve/refine exact intro & outro markers via AniSkip. */
+  skipLookup?: { malId?: number | null; episode?: number | null } | undefined;
   /** Optional controls rendered on the right side of the top player bar. */
   topRight?: ReactNode | undefined;
   /** Shown over the video while paused (e.g. companion ad slot). */
@@ -248,6 +255,7 @@ export default function VideoPlayer({
   selectedSourceIndex,
   onSelectSourceIndex,
   skipIntroSeconds = 85,
+  skipLookup,
   topRight,
   pausedOverlay,
   preferSubtitles = true,
@@ -346,6 +354,9 @@ export default function VideoPlayer({
   menuRef.current = menu;
   const [error, setError] = useState<string | null>(null);
   const [introDismissed, setIntroDismissed] = useState(false);
+  const [outroDismissed, setOutroDismissed] = useState(false);
+  const [fetchedSkipSegments, setFetchedSkipSegments] = useState<SkipSegments | null>(null);
+  const [aniSkipLookupPending, setAniSkipLookupPending] = useState(false);
   const [autoNext, setAutoNext] = useState<boolean>(readAutoNextPref);
   const [upNextIn, setUpNextIn] = useState<number | null>(null);
   const [endedManual, setEndedManual] = useState(false);
@@ -446,10 +457,53 @@ export default function VideoPlayer({
     setSwitchingMessage(null);
     resumeOverrideRef.current = preservedTime;
     setIntroDismissed(false);
+    setOutroDismissed(false);
     setUpNextIn(null);
     setEndedManual(false);
     appliedSeekUrlRef.current = null;
   }, [streamResetKey]);
+
+  const lookupMalId = skipLookup?.malId ?? null;
+  const lookupEpisode = skipLookup?.episode ?? null;
+  const lookupDurationBucket = duration > 30 ? Math.round(duration / 15) * 15 : 0;
+
+  useEffect(() => {
+    setFetchedSkipSegments(null);
+  }, [lookupMalId, lookupEpisode]);
+
+  useEffect(() => {
+    if (!lookupMalId || !lookupEpisode || skipIntroSeconds <= 0) {
+      setAniSkipLookupPending(false);
+      return;
+    }
+    const hasServerIntro = Boolean(stream.skipSegments?.intro || currentSource.skipSegments?.intro);
+    const hasServerOutro = Boolean(stream.skipSegments?.outro || currentSource.skipSegments?.outro);
+    // Avoid duplicate lookup on mount when server already resolved both intervals and duration is unknown yet.
+    if (hasServerIntro && hasServerOutro && lookupDurationBucket === 0) {
+      setAniSkipLookupPending(false);
+      return;
+    }
+    let cancelled = false;
+    setAniSkipLookupPending(!hasServerIntro && !hasServerOutro && !fetchedSkipSegments);
+    void fetchAniSkipSegments(lookupMalId, lookupEpisode, lookupDurationBucket).then((segs) => {
+      if (cancelled) return;
+      setAniSkipLookupPending(false);
+      if (segs) setFetchedSkipSegments(segs);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    lookupMalId,
+    lookupEpisode,
+    lookupDurationBucket,
+    skipIntroSeconds,
+    stream.skipSegments?.intro,
+    stream.skipSegments?.outro,
+    currentSource.skipSegments?.intro,
+    currentSource.skipSegments?.outro,
+    fetchedSkipSegments,
+  ]);
 
   useEffect(() => {
     const nextIdx =
@@ -1124,17 +1178,87 @@ export default function VideoPlayer({
     }
   }, [menu, poke]);
 
+  const sourceSkip =
+    stream.sources?.[sourceIndex]?.skipSegments ?? currentSource.skipSegments ?? null;
+  const activeIntro = useMemo(
+    () =>
+      normalizeSkipInterval(
+        sourceSkip?.intro ?? fetchedSkipSegments?.intro ?? stream.skipSegments?.intro ?? null,
+        { minDuration: 8, maxDuration: 260 },
+      ),
+    [sourceSkip?.intro, fetchedSkipSegments?.intro, stream.skipSegments?.intro],
+  );
+  const activeOutro = useMemo(
+    () =>
+      normalizeSkipInterval(
+        sourceSkip?.outro ?? fetchedSkipSegments?.outro ?? stream.skipSegments?.outro ?? null,
+        { minDuration: 8, maxDuration: 260 },
+      ),
+    [sourceSkip?.outro, fetchedSkipSegments?.outro, stream.skipSegments?.outro],
+  );
+
+  const canRenderSkipControls =
+    !compact && skipIntroSeconds > 0 && !error && !waiting && upNextIn === null && !endedManual;
+
+  const showSkipOutro =
+    canRenderSkipControls &&
+    Boolean(activeOutro) &&
+    !outroDismissed &&
+    current >= activeOutro!.start &&
+    current < activeOutro!.end - 0.75 &&
+    (duration === 0 || current < duration - 1.5);
+
+  const showSkipIntro =
+    canRenderSkipControls &&
+    !showSkipOutro &&
+    !introDismissed &&
+    (activeIntro
+      ? current >= activeIntro.start &&
+        current < activeIntro.end - 0.75 &&
+        (duration === 0 || duration > current + 4)
+      : !activeOutro &&
+        !aniSkipLookupPending &&
+        current >= 0 &&
+        current < skipIntroSeconds - 0.75 &&
+        (duration === 0 || duration > current + 15));
+
   const skipIntro = useCallback(() => {
     const v = videoRef.current;
     if (!v || skipIntroSeconds <= 0) return;
-    const maxTarget = Number.isFinite(v.duration) && v.duration > 5 ? v.duration - 2 : Infinity;
-    const next = Math.min(maxTarget, v.currentTime + skipIntroSeconds);
+    let next: number;
+    if (activeIntro) {
+      const maxTarget = Number.isFinite(v.duration) && v.duration > 2 ? v.duration - 1 : Infinity;
+      next = Math.min(maxTarget, activeIntro.end);
+    } else {
+      const maxTarget = Number.isFinite(v.duration) && v.duration > 5 ? v.duration - 2 : Infinity;
+      next = Math.min(maxTarget, v.currentTime + skipIntroSeconds);
+    }
     v.currentTime = next;
     setCurrent(next);
     syncSubtitlesAt(next);
     setIntroDismissed(true);
     announce(t("player.skippedIntro"));
-  }, [skipIntroSeconds, announce, syncSubtitlesAt, t]);
+  }, [activeIntro, skipIntroSeconds, announce, syncSubtitlesAt, t]);
+
+  const skipOutro = useCallback(() => {
+    const v = videoRef.current;
+    if (!v || !activeOutro) return;
+    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+    const outroReachesEnd = dur > 0 && activeOutro.end >= dur - 4;
+    if (outroReachesEnd && onNext) {
+      setOutroDismissed(true);
+      announce(t("player.skippedOutro"));
+      onNext();
+      return;
+    }
+    const maxTarget = dur > 1 ? dur - 0.5 : Infinity;
+    const next = Math.min(maxTarget, activeOutro.end);
+    v.currentTime = next;
+    setCurrent(next);
+    syncSubtitlesAt(next);
+    setOutroDismissed(true);
+    announce(t("player.skippedOutro"));
+  }, [activeOutro, onNext, announce, syncSubtitlesAt, t]);
 
   useEffect(() => {
     if (upNextIn === null) return;
@@ -1245,8 +1369,13 @@ export default function VideoPlayer({
           cycleSubtitles();
           break;
         case "s":
-          e.preventDefault();
-          skipIntro();
+          if (showSkipOutro) {
+            e.preventDefault();
+            skipOutro();
+          } else if (showSkipIntro) {
+            e.preventDefault();
+            skipIntro();
+          }
           break;
         case "n":
           if (e.shiftKey && onNext) {
@@ -1280,6 +1409,9 @@ export default function VideoPlayer({
     toggleMute,
     cycleSubtitles,
     skipIntro,
+    skipOutro,
+    showSkipIntro,
+    showSkipOutro,
     syncSubtitlesAt,
     onNext,
     poke,
@@ -1467,6 +1599,20 @@ export default function VideoPlayer({
               setDuration((prev) => (prev === v.duration ? prev : v.duration));
             }
             setCurrent(v.currentTime);
+            if (
+              activeIntro &&
+              v.currentTime >= activeIntro.start &&
+              v.currentTime < activeIntro.end - 1
+            ) {
+              setIntroDismissed(false);
+            }
+            if (
+              activeOutro &&
+              v.currentTime >= activeOutro.start &&
+              v.currentTime < activeOutro.end - 1
+            ) {
+              setOutroDismissed(false);
+            }
             if (v.readyState >= 3) {
               setWaiting(false);
             }
@@ -1615,26 +1761,24 @@ export default function VideoPlayer({
         !endedManual &&
         pausedOverlay}
 
-      {!compact &&
-        skipIntroSeconds > 0 &&
-        !introDismissed &&
-        !error &&
-        !waiting &&
-        upNextIn === null &&
-        current < 240 &&
-        (duration === 0 || duration > current + 25) && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              skipIntro();
-            }}
-            className="absolute bottom-24 right-4 z-20 inline-flex min-h-[44px] items-center gap-2 rounded-full border border-foreground/20 bg-scrim/85 px-4 py-2 font-display text-xs font-semibold text-foreground shadow-card backdrop-blur-md transition hover:border-cerulean hover:bg-brand-gradient hover:text-primary-foreground sm:bottom-28 sm:right-6"
-          >
-            <FastForward className="size-3.5" />
-            <span>{t("player.skipIntro")}</span>
-          </button>
-        )}
+      {(showSkipOutro || showSkipIntro) && (
+        <button
+          type="button"
+          data-testid={showSkipOutro ? "skip-outro-button" : "skip-intro-button"}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (showSkipOutro) skipOutro();
+            else skipIntro();
+          }}
+          className={cn(
+            "absolute right-2.5 z-20 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-foreground/20 bg-scrim/80 px-2.5 py-1 font-display text-[11px] font-semibold leading-none text-foreground shadow-card backdrop-blur-md transition-[bottom,background-color,border-color] duration-200 hover:border-cerulean hover:bg-brand-gradient hover:text-primary-foreground before:absolute before:-inset-1.5 before:content-[''] sm:right-5 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs",
+            showUi && controlsTouchBottom ? "bottom-14 sm:bottom-20" : "bottom-3 sm:bottom-5",
+          )}
+        >
+          <FastForward className="size-3 shrink-0 sm:size-3.5" />
+          <span>{showSkipOutro ? t("player.skipOutro") : t("player.skipIntro")}</span>
+        </button>
+      )}
 
       {!compact && osdMessage && (
         <div
@@ -1854,6 +1998,12 @@ export default function VideoPlayer({
                 const v = videoRef.current;
                 if (v) v.currentTime = next;
                 setCurrent(next);
+                if (activeIntro && next >= activeIntro.start && next < activeIntro.end - 1) {
+                  setIntroDismissed(false);
+                }
+                if (activeOutro && next >= activeOutro.start && next < activeOutro.end - 1) {
+                  setOutroDismissed(false);
+                }
                 syncSubtitlesAt(next);
               }}
               className="range-brand relative h-full w-full cursor-pointer"
@@ -1911,16 +2061,16 @@ export default function VideoPlayer({
                   <SkipForward />
                 </CtrlButton>
               )}
-              {skipIntroSeconds > 0 && !introDismissed && current < 240 && (
+              {(showSkipOutro || showSkipIntro) && (
                 <button
                   type="button"
                   aria-keyshortcuts="s"
-                  title={`${t("player.skipIntro")} (S)`}
-                  onClick={skipIntro}
-                  className="hidden min-h-[36px] items-center gap-1 rounded-full border border-foreground/15 bg-foreground/10 px-2.5 py-1 text-xs font-medium text-foreground/90 transition hover:border-cerulean/60 hover:bg-cerulean/20 sm:inline-flex"
+                  title={`${showSkipOutro ? t("player.skipOutro") : t("player.skipIntro")} (S)`}
+                  onClick={showSkipOutro ? skipOutro : skipIntro}
+                  className="hidden h-7 items-center gap-1 whitespace-nowrap rounded-full border border-foreground/15 bg-foreground/10 px-2.5 text-[11px] font-medium text-foreground/90 transition hover:border-cerulean/60 hover:bg-cerulean/20 sm:inline-flex"
                 >
-                  <FastForward className="size-3.5" />
-                  <span>{t("player.skipIntro")}</span>
+                  <FastForward className="size-3 shrink-0" />
+                  <span>{showSkipOutro ? t("player.skipOutro") : t("player.skipIntro")}</span>
                 </button>
               )}
               <div className="group/vol flex items-center">

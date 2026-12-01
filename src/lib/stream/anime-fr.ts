@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { probeSingleEmbed, type ProbeableEmbed } from "./embed-probe";
 import { signMediaProxyUrl, signSubtitleProxyUrl } from "./media-proxy";
 import { inferStreamType, type StreamSource, type SubtitleTrack } from "./resolver";
+import { normalizeSkipInterval, type SkipSegments } from "./skip-times";
 
 const ANIME_SAMA_ORIGIN = "https://anime-sama.to";
 const ANIME_SAMA_MIRROR = "https://anime-sama.org";
@@ -1357,6 +1358,8 @@ export async function extractMegaplayDirectStream(
         enc?: string;
         sources?: { file?: string } | { file?: string }[];
         tracks?: { file?: string; label?: string; kind?: string }[];
+        intro?: { start?: number; end?: number } | null;
+        outro?: { start?: number; end?: number } | null;
       };
 
       let rawFile: string | undefined;
@@ -1417,12 +1420,18 @@ export async function extractMegaplayDirectStream(
         subtitles.push({ url: signedSub, lang: meta.lang, label: meta.label });
       }
 
+      const mpIntro = normalizeSkipInterval(payload.intro, { minDuration: 10, maxDuration: 240 });
+      const mpOutro = normalizeSkipInterval(payload.outro, { minDuration: 10, maxDuration: 240 });
+      const mpSkipSegments: SkipSegments | undefined =
+        mpIntro || mpOutro ? { intro: mpIntro, outro: mpOutro } : undefined;
+
       const baseLabel = opts?.label ?? "SHADOW Server 1";
       const source: StreamSource = {
         url: signMediaProxyUrl(signedUpstream, `${MEGAPLAY_ORIGIN}/`),
         type: inferStreamType(signedUpstream, isMp4 ? "mp4" : "hls"),
         label: opts?.langLabel ? `${baseLabel} · ${opts.langLabel}` : baseLabel,
         lang: opts?.streamLang ?? (resolvedType === "dub" ? "en" : "ja"),
+        ...(mpSkipSegments ? { skipSegments: mpSkipSegments } : {}),
       };
 
       return {

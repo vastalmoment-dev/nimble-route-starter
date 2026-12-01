@@ -1,5 +1,8 @@
 import type { Source } from "@/lib/catalog/types";
 import { siteLanguage, type SiteLanguage } from "@/lib/i18n/language";
+import type { SkipInterval, SkipSegments } from "./skip-times";
+
+export type { SkipInterval, SkipSegments };
 
 export type StreamType = "hls" | "mp4";
 export type AudioOption = "sub" | "dub";
@@ -21,6 +24,7 @@ export interface StreamSource {
   headers?: Record<string, string> | undefined;
   downloadUrl?: string | null | undefined;
   downloadType?: StreamType | undefined;
+  skipSegments?: SkipSegments | undefined;
 }
 
 export interface ResolvedStream {
@@ -35,6 +39,7 @@ export interface ResolvedStream {
   sources?: StreamSource[];
   downloadUrl?: string | null | undefined;
   downloadType?: StreamType | undefined;
+  skipSegments?: SkipSegments | null | undefined;
 }
 
 export interface StreamRequest {
@@ -223,6 +228,7 @@ export const aniLastResolver: StreamResolver = {
     const primaryType = matched?.downloadUrl
       ? (matched.downloadType ?? inferStreamType(matched.downloadUrl))
       : (matched?.type ?? result.type);
+    const skipSegments = matched?.skipSegments ?? result.skipSegments ?? undefined;
     return {
       url: primaryUrl,
       type: primaryType,
@@ -231,6 +237,7 @@ export const aniLastResolver: StreamResolver = {
       ...(matched?.headers ? { headers: matched.headers } : {}),
       subtitles: matched?.subtitles?.length ? matched.subtitles : result.subtitles,
       ...(orderedSources.length ? { sources: orderedSources } : {}),
+      ...(skipSegments ? { skipSegments } : {}),
     };
   },
 };

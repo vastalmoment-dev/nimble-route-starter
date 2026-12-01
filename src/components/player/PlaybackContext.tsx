@@ -51,6 +51,7 @@ export interface PlaybackSessionInput {
   poster?: string | null | undefined;
   initialTime?: number | undefined;
   skipIntroSeconds?: number | undefined;
+  skipLookup?: { malId?: number | null; episode?: number | null } | undefined;
   preferSubtitles?: boolean | undefined;
   preferredAudioLang?: "en" | "fr" | "ja" | undefined;
   selectedSourceIndex?: number | undefined;
@@ -138,6 +139,14 @@ function isSameSessionMetadata(a: PlaybackSessionInput | null, b: PlaybackSessio
     a.preferSubtitles === b.preferSubtitles &&
     a.preferredAudioLang === b.preferredAudioLang &&
     a.skipIntroSeconds === b.skipIntroSeconds &&
+    (a.skipLookup?.malId ?? null) === (b.skipLookup?.malId ?? null) &&
+    (a.skipLookup?.episode ?? null) === (b.skipLookup?.episode ?? null) &&
+    (a.stream.skipSegments?.intro?.start ?? null) ===
+      (b.stream.skipSegments?.intro?.start ?? null) &&
+    (a.stream.skipSegments?.intro?.end ?? null) === (b.stream.skipSegments?.intro?.end ?? null) &&
+    (a.stream.skipSegments?.outro?.start ?? null) ===
+      (b.stream.skipSegments?.outro?.start ?? null) &&
+    (a.stream.skipSegments?.outro?.end ?? null) === (b.stream.skipSegments?.outro?.end ?? null) &&
     a.topRight === b.topRight &&
     a.pausedOverlay === b.pausedOverlay
   );
@@ -190,6 +199,7 @@ const PersistentPlayerContent = memo(function PersistentPlayerContent({
     selectedSourceIndex: session.selectedSourceIndex,
     onSelectSourceIndex,
     skipIntroSeconds: session.skipIntroSeconds,
+    skipLookup: session.skipLookup,
     preferSubtitles: session.preferSubtitles,
     preferredAudioLang: session.preferredAudioLang,
     hideTopBar: session.hideTopBar,

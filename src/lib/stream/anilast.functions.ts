@@ -7,6 +7,7 @@ import {
   type StreamType,
   type SubtitleTrack,
 } from "./resolver";
+import type { SkipSegments } from "./skip-times";
 
 export interface AnimeEmbedFallback {
   label: string;
@@ -30,6 +31,7 @@ export interface AnimeServerOption {
   embedFallbacks?: AnimeEmbedFallback[];
   downloadUrl?: string | null;
   downloadType?: StreamType;
+  skipSegments?: SkipSegments | null | undefined;
   available: boolean;
 }
 
@@ -156,6 +158,8 @@ export interface AniLastStreamResult {
   hasFrenchSubtitles?: boolean;
   isFrenchAudio?: boolean;
   dubFallbackToEnglish?: boolean;
+  malId?: number | null | undefined;
+  skipSegments?: SkipSegments | null | undefined;
   error?: string;
 }
 

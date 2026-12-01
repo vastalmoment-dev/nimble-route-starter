@@ -6,6 +6,7 @@ import {
   type StreamType,
   type SubtitleTrack,
 } from "./resolver";
+import { normalizeSkipInterval, type SkipSegments } from "./skip-times";
 
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -172,6 +173,21 @@ interface ConsumetEpisodeResult {
   sources?: ConsumetSourceItem[];
   download?: ConsumetDownloadItem[];
   subtitles?: ConsumetSubtitleItem[];
+  intro?: { start?: number | null; end?: number | null } | null;
+  outro?: { start?: number | null; end?: number | null } | null;
+}
+
+function extractConsumetSkipSegments(
+  epData?: ConsumetEpisodeResult | null,
+): SkipSegments | undefined {
+  if (!epData) return undefined;
+  const intro = normalizeSkipInterval(epData.intro, { minDuration: 10, maxDuration: 240 });
+  const outro = normalizeSkipInterval(epData.outro, { minDuration: 10, maxDuration: 240 });
+  if (!intro && !outro) return undefined;
+  return {
+    intro: intro ?? null,
+    outro: outro ?? null,
+  };
 }
 
 interface ConsumetAnimePaheLike {
@@ -612,6 +628,7 @@ export async function resolveHianimeServer(params: {
       });
     }
 
+    const hiSkipSegments = extractConsumetSkipSegments(epData);
     return {
       source: {
         url: proxiedUrl,
@@ -622,6 +639,7 @@ export async function resolveHianimeServer(params: {
         provider: "SHADOW Pulse",
         ...(subtitles.length > 0 ? { subtitles } : {}),
         ...(streamType === "mp4" ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const } : {}),
+        ...(hiSkipSegments ? { skipSegments: hiSkipSegments } : {}),
       },
       subtitles,
       upstreamUrl: chosen.url,
@@ -922,6 +940,7 @@ export async function resolveAnimeKaiServer(params: {
       subtitles.push({ url: signedSub, lang: langCode, label: tr.label || tr.lang || "English" });
     }
 
+    const kaiSkipSegments = extractConsumetSkipSegments(epData);
     return {
       source: {
         url: proxiedUrl,
@@ -932,6 +951,7 @@ export async function resolveAnimeKaiServer(params: {
         provider: "SHADOW Kai",
         ...(subtitles.length > 0 ? { subtitles } : {}),
         ...(streamType === "mp4" ? { downloadUrl: proxiedUrl, downloadType: "mp4" as const } : {}),
+        ...(kaiSkipSegments ? { skipSegments: kaiSkipSegments } : {}),
       },
       subtitles,
       upstreamUrl: chosen.url,
