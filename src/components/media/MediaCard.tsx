@@ -38,7 +38,7 @@ export function MediaCard({
   const queryClient = useContext(QueryClientContext);
   const { open } = useMediaModal();
   const saved = useIsInWatchlist(item.key);
-  const { last, progressPct } = useShowProgress(item.source, item.id);
+  const { last, progressPct, currentTime, duration } = useShowProgress(item.source, item.id);
   const settings = useUserSettings();
   const anime = isAnimeItem(item);
   const preferredAnimeAudio = anime
@@ -140,7 +140,12 @@ export function MediaCard({
               </span>
             ) : null}
             {resumeBadge ? (
-              <span className="font-semibold text-cerulean">{resumeBadge}</span>
+              <span className="font-semibold text-cerulean tabular-nums">
+                {resumeBadge}
+                {progressPct !== null && duration > 30 && currentTime > 1
+                  ? ` · ${progressPct}%`
+                  : ""}
+              </span>
             ) : item.latestEpisode ? (
               <span className="text-cerulean">
                 {lang === "fr" ? "Ép." : "Ep"} {item.latestEpisode}

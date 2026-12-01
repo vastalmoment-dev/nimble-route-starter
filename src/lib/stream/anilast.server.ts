@@ -1216,6 +1216,8 @@ export async function resolveAnimeStream(
           lang: data.audio,
           serverId: "server-1",
           provider: hit.provider || "SHADOW Server 1",
+          downloadUrl: rewritten,
+          downloadType: streamType,
           ...(hitSubs.length > 0 ? { subtitles: hitSubs } : {}),
         },
         quality: hit.quality ?? null,
@@ -1233,6 +1235,8 @@ export async function resolveAnimeStream(
           ...animoEntry.source,
           serverId: "server-1",
           provider: "SHADOW Core",
+          downloadUrl: animoEntry.source.downloadUrl ?? animoEntry.source.url,
+          downloadType: animoEntry.source.downloadType ?? animoEntry.source.type,
           ...(animoSubs.length > 0 ? { subtitles: animoSubs } : {}),
         },
         quality: animoEntry.quality,
@@ -1243,12 +1247,12 @@ export async function resolveAnimeStream(
     const isMovieEntry = Boolean(data.isMovie || ext?.isMovie);
     const effectiveLookupEpisode = isMovieEntry ? 1 : data.episode;
 
-    // If Server 1 yielded no direct hits yet, extract from Server 1 embeds in parallel with Animo mirrors.
+    // Extract direct streams from Server 1 embeds and AnimoTVSlash mirrors so both playback and multi-server downloads stay stocked.
     let extraExtractedSubs: SubtitleTrack[] = [];
     let resolvedEmbedFallbacks = embedFallbacks;
     let resolvedDefaultEmbeds = defaultServerEmbeds;
     let extraAnimoOrgMirrors: AnimeEmbedFallback[] = [];
-    if (rawSources.length === 0 || data.forDownload) {
+    if (rawSources.length < 2 || data.forDownload) {
       const [fallbackExtracted, animoOrgMirrors] = await Promise.all([
         extractDirectStreamsAndSubsFromEmbeds(defaultServerEmbeds, {
           langLabel:
@@ -1276,6 +1280,8 @@ export async function resolveAnimeStream(
           source: {
             ...src,
             serverId: "server-1",
+            downloadUrl: src.downloadUrl ?? src.url,
+            downloadType: src.downloadType ?? src.type,
             ...(extraExtractedSubs.length > 0 ? { subtitles: extraExtractedSubs } : {}),
           },
           quality: null,
@@ -1286,6 +1292,36 @@ export async function resolveAnimeStream(
         extraAnimoOrgMirrors = animoOrgMirrors;
         resolvedDefaultEmbeds = dedupeEmbeds([...defaultServerEmbeds, ...animoOrgMirrors]);
         resolvedEmbedFallbacks = dedupeEmbeds([...vostfrEmbeds, ...resolvedDefaultEmbeds]);
+        const animoOrgExtracted = await extractDirectStreamsAndSubsFromEmbeds(animoOrgMirrors, {
+          langLabel:
+            data.lang === "fr" && data.audio === "sub" ? "VOSTFR" : data.audio.toUpperCase(),
+          streamLang: data.audio === "dub" ? "en" : "ja",
+          requestedAudio: data.audio,
+          serverId: "server-1",
+          provider: "SHADOW Core",
+          maxCandidates: 4,
+        }).catch(() => ({ sources: [], subtitles: [], upstreamUrls: [] }));
+        const animoOrgSubs = normalizeSourceSubs(animoOrgExtracted.subtitles);
+        if (animoOrgSubs.length > 0) {
+          extraExtractedSubs = [...extraExtractedSubs, ...animoOrgSubs];
+        }
+        animoOrgExtracted.sources.forEach((src, i) => {
+          const up = animoOrgExtracted.upstreamUrls[i] ?? src.url;
+          const canon = canonicalUpstreamPathKey(up);
+          if (canonicalSeen.has(canon)) return;
+          canonicalSeen.add(canon);
+          rawSources.push({
+            source: {
+              ...src,
+              serverId: "server-1",
+              downloadUrl: src.downloadUrl ?? src.url,
+              downloadType: src.downloadType ?? src.type,
+              ...(animoOrgSubs.length > 0 ? { subtitles: animoOrgSubs } : {}),
+            },
+            quality: null,
+            priority: 5,
+          });
+        });
       }
     }
 
@@ -1408,6 +1444,8 @@ export async function resolveAnimeStream(
               ...mSrc,
               serverId: "server-1",
               provider: mSrc.provider || "SHADOW Movie",
+              downloadUrl: mSrc.downloadUrl ?? mSrc.url,
+              downloadType: mSrc.downloadType ?? mSrc.type,
               ...(movieSubs.length > 0 ? { subtitles: movieSubs } : {}),
             },
             quality: "HD",
@@ -1423,6 +1461,196 @@ export async function resolveAnimeStream(
           resolvedDefaultEmbeds = dedupeEmbeds([...resolvedDefaultEmbeds, ...workingMovieEmbeds]);
           resolvedEmbedFallbacks = dedupeEmbeds([...resolvedEmbedFallbacks, ...workingMovieEmbeds]);
         }
+      }
+    }
+
+    // Theatrical compilation / premiere anime movie fallback (e.g. Dan Da Dan: First Encounter,
+    // Dan Da Dan: Evil Eye, Swordsmith Village, Hashira Training, Kaiju No. 8: Mission Recon):
+    // When NO standalone movie stream AND NO working movie embed exist anywhere, bridge to the canonical opening arc!
+    const hasWorkingMovieEmbedBeforeComp = resolvedEmbedFallbacks.some(
+      (e) => e.available !== false,
+    );
+    if (isMovieEntry && rawSources.length === 0 && !hasWorkingMovieEmbedBeforeComp) {
+      const joinedMovieTitles = allTitles.filter(Boolean).join(" ").toLowerCase();
+      const COMPILATION_FILM_TARGETS: {
+        pattern: RegExp;
+        anilistId: string;
+        malId: number;
+        episode: number;
+        titles: string[];
+      }[] = [
+        {
+          pattern: /\bdan\s*da\s*dan\b.*\bfirst\s*encounter\b/i,
+          anilistId: "171018",
+          malId: 57334,
+          episode: 1,
+          titles: ["DAN DA DAN", "Dandadan"],
+        },
+        {
+          pattern: /\bdan\s*da\s*dan\b.*\bevil\s*eye\b/i,
+          anilistId: "185660",
+          malId: 60543,
+          episode: 1,
+          titles: ["DAN DA DAN Season 2", "Dandadan 2nd Season", "DAN DA DAN"],
+        },
+        {
+          pattern: /\bdemon\s*slayer\b.*\bswordsmith\s*village\b/i,
+          anilistId: "145139",
+          malId: 51019,
+          episode: 1,
+          titles: ["Demon Slayer: Kimetsu no Yaiba Swordsmith Village Arc"],
+        },
+        {
+          pattern: /\bdemon\s*slayer\b.*\bhashira\s*training\b/i,
+          anilistId: "166240",
+          malId: 55701,
+          episode: 1,
+          titles: ["Demon Slayer: Kimetsu no Yaiba Hashira Training Arc"],
+        },
+        {
+          pattern: /\bkaiju\s*no\.?\s*8\b.*\bmission\s*recon\b/i,
+          anilistId: "153288",
+          malId: 52588,
+          episode: 1,
+          titles: ["Kaiju No. 8"],
+        },
+        {
+          pattern: /\bjujutsu\s*kaisen\b.*\bhidden\s*inventory\b/i,
+          anilistId: "145064",
+          malId: 51009,
+          episode: 1,
+          titles: ["JUJUTSU KAISEN Season 2", "Jujutsu Kaisen"],
+        },
+      ];
+      const compTarget = COMPILATION_FILM_TARGETS.find((c) => c.pattern.test(joinedMovieTitles));
+      if (compTarget) {
+        const compMpUrl = `https://megaplay.buzz/stream/mal/${compTarget.malId}/${compTarget.episode}/${data.audio}`;
+        const [compAniHit, compMp, compAnimo, compHi, compOnyx, compPahe] = await Promise.all([
+          queryAnimeEndpoint(compTarget.malId, { ...data, episode: compTarget.episode }).catch(
+            () => null,
+          ),
+          extractMegaplayDirectStream(compMpUrl, {
+            requestedAudio: data.audio,
+            label: "SHADOW Server 1",
+            langLabel: data.audio.toUpperCase(),
+            streamLang: data.audio === "dub" ? "en" : "ja",
+          }).catch(() => null),
+          fetchAnimoTvSlashSources({
+            anilistId: compTarget.anilistId,
+            episode: compTarget.episode,
+            audio: data.audio,
+          }).catch(() => ({ sources: [], subtitles: [] })),
+          data.lang === "en"
+            ? import("./anime-en").then((m) =>
+                m
+                  .resolveHianimeServer({
+                    titles: compTarget.titles,
+                    episode: compTarget.episode,
+                    audio: data.audio,
+                    isMovie: false,
+                  })
+                  .catch(() => null),
+              )
+            : Promise.resolve(null),
+          data.lang === "en"
+            ? import("./anime-en").then((m) =>
+                m
+                  .resolveOnyxServer({
+                    titles: compTarget.titles,
+                    episode: compTarget.episode,
+                    audio: data.audio,
+                    isMovie: false,
+                  })
+                  .catch(() => null),
+              )
+            : Promise.resolve(null),
+          data.lang === "en"
+            ? import("./anime-en").then((m) =>
+                m
+                  .resolveAnimePaheServer({
+                    titles: compTarget.titles,
+                    episode: compTarget.episode,
+                    audio: data.audio,
+                    isMovie: false,
+                  })
+                  .catch(() => null),
+              )
+            : Promise.resolve(null),
+        ]);
+
+        effectiveMalId = compTarget.malId;
+        if (compMp?.source?.url && compMp.rawUpstreamUrl) {
+          const canon = canonicalUpstreamPathKey(compMp.rawUpstreamUrl);
+          if (!canonicalSeen.has(canon)) {
+            canonicalSeen.add(canon);
+            const mpSubs = normalizeSourceSubs(compMp.subtitles);
+            rawSources.push({
+              source: {
+                ...compMp.source,
+                serverId: "server-1",
+                provider: "SHADOW Server 1",
+                downloadUrl: compMp.source.url,
+                downloadType: compMp.source.type,
+                ...(mpSubs.length > 0 ? { subtitles: mpSubs } : {}),
+              },
+              quality: "HD",
+              priority: 10,
+            });
+          }
+        }
+        if (compAniHit?.url && !(data.audio === "dub" && looksSubOnlyResponse(compAniHit))) {
+          const canon = canonicalUpstreamPathKey(compAniHit.url);
+          if (!canonicalSeen.has(canon)) {
+            canonicalSeen.add(canon);
+            const kind =
+              compAniHit.url.includes("/api/proxy/stream") || compAniHit.type === "mp4"
+                ? "stream"
+                : "hls";
+            const rewritten = rewriteAnimeProxyPath(compAniHit.url, kind);
+            const st =
+              kind === "stream" || rewritten.startsWith("/api/anilast/stream")
+                ? "mp4"
+                : inferStreamType(rewritten, compAniHit.type);
+            const hitSubs = normalizeSourceSubs(compAniHit.subtitles);
+            rawSources.push({
+              source: {
+                url: rewritten,
+                type: st,
+                label: `Server 1 · ${data.audio.toUpperCase()}`,
+                lang: data.audio,
+                serverId: "server-1",
+                provider: compAniHit.provider || "SHADOW Server 1",
+                downloadUrl: rewritten,
+                downloadType: st,
+                ...(hitSubs.length > 0 ? { subtitles: hitSubs } : {}),
+              },
+              quality: compAniHit.quality ?? null,
+              priority: 8,
+            });
+          }
+        }
+        for (const animoEntry of compAnimo.sources) {
+          const canon = canonicalUpstreamPathKey(animoEntry.upstreamUrl);
+          if (canonicalSeen.has(canon)) continue;
+          canonicalSeen.add(canon);
+          rawSources.push({
+            source: {
+              ...animoEntry.source,
+              serverId: "server-1",
+              provider: "SHADOW Core",
+              downloadUrl: animoEntry.source.downloadUrl ?? animoEntry.source.url,
+              downloadType: animoEntry.source.downloadType ?? animoEntry.source.type,
+            },
+            quality: animoEntry.quality,
+            priority: 7,
+          });
+        }
+        if (compPahe && !enBackups.animePahe) enBackups.animePahe = compPahe;
+        if (compHi && !enBackups.hianimeAllAnime) enBackups.hianimeAllAnime = compHi;
+        if (compOnyx && !enBackups.onyxBackup) enBackups.onyxBackup = compOnyx;
+        addEnBackupSource(compPahe, 4);
+        addEnBackupSource(compHi, 3);
+        addEnBackupSource(compOnyx, 2);
       }
     }
 

@@ -16,25 +16,47 @@ import { watchlist } from "@/lib/watchlist/store";
 vi.mock("@tanstack/react-router", () => ({
   Link: ({
     to,
+    params,
+    search,
     children,
     className,
     onClick,
     ...rest
   }: {
     to?: string;
+    params?: Record<string, string | number | undefined>;
+    search?: Record<string, string | number | undefined>;
     children?: ReactNode;
     className?: string;
     onClick?: () => void;
     [key: string]: unknown;
-  }) => (
-    <a href={typeof to === "string" ? to : "#"} className={className} onClick={onClick} {...rest}>
-      {children}
-    </a>
-  ),
+  }) => {
+    let href = typeof to === "string" ? to : "#";
+    if (params) {
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== undefined) href = href.replace(`$${k}`, String(v));
+      }
+    }
+    if (search) {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(search)) {
+        if (v !== undefined) qs.set(k, String(v));
+      }
+      const encoded = qs.toString();
+      if (encoded) href += `?${encoded}`;
+    }
+    return (
+      <a href={href} className={className} onClick={onClick} {...rest}>
+        {children}
+      </a>
+    );
+  },
 }));
 
 import { SectionPage } from "@/components/media/SectionPage";
 import { Shelf } from "@/components/media/Shelf";
+import { ShowDetailBody } from "@/components/media/ShowDetailBody";
+import { WatchlistPage } from "@/components/media/WatchlistPage";
 import { SettingsPage } from "@/components/settings/SettingsPage";
 import VideoPlayer from "@/components/player/VideoPlayer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -408,5 +430,199 @@ describe("SettingsPage UI & Homepage Continue Watching shelf controls", () => {
     fireEvent.click(screen.getByRole("button", { name: /Clear History/i }));
     expect(playbackProgress.getContinueWatchingSnapshot()).toHaveLength(0);
     expect(screen.queryByTestId("continue-watching-shelf")).toBeNull();
+  });
+
+  it("flushes progress immediately on seeked and removes finished movies from Continue Watching on ended", () => {
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
+    vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+
+    const onTimeProgress = vi.fn((cur: number, dur: number) => {
+      playbackProgress.save({
+        source: MOVIE_ITEM.source,
+        id: MOVIE_ITEM.id,
+        season: 1,
+        episode: 1,
+        currentTime: cur,
+        duration: dur,
+        item: MOVIE_ITEM,
+      });
+    });
+
+    const { container } = render(
+      <VideoPlayer
+        stream={{
+          url: "https://example.com/matrix.mp4",
+          type: "mp4",
+          provider: "SHADOW Stream",
+          isDemo: false,
+        }}
+        title={MOVIE_ITEM.title}
+        subtitle="Full Movie"
+        onBack={() => {}}
+        onTimeProgress={onTimeProgress}
+      />,
+    );
+
+    const video = container.querySelector("video") as HTMLVideoElement;
+    Object.defineProperty(video, "duration", { configurable: true, value: 1200 });
+
+    // Immediate save on seeked (without waiting for 1500ms interval)
+    video.currentTime = 450;
+    fireEvent(video, new Event("seeked"));
+
+    expect(onTimeProgress).toHaveBeenCalledWith(450, 1200);
+    expect(playbackProgress.getContinueWatchingSnapshot()).toHaveLength(1);
+    expect(playbackProgress.get(MOVIE_ITEM.source, MOVIE_ITEM.id, 1, 1)?.currentTime).toBe(450);
+
+    // Reaching end saves duration (>= 97%) so finished movie drops from Continue Watching & resets resume
+    video.currentTime = 1198;
+    fireEvent(video, new Event("ended"));
+
+    expect(onTimeProgress).toHaveBeenLastCalledWith(1200, 1200);
+    expect(playbackProgress.getContinueWatchingSnapshot()).toHaveLength(0);
+    expect(playbackProgress.get(MOVIE_ITEM.source, MOVIE_ITEM.id, 1, 1)).toBeNull();
+
+    vi.restoreAllMocks();
+  });
+
+  it("clears non-anime lastWatched & progress entries with clearHistory('other') even when absent from Continue Watching", () => {
+    playbackProgress.save({
+      source: ANIME_ITEM.source,
+      id: ANIME_ITEM.id,
+      season: 1,
+      episode: 2,
+      currentTime: 300,
+      duration: 1420,
+      item: ANIME_ITEM,
+    });
+    // Save movie progress without item metadata (not in continueCacheList)
+    playbackProgress.save({
+      source: MOVIE_ITEM.source,
+      id: MOVIE_ITEM.id,
+      season: 1,
+      episode: 1,
+      currentTime: 900,
+      duration: 7200,
+    });
+
+    expect(playbackProgress.getLastWatched(MOVIE_ITEM.source, MOVIE_ITEM.id)).not.toBeNull();
+
+    playbackProgress.clearHistory("other");
+
+    expect(playbackProgress.getLastWatched(MOVIE_ITEM.source, MOVIE_ITEM.id)).toBeNull();
+    expect(playbackProgress.get(MOVIE_ITEM.source, MOVIE_ITEM.id, 1, 1)).toBeNull();
+    // Anime history remains untouched
+    expect(playbackProgress.getLastWatched(ANIME_ITEM.source, ANIME_ITEM.id)?.episode).toBe(2);
+    expect(playbackProgress.getContinueWatchingSnapshot()).toHaveLength(1);
+  });
+
+  it("renders WatchlistPage Watch History tab with formatted progress, Resume links, and removal controls", () => {
+    playbackProgress.save({
+      source: ANIME_ITEM.source,
+      id: ANIME_ITEM.id,
+      season: 1,
+      episode: 5,
+      currentTime: 300,
+      duration: 1200,
+      audio: "sub",
+      item: ANIME_ITEM,
+    });
+    playbackProgress.save({
+      source: MOVIE_ITEM.source,
+      id: MOVIE_ITEM.id,
+      season: 1,
+      episode: 1,
+      currentTime: 1800,
+      duration: 7200,
+      item: MOVIE_ITEM,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <LanguageProvider>
+          <MediaModalProvider>
+            <WatchlistPage initialTab="history" />
+          </MediaModalProvider>
+        </LanguageProvider>
+      </QueryClientProvider>,
+    );
+
+    const list = screen.getByTestId("watch-history-tab-list");
+    expect(list).toBeInTheDocument();
+    expect(screen.getByText("Attack on Titan")).toBeInTheDocument();
+    expect(screen.getByText("The Matrix")).toBeInTheDocument();
+    expect(screen.getByText("5:00 / 20:00")).toBeInTheDocument();
+    expect(screen.getAllByText("25%")).toHaveLength(2);
+
+    const resumeLinks = screen.getAllByRole("link", { name: /Resume/i });
+    expect(resumeLinks[0]?.getAttribute("href")).toContain("/watch/cinemeta/movie-tt0133093");
+
+    // Delete single entry
+    fireEvent.click(
+      screen.getByRole("button", { name: /Delete watch history for Attack on Titan/i }),
+    );
+    expect(screen.queryByText("Attack on Titan")).toBeNull();
+    expect(screen.getByText("The Matrix")).toBeInTheDocument();
+
+    // Clear all remaining history
+    fireEvent.click(screen.getByRole("button", { name: /Clear History/i }));
+    expect(screen.queryByTestId("watch-history-tab-list")).toBeNull();
+    expect(playbackProgress.getContinueWatchingSnapshot()).toHaveLength(0);
+  });
+
+  it("displays per-episode watch percentage and Watched badge inside ShowDetailBody", () => {
+    playbackProgress.save({
+      source: ANIME_ITEM.source,
+      id: ANIME_ITEM.id,
+      season: 1,
+      episode: 1,
+      currentTime: 630,
+      duration: 1400,
+      audio: "sub",
+      item: ANIME_ITEM,
+    });
+    playbackProgress.save({
+      source: ANIME_ITEM.source,
+      id: ANIME_ITEM.id,
+      season: 1,
+      episode: 2,
+      currentTime: 1380,
+      duration: 1400,
+      audio: "sub",
+      item: ANIME_ITEM,
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    queryClient.setQueryData(["detail", "anilist", ANIME_ITEM.id, "en"], {
+      ...ANIME_ITEM,
+      seasons: [1],
+      episodes: [
+        { id: "ep-1", number: 1, season: 1, title: "Episode 1" },
+        { id: "ep-2", number: 2, season: 1, title: "Episode 2" },
+      ],
+      cast: [],
+      relations: [],
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <LanguageProvider>
+          <MediaModalProvider>
+            <ShowDetailBody item={ANIME_ITEM} mode="page" />
+          </MediaModalProvider>
+        </LanguageProvider>
+      </QueryClientProvider>,
+    );
+
+    const episodeList = screen.getByTestId("ordered-episode-list");
+    expect(episodeList).toBeInTheDocument();
+    expect(screen.getByText("45%")).toBeInTheDocument();
+    expect(screen.getByText("Watched")).toBeInTheDocument();
   });
 });

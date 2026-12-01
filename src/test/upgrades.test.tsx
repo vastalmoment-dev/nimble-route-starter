@@ -441,15 +441,15 @@ describe("Global playback keyboard shortcuts & accessibility", () => {
     });
     playSpy.mockClear();
 
-    // Space toggles play
+    // Space toggles play (status shown only via button state/icon, no text overlay)
     fireEvent.keyDown(window, { key: " " });
     expect(playSpy).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("player-shortcut-feedback").textContent).toBe("Play");
+    expect(screen.queryByTestId("player-shortcut-feedback")).toBeNull();
 
     // Uppercase K toggles pause (case-insensitive)
     fireEvent.keyDown(window, { key: "K" });
     expect(pauseSpy).toHaveBeenCalledTimes(1);
-    expect(screen.getByTestId("player-shortcut-feedback").textContent).toBe("Pause");
+    expect(screen.queryByTestId("player-shortcut-feedback")).toBeNull();
 
     // ArrowRight seeks forward 10s, J seeks backward 10s
     fireEvent.keyDown(window, { key: "ArrowRight" });

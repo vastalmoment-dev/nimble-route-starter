@@ -1155,15 +1155,13 @@ export default function VideoPlayer({
       autoplayBlockedRef.current = false;
       userPausedRef.current = false;
       triggerCenterPulse("play");
-      announce(t("player.play"));
       void v.play?.()?.catch?.(() => {});
     } else {
       userPausedRef.current = true;
       triggerCenterPulse("pause");
-      announce(t("player.pause"));
       v.pause();
     }
-  }, [announce, t, triggerCenterPulse]);
+  }, [triggerCenterPulse]);
 
   const seekBy = useCallback(
     (delta: number) => {
@@ -1724,6 +1722,7 @@ export default function VideoPlayer({
               setWaiting(false);
             }
             syncSubtitlesAt(v.currentTime);
+            onProgressRef.current?.(v.currentTime, v.duration || 0);
             reportBufferAndState(v);
           }}
           onDurationChange={(e) => {
@@ -1746,7 +1745,7 @@ export default function VideoPlayer({
             const d = e.currentTarget.duration || 0;
             const cur = e.currentTarget.currentTime || 0;
             if (d > 5 && cur >= d - 5) {
-              onProgressRef.current?.(0, d);
+              onProgressRef.current?.(Math.max(cur, d), d);
             }
             if (!onNext) return;
             if (autoNext) setUpNextIn(3);
@@ -1774,7 +1773,7 @@ export default function VideoPlayer({
           <div
             data-testid="player-poster-skeleton"
             aria-hidden="true"
-            className="pointer-events-none absolute inset-0 overflow-hidden bg-surface"
+            className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden bg-surface"
           >
             {poster && (
               <img
@@ -1783,8 +1782,12 @@ export default function VideoPlayer({
                 className="size-full scale-105 object-cover opacity-55 blur-[2px]"
               />
             )}
-            <div className="absolute inset-0 skeleton-shimmer opacity-40" />
             <div className="absolute inset-0 bg-gradient-to-t from-scrim/90 via-scrim/35 to-scrim/60" />
+            {!(waiting || switchingMessage) && !compact && (
+              <span className="relative z-10 inline-flex size-12 items-center justify-center rounded-full border border-foreground/15 bg-scrim/75 shadow-card backdrop-blur-md">
+                <Loader2 className="size-6 animate-spin text-cerulean" />
+              </span>
+            )}
           </div>
         )}
 
@@ -1807,18 +1810,23 @@ export default function VideoPlayer({
         <div
           role="status"
           aria-live="polite"
+          aria-label={switchingMessage ?? t("common.loading")}
           data-testid="player-buffering-status"
-          className="pointer-events-none absolute inset-0 z-[5] flex flex-col justify-between p-4"
+          className="pointer-events-none absolute inset-0 z-[5] flex items-center justify-center p-4"
         >
-          <div className="h-0.5 w-full overflow-hidden rounded-full bg-foreground/15">
-            <div className="h-full w-1/2 animate-pulse rounded-full bg-cerulean" />
-          </div>
-          <div className="mb-14 flex items-center justify-center sm:mb-20">
+          {switchingMessage ? (
             <span className="inline-flex items-center gap-2 rounded-full border border-foreground/15 bg-scrim/85 px-3.5 py-1.5 text-xs font-semibold text-foreground shadow-card backdrop-blur-md">
               <Loader2 className="size-3.5 animate-spin text-cerulean" />
-              <span>{switchingMessage ?? t("common.loading")}</span>
+              <span>{switchingMessage}</span>
             </span>
-          </div>
+          ) : (
+            <span className="inline-flex size-12 items-center justify-center rounded-full border border-foreground/15 bg-scrim/75 shadow-card backdrop-blur-md">
+              <Loader2
+                data-testid="player-buffering-spinner"
+                className="size-6 animate-spin text-cerulean"
+              />
+            </span>
+          )}
         </div>
       )}
 

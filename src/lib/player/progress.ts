@@ -60,6 +60,16 @@ export function showKey(source: Source | string, id: string): string {
   return `${source}:${id}`;
 }
 
+export function formatPlaybackClock(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
+  const whole = Math.floor(seconds);
+  const h = Math.floor(whole / 3600);
+  const m = Math.floor((whole % 3600) / 60);
+  const s = whole % 60;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
+}
+
 function readMap<T>(storageKey: string): Record<string, T> {
   if (typeof window === "undefined") return {};
   try {
@@ -361,12 +371,10 @@ export const playbackProgress = {
       if (
         removedShowKeys.has(key) ||
         (scope === "anime" && isAnilist) ||
-        (scope === "other" && !isAnilist && !removedShowKeys.has(key))
+        (scope === "other" && !isAnilist)
       ) {
-        if (scope === "anime" ? removedShowKeys.has(key) || isAnilist : removedShowKeys.has(key)) {
-          delete lastMap[key];
-          removedShowKeys.add(key);
-        }
+        delete lastMap[key];
+        removedShowKeys.add(key);
       }
     }
 
@@ -399,23 +407,31 @@ export function useContinueWatching(): ContinueWatchingEntry[] {
   );
 }
 
+export function useProgressMap(): Record<string, PlaybackProgressEntry> {
+  return useSyncExternalStore(
+    playbackProgress.subscribe,
+    playbackProgress.getProgressMapSnapshot,
+    () => EMPTY_PROGRESS_MAP,
+  );
+}
+
 export function useShowProgress(source: Source | string, id: string) {
   const lastMap = useSyncExternalStore(
     playbackProgress.subscribe,
     playbackProgress.getLastMapSnapshot,
     () => EMPTY_LAST_MAP,
   );
-  const progMap = useSyncExternalStore(
-    playbackProgress.subscribe,
-    playbackProgress.getProgressMapSnapshot,
-    () => EMPTY_PROGRESS_MAP,
-  );
+  const progMap = useProgressMap();
   const last = lastMap[showKey(source, id)] ?? null;
-  if (!last) return { last: null, progressPct: null as number | null };
+  if (!last) {
+    return { last: null, progressPct: null as number | null, currentTime: 0, duration: 0 };
+  }
   const entry = progMap[episodeProgressKey(source, id, last.season, last.episode)];
+  const currentTime = entry?.currentTime ?? 0;
+  const duration = entry?.duration ?? 0;
   const progressPct =
-    entry && entry.duration > 30 && entry.currentTime > 1
-      ? Math.min(100, Math.max(4, Math.round((entry.currentTime / entry.duration) * 100)))
+    duration > 30 && currentTime > 1
+      ? Math.min(100, Math.max(4, Math.round((currentTime / duration) * 100)))
       : null;
-  return { last, progressPct };
+  return { last, progressPct, currentTime, duration };
 }

@@ -65,7 +65,15 @@ function isAllowedImageUrl(target: string | null): boolean {
   }
 }
 
-export function rewriteHlsPlaylist(body: string, playlistBaseUrl?: string): string {
+export function rewriteHlsPlaylist(
+  body: string,
+  playlistBaseUrl?: string,
+  refererOverride?: string | null,
+): string {
+  const upstreamReferer =
+    refererOverride && /^https?:\/\//i.test(refererOverride)
+      ? refererOverride
+      : `${ANILAST_ORIGIN}/`;
   const rewriteUri = (uri: string): string => {
     if (uri.startsWith("/api/anilast/hls") || uri.startsWith("/api/media/segment")) {
       return uri;
@@ -74,7 +82,7 @@ export function rewriteHlsPlaylist(body: string, playlistBaseUrl?: string): stri
       try {
         const parsed = new URL(uri, ANILAST_ORIGIN);
         const innerUrl = parsed.searchParams.get("url");
-        const innerRef = parsed.searchParams.get("ref");
+        const innerRef = parsed.searchParams.get("ref") ?? upstreamReferer;
         const isInnerPlaylist =
           innerUrl && (/\.m3u8(\?|#|$)/i.test(innerUrl) || /master\.txt(\?|#|$)/i.test(innerUrl));
         if (innerUrl && innerRef && !isInnerPlaylist) {
@@ -91,7 +99,7 @@ export function rewriteHlsPlaylist(body: string, playlistBaseUrl?: string): stri
     if (playlistBaseUrl) {
       try {
         const abs = new URL(uri, playlistBaseUrl).toString();
-        return signMediaProxyUrl(abs, `${ANILAST_ORIGIN}/`);
+        return signMediaProxyUrl(abs, upstreamReferer);
       } catch {
         return uri;
       }
@@ -357,10 +365,11 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
     const looksLikePlaylist =
       isHls && (!isBinarySegment || /mpegurl|m3u8/i.test(contentType) || isExplicitPlaylistUrl);
 
+    const refParam = url.searchParams.get("ref");
     if (looksLikePlaylist) {
       const text = await upstream.text();
       if (text.includes("#EXTM3U")) {
-        const rewritten = rewriteHlsPlaylist(text, target ?? upstreamUrl);
+        const rewritten = rewriteHlsPlaylist(text, target ?? upstreamUrl, refParam);
         return new Response(rewritten, {
           status: 200,
           headers: {
@@ -390,7 +399,7 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
 
       if (headUtf8.startsWith("#EXTM3U")) {
         const text = await readRemainingText(first, reader);
-        const rewritten = rewriteHlsPlaylist(text, target ?? upstreamUrl);
+        const rewritten = rewriteHlsPlaylist(text, target ?? upstreamUrl, refParam);
         return new Response(rewritten, {
           status: 200,
           headers: {

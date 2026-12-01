@@ -20,6 +20,7 @@ import { isAnimeItem } from "@/lib/catalog/anime-bridge";
 import { useOfflineLibrary } from "@/lib/download/offline-db";
 import { useT } from "@/lib/i18n";
 import {
+  formatPlaybackClock,
   playbackProgress,
   useContinueWatching,
   type ContinueWatchingEntry,
@@ -37,16 +38,6 @@ import { useWatchlist } from "@/lib/watchlist/store";
 type HistoryFilter = "all" | "anime" | "other";
 
 const SKIP_INTRO_OPTIONS: SkipIntroSeconds[] = [0, 60, 85, 90];
-
-function formatClock(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
-  const whole = Math.floor(seconds);
-  const h = Math.floor(whole / 3600);
-  const m = Math.floor((whole % 3600) / 60);
-  const s = whole % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${m}:${pad(s)}`;
-}
 
 function buildResumeSearch(
   entry: ContinueWatchingEntry,
@@ -515,8 +506,10 @@ export function SettingsPage() {
                           <>
                             <span>·</span>
                             <span>
-                              {formatClock(entry.currentTime)}
-                              {entry.duration > 1 ? ` / ${formatClock(entry.duration)}` : ""}
+                              {formatPlaybackClock(entry.currentTime)}
+                              {entry.duration > 1
+                                ? ` / ${formatPlaybackClock(entry.duration)}`
+                                : ""}
                             </span>
                           </>
                         )}

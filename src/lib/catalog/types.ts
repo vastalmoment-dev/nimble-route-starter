@@ -2,6 +2,17 @@ export type Source = "anilist" | "tvmaze" | "tmdb" | "cinemeta";
 export type SectionId =
   "anime" | "k-dramas" | "hollywood" | "bollywood" | "tollywood" | "nollywood" | "cartoons";
 
+export interface MediaFuzzyDate {
+  year?: number | null;
+  month?: number | null;
+  day?: number | null;
+}
+
+export interface MediaNextAiring {
+  episode: number;
+  airingAt: number;
+}
+
 export interface MediaItem {
   /** Globally unique: `${source}:${id}` */
   key: string;
@@ -20,6 +31,10 @@ export interface MediaItem {
   language?: string | null;
   network?: string | null;
   status?: string | null;
+  rawStatus?: string | null;
+  startDate?: MediaFuzzyDate | null;
+  nextAiringEpisode?: MediaNextAiring | null;
+  releaseDate?: string | null;
   runtime?: number | null;
   episodesCount?: number | null;
   /** Rank-only signal inside a single source; never compare across sources. */
@@ -44,6 +59,8 @@ export interface Episode {
   thumbnail?: string | null;
   description?: string | null;
   runtime?: number | null;
+  airingAt?: number | null;
+  releaseDate?: string | null;
 }
 
 export interface CastMember {
@@ -60,6 +77,9 @@ export interface MediaRelation {
   title: string;
   relationType: string;
   status?: string | null;
+  rawStatus?: string | null;
+  startDate?: MediaFuzzyDate | null;
+  nextAiringEpisode?: MediaNextAiring | null;
   format?: string | null;
   year?: number | null;
   episodesCount?: number | null;

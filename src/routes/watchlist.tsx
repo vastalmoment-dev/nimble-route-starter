@@ -19,7 +19,7 @@ function WatchlistRoutePage() {
 export const Route = createFileRoute("/watchlist")({
   validateSearch: z.object({
     tab: z
-      .enum(["all", "downloads", "offline", "anime", "cartoons", "movies", "series"])
+      .enum(["all", "history", "downloads", "offline", "anime", "cartoons", "movies", "series"])
       .optional(),
   }),
   head: () => ({

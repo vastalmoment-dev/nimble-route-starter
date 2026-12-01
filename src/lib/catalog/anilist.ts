@@ -13,6 +13,7 @@ const MEDIA_FIELDS = `
   coverImage { extraLarge large medium }
   bannerImage
   seasonYear
+  startDate { year month day }
   averageScore
   popularity
   genres
@@ -33,6 +34,7 @@ interface AniMedia {
   coverImage: { extraLarge: string | null; large: string | null; medium?: string | null };
   bannerImage: string | null;
   seasonYear: number | null;
+  startDate?: { year?: number | null; month?: number | null; day?: number | null } | null;
   averageScore: number | null;
   popularity: number | null;
   genres: string[];
@@ -155,12 +157,15 @@ export function mapAniMedia(
     poster,
     posterHd,
     backdrop: m.bannerImage,
-    year: m.seasonYear,
+    year: m.seasonYear ?? m.startDate?.year ?? null,
     rating: m.averageScore != null ? m.averageScore / 10 : null,
     genres: (m.genres ?? []).map((g) => localizeAniGenre(g, lang)),
     description: stripHtml(m.description),
     language: lang === "fr" ? "Japonais" : "Japanese",
     status: localizeAniStatus(m.status, lang),
+    rawStatus: m.status ?? null,
+    startDate: m.startDate ?? null,
+    nextAiringEpisode: m.nextAiringEpisode ?? null,
     runtime: m.duration,
     episodesCount: airedEpisodes ?? m.episodes,
     latestEpisode: overrideLatestEp ?? airedEpisodes ?? null,
@@ -578,6 +583,7 @@ export async function fetchAnimeDetail(
       type R = {
         Media: AniMedia & {
           airingSchedule?: { nodes?: { episode: number; airingAt: number }[] | null } | null;
+          upcomingSchedule?: { nodes?: { episode: number; airingAt: number }[] | null } | null;
           streamingEpisodes: { title: string | null; thumbnail: string | null }[];
           externalLinks: { site: string; url: string; type: string | null }[] | null;
           relations: { edges: AniRelationEdge[] };
@@ -593,6 +599,7 @@ export async function fetchAnimeDetail(
         `query ($id: Int) { Media(id: $id, type: ANIME) {
         ${MEDIA_FIELDS}
         airingSchedule(notYetAired: false, perPage: 50) { nodes { episode airingAt } }
+        upcomingSchedule: airingSchedule(notYetAired: true, perPage: 25) { nodes { episode airingAt } }
         streamingEpisodes { title thumbnail }
         externalLinks { site url type }
         relations {
@@ -630,6 +637,16 @@ export async function fetchAnimeDetail(
         }
         return max;
       }, 0);
+      const upcomingByEpisode = new Map<number, number>();
+      for (const node of m.upcomingSchedule?.nodes ?? []) {
+        if (node && typeof node.episode === "number" && typeof node.airingAt === "number") {
+          upcomingByEpisode.set(node.episode, node.airingAt);
+        }
+      }
+      if (m.nextAiringEpisode?.episode && m.nextAiringEpisode.airingAt) {
+        upcomingByEpisode.set(m.nextAiringEpisode.episode, m.nextAiringEpisode.airingAt);
+      }
+
       const total =
         Math.max(
           m.episodes ?? 0,
@@ -641,17 +658,20 @@ export async function fetchAnimeDetail(
 
       const epWord = lang === "fr" ? "Épisode" : "Episode";
       const episodes = Array.from({ length: Math.min(total, 5000) }, (_, i) => {
+        const epNum = i + 1;
         const se = streaming.find(
-          (s) => s.title && new RegExp(`^Episode ${i + 1}\\b`, "i").test(s.title),
+          (s) => s.title && new RegExp(`^Episode ${epNum}\\b`, "i").test(s.title),
         );
-        const title = se?.title?.replace(/^Episode \d+\s*-\s*/i, "") || `${epWord} ${i + 1}`;
+        const title = se?.title?.replace(/^Episode \d+\s*-\s*/i, "") || `${epWord} ${epNum}`;
+        const upcomingAiringAt = upcomingByEpisode.get(epNum) ?? null;
         return {
-          id: `${id}-${i + 1}`,
-          number: i + 1,
+          id: `${id}-${epNum}`,
+          number: epNum,
           season: 1,
           title,
           thumbnail: se?.thumbnail ?? null,
           runtime: m.duration,
+          ...(upcomingAiringAt ? { airingAt: upcomingAiringAt } : {}),
         };
       });
 

@@ -26,6 +26,7 @@ import {
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadButton } from "@/components/media/DownloadButton";
 import { LanguageToggle } from "@/components/media/LanguageToggle";
+import { ReleaseCountdown } from "@/components/media/ReleaseCountdown";
 import {
   usePlayback,
   WatchPlayerStageSlot,
@@ -39,6 +40,7 @@ import {
   resolveAniListIdForItem,
   resolveAnimeSeasonTarget,
 } from "@/lib/catalog/anime-bridge";
+import { getReleaseCountdownInfo } from "@/lib/catalog/release-countdown";
 import type { Source } from "@/lib/catalog/types";
 import { offlineLibrary, type OfflineMediaEntry } from "@/lib/download/offline-db";
 import { downloads } from "@/lib/download/store";
@@ -209,9 +211,12 @@ function WatchPosterSkeleton({
   poster?: string | null | undefined;
   label?: string | undefined;
 }) {
+  const { t } = useT();
   return (
     <div
       data-testid="watch-poster-skeleton"
+      role="status"
+      aria-label={label || t("common.loading")}
       className="relative flex size-full flex-col items-center justify-center overflow-hidden bg-scrim p-4 text-center"
     >
       {poster && (
@@ -223,15 +228,12 @@ function WatchPosterSkeleton({
         />
       )}
       <div className="absolute inset-0 bg-gradient-to-t from-scrim via-scrim/60 to-scrim/40" />
-      <div className="relative z-10 flex flex-col items-center gap-3">
-        <div className="h-1 w-40 overflow-hidden rounded-full bg-foreground/20">
-          <div className="h-full w-1/2 animate-pulse rounded-full bg-cerulean" />
-        </div>
-        {label && (
-          <p className="rounded-full border border-foreground/10 bg-scrim/80 px-3.5 py-1 text-xs font-medium text-muted-foreground backdrop-blur-md">
-            {label}
-          </p>
-        )}
+      <div className="relative z-10 flex items-center justify-center">
+        <Loader2
+          data-testid="watch-loading-spinner"
+          className="size-10 animate-spin text-cerulean sm:size-12"
+          aria-hidden="true"
+        />
       </div>
     </div>
   );
@@ -1539,13 +1541,26 @@ export function WatchPage({
     const activeEmbeds = activeServer ? getServerEmbeds(activeServer) : [];
     const safeAniEmbedIdx = activeEmbeds.length ? Math.min(embedIndex, activeEmbeds.length - 1) : 0;
     const rawAniEmbedUrl = activeEmbeds[safeAniEmbedIdx]?.url ?? null;
+    const releaseCountdownInfo = detail.data
+      ? getReleaseCountdownInfo(detail.data, {
+          episode: detail.data.mediaType === "movie" ? null : ep,
+          season,
+          lang,
+        })
+      : null;
+    const showUnreleasedCountdown = Boolean(
+      releaseCountdownInfo?.isUnreleased &&
+      !waitingForAnimeResolve &&
+      !aniStream.data?.ok &&
+      !activeServer?.streamUrl,
+    );
     const blockSilentDubIframe =
       audio === "dub" &&
       !waitingForAnimeResolve &&
       !activeServer?.streamUrl &&
       !aniStream.data?.isFrenchAudio &&
       (Boolean(aniStream.data?.dubNotAvailable) || aniStream.data?.ok === false || !rawAniEmbedUrl);
-    const aniEmbedUrl = blockSilentDubIframe ? null : rawAniEmbedUrl;
+    const aniEmbedUrl = blockSilentDubIframe || showUnreleasedCountdown ? null : rawAniEmbedUrl;
 
     const forceServer1VostfrEmbed =
       isFrenchSub &&
@@ -1562,7 +1577,7 @@ export function WatchPage({
 
     activeEmbedTargetRef.current = {
       url: showAniNative ? null : aniEmbedUrl,
-      pool: blockSilentDubIframe ? [] : activeEmbeds,
+      pool: blockSilentDubIframe || showUnreleasedCountdown ? [] : activeEmbeds,
     };
 
     const nativePlayerSources: StreamSource[] = [];
@@ -1675,6 +1690,7 @@ export function WatchPage({
 
     const hasOnDemandDownloadCandidate =
       !waitingForAnimeResolve &&
+      !showUnreleasedCountdown &&
       !aniStream.data?.dubNotAvailable &&
       !aniStream.data?.titleUnavailable &&
       (activeEmbeds.length > 0 || serverList.some((srv) => srv.available));
@@ -1939,7 +1955,7 @@ export function WatchPage({
             </Button>
             <div className="min-w-0">
               <p className="truncate font-display text-sm font-semibold sm:text-lg">
-                {title || t("common.loading")}
+                {title || ""}
               </p>
               <p className="truncate text-xs text-muted-foreground">{subtitleLabel}</p>
             </div>
@@ -2029,7 +2045,7 @@ export function WatchPage({
                     skipSegments:
                       activeServer.skipSegments ?? aniStream.data?.skipSegments ?? undefined,
                   },
-                  title: title || t("common.loading"),
+                  title: title || "",
                   subtitle: subtitleLabel,
                   poster: detail.data?.backdrop ?? detail.data?.poster ?? null,
                   initialTime: Math.max(resumeTime, liveProgressRef.current.time),
@@ -2076,7 +2092,9 @@ export function WatchPage({
             ) : (
               <div
                 data-testid={
-                  blockSilentDubIframe ? "dub-not-available-state" : "stream-unavailable-state"
+                  blockSilentDubIframe && !showUnreleasedCountdown
+                    ? "dub-not-available-state"
+                    : "stream-unavailable-state"
                 }
                 className="relative flex flex-1 flex-col items-center justify-center overflow-hidden p-6 text-center"
               >
@@ -2089,34 +2107,47 @@ export function WatchPage({
                   />
                 )}
                 <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/75 to-black/50" />
-                <div className="relative z-10 m-auto flex max-w-md flex-col items-center gap-4">
-                  <button
-                    type="button"
-                    aria-label={t("watch.retryCheckOtherSources")}
-                    onClick={() => {
-                      setFailedServerIds([]);
-                      setFailedEmbedUrls([]);
-                      setSelectedServerId("auto");
-                      setEmbedIndex(0);
-                      void aniStream.refetch();
-                    }}
-                    className="flex size-16 items-center justify-center rounded-full border border-foreground/25 bg-scrim/80 text-foreground shadow-lg backdrop-blur-md transition duration-200 hover:scale-105 hover:border-cerulean/70 sm:size-20"
-                  >
-                    <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
-                  </button>
-                  <p className="font-display text-lg font-semibold sm:text-xl">
-                    {blockSilentDubIframe
-                      ? isFrenchDub
-                        ? t("watch.frenchDubNotOutYet")
-                        : t("watch.englishDubNotOutYet")
-                      : aniStream.data?.titleUnavailable
-                        ? t("watch.titleNotAvailableYet")
-                        : isFrenchDub
-                          ? t("watch.vfUnavailable")
-                          : aniStream.data?.error || t("watch.streamUnavailable")}
-                  </p>
+                <div className="relative z-10 m-auto flex w-full max-w-lg flex-col items-center gap-4">
+                  {showUnreleasedCountdown && detail.data ? (
+                    <ReleaseCountdown
+                      item={detail.data}
+                      episode={detail.data.mediaType === "movie" ? null : ep}
+                      season={season}
+                      lang={lang}
+                    />
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={t("watch.retryCheckOtherSources")}
+                        onClick={() => {
+                          setFailedServerIds([]);
+                          setFailedEmbedUrls([]);
+                          setSelectedServerId("auto");
+                          setEmbedIndex(0);
+                          void aniStream.refetch();
+                        }}
+                        className="flex size-16 items-center justify-center rounded-full border border-foreground/25 bg-scrim/80 text-foreground shadow-lg backdrop-blur-md transition duration-200 hover:scale-105 hover:border-cerulean/70 sm:size-20"
+                      >
+                        <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
+                      </button>
+                      <p className="font-display text-lg font-semibold sm:text-xl">
+                        {blockSilentDubIframe
+                          ? isFrenchDub
+                            ? t("watch.frenchDubNotOutYet")
+                            : t("watch.englishDubNotOutYet")
+                          : aniStream.data?.titleUnavailable
+                            ? t("watch.titleNotAvailableYet")
+                            : isFrenchDub
+                              ? t("watch.vfUnavailable")
+                              : aniStream.data?.error || t("watch.streamUnavailable")}
+                      </p>
+                    </>
+                  )}
                   <div className="flex flex-wrap justify-center gap-3">
-                    {blockSilentDubIframe && aniStream.data?.hasSubAvailable !== false ? (
+                    {blockSilentDubIframe &&
+                    !showUnreleasedCountdown &&
+                    aniStream.data?.hasSubAvailable !== false ? (
                       <Button
                         data-testid="switch-to-sub-button"
                         variant="brand"
@@ -2145,7 +2176,7 @@ export function WatchPage({
                     )}
                     <Button
                       data-testid="retry-sources-button"
-                      variant={blockSilentDubIframe ? "glass" : "brand"}
+                      variant={blockSilentDubIframe && !showUnreleasedCountdown ? "glass" : "brand"}
                       className="min-h-[44px]"
                       onClick={() => {
                         setFailedServerIds([]);
@@ -2443,16 +2474,33 @@ export function WatchPage({
       }),
       lang,
     );
+    const mediaReleaseInfo = detail.data
+      ? getReleaseCountdownInfo(detail.data, {
+          episode: isMovie ? null : ep,
+          season,
+          lang,
+        })
+      : null;
+    const showMediaUnreleasedCountdown = Boolean(
+      mediaReleaseInfo?.isUnreleased &&
+      !mediaStream.isPending &&
+      !canUseNative &&
+      !mediaStream.data?.embedFallbacks?.some((fb) => fb.available !== false),
+    );
     const serverEmbeds = mediaStream.data?.embedFallbacks ?? [];
     const seenEmbedUrls = new Set(serverEmbeds.map((fb) => fb.url));
-    const rawEmbedFallbacks = mediaStream.data?.titleUnavailable
-      ? []
-      : prioritizeEmbedsForLanguage(
-          serverEmbeds.length > 0
-            ? [...serverEmbeds, ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url))]
-            : clientEmbedFallbacks,
-          lang,
-        );
+    const rawEmbedFallbacks =
+      mediaStream.data?.titleUnavailable || showMediaUnreleasedCountdown
+        ? []
+        : prioritizeEmbedsForLanguage(
+            serverEmbeds.length > 0
+              ? [
+                  ...serverEmbeds,
+                  ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url)),
+                ]
+              : clientEmbedFallbacks,
+            lang,
+          );
     const embedFallbacks = rawEmbedFallbacks.filter((fb) => !failedEmbedUrls.includes(fb.url));
     const safeEmbedIdx = embedFallbacks.length
       ? Math.min(embedIndex, embedFallbacks.length - 1)
@@ -2693,7 +2741,7 @@ export function WatchPage({
                     ? { sources: mediaStream.data.sources }
                     : {}),
                 },
-                title: title || t("common.loading"),
+                title: title || "",
                 subtitle: isMovie
                   ? `${t("watch.fullMovie")}${lang === "fr" ? " · FR" : ""}`
                   : `${seasons.length > 1 ? `${t("detail.season")} ${season} · ` : ""}${t("detail.episode")} ${ep}${
@@ -2746,7 +2794,7 @@ export function WatchPage({
             </Button>
             <div className="min-w-0">
               <p className="truncate font-display text-sm font-semibold sm:text-lg">
-                {title || t("common.loading")}
+                {title || ""}
               </p>
               <p className="text-xs text-muted-foreground">
                 {isMovie
@@ -2836,13 +2884,22 @@ export function WatchPage({
           ) : (
             <div
               data-testid="media-unavailable-state"
-              className="m-auto flex max-w-md flex-col items-center gap-4 text-center"
+              className="m-auto flex w-full max-w-lg flex-col items-center gap-4 text-center"
             >
-              <p className="font-display text-xl font-semibold">
-                {mediaStream.data?.titleUnavailable
-                  ? t("watch.titleNotAvailableYet")
-                  : mediaStream.data?.error || t("watch.streamUnavailable")}
-              </p>
+              {showMediaUnreleasedCountdown && detail.data ? (
+                <ReleaseCountdown
+                  item={detail.data}
+                  episode={isMovie ? null : ep}
+                  season={season}
+                  lang={lang}
+                />
+              ) : (
+                <p className="font-display text-xl font-semibold">
+                  {mediaStream.data?.titleUnavailable
+                    ? t("watch.titleNotAvailableYet")
+                    : mediaStream.data?.error || t("watch.streamUnavailable")}
+                </p>
+              )}
               <Button
                 data-testid="media-retry-sources-button"
                 variant="brand"
@@ -2882,9 +2939,7 @@ export function WatchPage({
             <ArrowLeft className="size-5" />
           </Button>
           <div className="min-w-0">
-            <p className="truncate font-display text-sm font-semibold sm:text-lg">
-              {title || t("common.loading")}
-            </p>
+            <p className="truncate font-display text-sm font-semibold sm:text-lg">{title || ""}</p>
             <p className="text-xs text-muted-foreground">{t("watch.nowPlaying")}</p>
           </div>
         </div>

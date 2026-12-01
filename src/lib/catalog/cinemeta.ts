@@ -29,6 +29,7 @@ export interface CinemetaMeta {
   poster?: string | null;
   background?: string | null;
   releaseInfo?: string | null;
+  released?: string | null;
   year?: string | number | null;
   imdbRating?: string | number | null;
   genres?: string[] | null;
@@ -169,6 +170,8 @@ export function mapCinemetaItem(m: CinemetaMeta, sectionOverride?: SectionId): M
     description: m.description ?? "",
     language: m.language ?? m.country ?? null,
     status: m.status ?? null,
+    rawStatus: m.status ?? null,
+    releaseDate: m.released ?? null,
     runtime: parseRuntime(m.runtime),
     popularity: m.popularity ?? null,
     mediaType,
@@ -407,6 +410,7 @@ export async function fetchCinemetaDetail(
       .map((v) => {
         const epNum = v.episode ?? v.number ?? 1;
         const epTitle = v.name || v.title || `${epWord} ${epNum}`;
+        const rel = v.released ?? v.firstAired ?? null;
         return {
           id: v.id || `${parsed.imdbId}:${v.season}:${epNum}`,
           number: epNum,
@@ -415,6 +419,7 @@ export async function fetchCinemetaDetail(
           thumbnail: v.thumbnail ?? base.backdrop ?? null,
           description: v.overview ?? v.description ?? null,
           runtime: base.runtime ?? null,
+          ...(rel ? { releaseDate: rel } : {}),
         };
       });
   }

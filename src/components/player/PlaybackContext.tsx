@@ -1,3 +1,4 @@
+import { Loader2 } from "lucide-react";
 import {
   createContext,
   lazy,
@@ -226,9 +227,9 @@ const PersistentPlayerContent = memo(function PersistentPlayerContent({
               className="absolute inset-0 size-full object-cover opacity-35 blur-sm"
             />
           )}
-          <div className="relative h-1 w-40 overflow-hidden rounded-full bg-foreground/20">
-            <div className="h-full w-1/2 animate-pulse rounded-full bg-cerulean" />
-          </div>
+          <span className="relative z-10 inline-flex size-12 items-center justify-center rounded-full border border-foreground/15 bg-scrim/75 shadow-card backdrop-blur-md">
+            <Loader2 className="size-6 animate-spin text-cerulean" />
+          </span>
         </div>
       }
     >

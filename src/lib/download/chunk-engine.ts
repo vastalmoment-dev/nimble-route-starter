@@ -369,12 +369,30 @@ async function fetchMediaSegmentsSequential(
 }
 
 function extractUpstreamBaseUrl(maybeProxiedUrl: string): string {
-  if (maybeProxiedUrl.startsWith("/api/proxy-download")) {
+  if (
+    maybeProxiedUrl.startsWith("/api/proxy-download") ||
+    maybeProxiedUrl.startsWith("/api/anilast/hls") ||
+    maybeProxiedUrl.startsWith("/api/anilast/stream")
+  ) {
     try {
       const target = new URL(maybeProxiedUrl, "http://localhost").searchParams.get("url");
       if (target) return target;
     } catch {
       /* ignore invalid proxy query */
+    }
+  }
+  if (maybeProxiedUrl.startsWith("/api/media/")) {
+    try {
+      const token = new URL(maybeProxiedUrl, "http://localhost").searchParams.get("token");
+      const body = token?.split(".")[0];
+      if (body && typeof atob === "function") {
+        const base64 = body.replace(/-/g, "+").replace(/_/g, "/");
+        const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+        const parsed = JSON.parse(atob(padded)) as { u?: string };
+        if (parsed.u) return parsed.u;
+      }
+    } catch {
+      /* ignore malformed signed token */
     }
   }
   return maybeProxiedUrl;

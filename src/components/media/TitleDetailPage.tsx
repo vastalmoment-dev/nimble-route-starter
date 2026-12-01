@@ -70,7 +70,7 @@ export function TitleDetailPage({ source, id, season, audio }: TitleDetailPagePr
     id,
     source,
     section: inferSectionFromId(source, id),
-    title: t("common.loadingTitle"),
+    title: "",
     poster: null,
     genres: [],
     description: "",
@@ -91,9 +91,12 @@ export function TitleDetailPage({ source, id, season, audio }: TitleDetailPagePr
           <ArrowLeft className="size-4" />
           <span>{backLabel}</span>
         </Button>
-        <div className="flex min-h-[45vh] flex-col items-center justify-center gap-3 text-center">
+        <div
+          role="status"
+          aria-label={t("common.loadingEpisodes")}
+          className="flex min-h-[45vh] items-center justify-center text-center"
+        >
           <Loader2 className="size-10 animate-spin text-cerulean" />
-          <p className="text-sm text-muted-foreground">{t("common.loadingEpisodes")}</p>
         </div>
       </div>
     );

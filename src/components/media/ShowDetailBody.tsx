@@ -21,9 +21,15 @@ import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { detailQuery } from "@/lib/catalog";
 import { isAnimeItem, resolveAniListIdForItem } from "@/lib/catalog/anime-bridge";
 import { SECTION_META, itemKey, type MediaDetail, type MediaItem } from "@/lib/catalog/types";
+import { getReleaseCountdownInfo } from "@/lib/catalog/release-countdown";
 import { downloads } from "@/lib/download/store";
 import { getSectionMeta, useT } from "@/lib/i18n";
-import { playbackProgress, type LastWatchedEntry } from "@/lib/player/progress";
+import {
+  episodeProgressKey,
+  playbackProgress,
+  useProgressMap,
+  type LastWatchedEntry,
+} from "@/lib/player/progress";
 import { resolvePreferredAnimeAudio, useUserSettings } from "@/lib/settings/store";
 import { preconnectMediaOriginsForItem, prefetchPlayIntentMetadata } from "@/lib/stream/preconnect";
 import type { AudioOption } from "@/lib/stream/resolver";
@@ -32,6 +38,7 @@ import { DownloadButton } from "./DownloadButton";
 import { LanguageToggle } from "./LanguageToggle";
 import { MediaImage } from "./MediaImage";
 import { useMediaModal } from "./MediaModalContext";
+import { ReleaseCountdown } from "./ReleaseCountdown";
 import { WatchlistButton } from "./WatchlistButton";
 
 function cleanEpisodeLabel(rawTitle: string | undefined, epNumber: number): string | null {
@@ -72,6 +79,7 @@ export function ShowDetailBody({
   const [includeSubtitles, setIncludeSubtitles] = useState(() => settings.downloadIncludeSubtitles);
   const [selectedSeason, setSelectedSeason] = useState<number | null>(initialSeason ?? null);
   const [lastWatched, setLastWatched] = useState<LastWatchedEntry | null>(null);
+  const progressMap = useProgressMap();
   const [batchMode, setBatchMode] = useState(false);
   const [selectedEpisodes, setSelectedEpisodes] = useState<number[]>([]);
 
@@ -148,6 +156,7 @@ export function ShowDetailBody({
   const localizedMeta = getSectionMeta(d.section ?? item.section, lang);
   const art = data?.backdrop ?? d.backdrop ?? d.posterHd ?? d.poster;
   const isMovie = d.mediaType === "movie";
+  const releaseInfo = useMemo(() => getReleaseCountdownInfo(d, { lang }), [d, lang]);
   const firstEpisode = seasonEpisodes[0]?.number ?? 1;
   const relations = data?.relations ?? [];
 
@@ -379,6 +388,15 @@ export function ShowDetailBody({
             </div>
           )}
 
+          {releaseInfo.isUnreleased && (
+            <ReleaseCountdown
+              item={d}
+              lang={lang}
+              variant="compact"
+              data-testid="detail-release-countdown"
+            />
+          )}
+
           {!isMovie && (
             <div>
               <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -527,6 +545,24 @@ export function ShowDetailBody({
                 >
                   {seasonEpisodes.map((ep) => {
                     const epSeason = ep.season ?? activeSeason;
+                    const epProg =
+                      progressMap[
+                        episodeProgressKey(
+                          item.source,
+                          item.id,
+                          item.source === "anilist" ? 1 : epSeason,
+                          ep.number,
+                        )
+                      ];
+                    const epPct =
+                      epProg && epProg.duration > 30 && epProg.currentTime > 1
+                        ? Math.min(100, Math.round((epProg.currentTime / epProg.duration) * 100))
+                        : null;
+                    const isEpFinished = Boolean(
+                      epProg &&
+                      epProg.duration > 30 &&
+                      epProg.currentTime / epProg.duration >= 0.97,
+                    );
                     const isLastWatched =
                       lastWatched != null &&
                       lastWatched.episode === ep.number &&
@@ -537,7 +573,7 @@ export function ShowDetailBody({
                       <li
                         key={ep.id}
                         className={cn(
-                          "group/ep flex items-center justify-between gap-3 rounded-lg border px-3 py-2 transition",
+                          "group/ep relative flex items-center justify-between gap-3 overflow-hidden rounded-lg border px-3 py-2 transition",
                           isSelected
                             ? "border-cerulean bg-cerulean/15"
                             : isLastWatched
@@ -598,7 +634,23 @@ export function ShowDetailBody({
                                   {subtitleText}
                                 </span>
                               )}
+                              {epPct !== null && (
+                                <span className="ml-auto shrink-0 text-[11px] font-semibold tabular-nums text-cerulean">
+                                  {isEpFinished ? t("detail.watched") : `${epPct}%`}
+                                </span>
+                              )}
                             </Link>
+                            {epPct !== null && (
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-foreground/10"
+                              >
+                                <span
+                                  className="block h-full bg-brand-gradient"
+                                  style={{ width: `${Math.max(4, epPct)}%` }}
+                                />
+                              </span>
+                            )}
                             <DownloadButton
                               item={d}
                               season={item.source === "anilist" ? 1 : epSeason}
@@ -619,7 +671,7 @@ export function ShowDetailBody({
             </div>
           )}
 
-          {isMovie && (
+          {isMovie && !releaseInfo.isUnreleased && (
             <div className="flex items-center gap-2 rounded-xl border border-foreground/10 bg-surface/50 px-4 py-3 text-sm text-muted-foreground">
               <Film className="size-4 text-cerulean" />
               <span>{t("detail.featureMovieReady")}</span>
