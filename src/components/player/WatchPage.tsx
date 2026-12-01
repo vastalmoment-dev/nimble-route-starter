@@ -48,6 +48,7 @@ import { useLiveWatchers } from "@/lib/presence/use-live-watchers";
 import {
   buildAnimeEmbedFallbacks,
   getAniLastAnimeStream,
+  normalizeAnimeServerOption,
   type AnimeServerOption,
 } from "@/lib/stream/anilast.functions";
 import { customStreamUrl, isDirectVideo } from "@/lib/stream/custom-streams";
@@ -363,8 +364,7 @@ export function WatchPage({
     staleTime: 1000 * 60 * 60,
   });
   const canonicalAnilistId = source === "anilist" ? id : (bridgedAnilist.data ?? null);
-  const useAnimePipeline =
-    source === "anilist" || (isAnime && (bridgedAnilist.isPending || Boolean(canonicalAnilistId)));
+  const useAnimePipeline = source === "anilist" || isAnime;
 
   const [offlineState, setOfflineState] = useState<{
     loading: boolean;
@@ -661,12 +661,13 @@ export function WatchPage({
       audio,
       lang,
       detail.data?.mediaType ?? null,
+      detail.data?.title ?? null,
       detail.data?.synonyms?.join("|") ?? null,
     ],
     queryFn: () =>
       getAniLastAnimeStream({
         data: {
-          anilistId: targetAnilistId!,
+          anilistId: targetAnilistId ?? null,
           malId: targetMalId,
           ...(source !== "anilist" && season > 1 ? { season } : {}),
           episode: animeEpNumber,
@@ -686,10 +687,15 @@ export function WatchPage({
     enabled:
       !offlineId &&
       useAnimePipeline &&
-      Boolean(targetAnilistId) &&
       !waitingForSeasonTarget &&
       !detail.isLoading &&
-      !streamUrl,
+      !streamUrl &&
+      Boolean(
+        targetAnilistId ||
+        detail.data?.title ||
+        detail.data?.englishTitle ||
+        detail.data?.romajiTitle,
+      ),
     staleTime: 1000 * 60 * 5,
     refetchOnWindowFocus: false,
     retry: false,
@@ -1227,7 +1233,7 @@ export function WatchPage({
         ? []
         : clientAniEmbeds;
 
-    const serverList: AnimeServerOption[] = aniStream.data?.servers?.length
+    const rawServerList: AnimeServerOption[] = aniStream.data?.servers?.length
       ? aniStream.data.servers
       : lang === "fr"
         ? [
@@ -1397,6 +1403,8 @@ export function WatchPage({
             },
           ];
 
+    const serverList: AnimeServerOption[] = rawServerList.map(normalizeAnimeServerOption);
+
     const getServerEmbeds = (srv: AnimeServerOption) => {
       const pool = srv.embedFallbacks?.length
         ? srv.embedFallbacks
@@ -1524,6 +1532,7 @@ export function WatchPage({
         lang: audio === "dub" ? (lang === "fr" ? "fr" : "en") : "ja",
         serverId: srv.id,
         provider: srv.provider,
+        ...(srv.headers ? { headers: srv.headers } : {}),
         subtitles: srv.subtitles ?? aniStream.data?.subtitles ?? [],
         ...(srv.downloadUrl
           ? { downloadUrl: srv.downloadUrl, downloadType: srv.downloadType ?? "mp4" }
@@ -1553,6 +1562,7 @@ export function WatchPage({
               inferStreamType(activeServer.streamUrl || activeServer.downloadUrl!),
             provider: activeServer.provider,
             isDemo: false,
+            ...(activeServer.headers ? { headers: activeServer.headers } : {}),
             subtitles: activeServer.subtitles ?? aniStream.data?.subtitles ?? [],
             ...(activeServer.downloadUrl
               ? {
@@ -1904,6 +1914,7 @@ export function WatchPage({
                     type: activeServer.streamType ?? inferStreamType(activeServer.streamUrl),
                     provider: activeServer.provider,
                     isDemo: false,
+                    ...(activeServer.headers ? { headers: activeServer.headers } : {}),
                     subtitles: activeServer.subtitles ?? aniStream.data?.subtitles ?? [],
                     ...(nativePlayerSources.length ? { sources: nativePlayerSources } : {}),
                   },
@@ -1948,16 +1959,20 @@ export function WatchPage({
                 />
               </>
             ) : (
-              <div className="m-auto flex max-w-md flex-col items-center gap-4 p-6 text-center">
-                <p className="font-display text-lg font-semibold sm:text-xl">
-                  {isFrenchDub
-                    ? t("watch.vfUnavailable")
-                    : aniStream.data?.error || t("watch.streamUnavailable")}
-                </p>
-                <div className="flex flex-wrap justify-center gap-3">
-                  <Button
-                    variant="brand"
-                    className="min-h-[44px]"
+              <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden p-6 text-center">
+                {(detail.data?.backdrop ?? detail.data?.poster) && (
+                  <img
+                    src={detail.data?.backdrop ?? detail.data?.poster ?? ""}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 blur-sm"
+                  />
+                )}
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/75 to-black/50" />
+                <div className="relative z-10 m-auto flex max-w-md flex-col items-center gap-4">
+                  <button
+                    type="button"
+                    aria-label={t("watch.retryStream")}
                     onClick={() => {
                       setFailedServerIds([]);
                       setFailedEmbedUrls([]);
@@ -1965,28 +1980,49 @@ export function WatchPage({
                       setEmbedIndex(0);
                       void aniStream.refetch();
                     }}
+                    className="flex size-16 items-center justify-center rounded-full border border-foreground/25 bg-scrim/80 text-foreground shadow-lg backdrop-blur-md transition duration-200 hover:scale-105 hover:border-cerulean/70 sm:size-20"
                   >
-                    <RefreshCw className="size-4" /> {t("watch.retryStream")}
-                  </Button>
-                  <Button
-                    variant="glass"
-                    className="min-h-[44px]"
-                    onClick={() => switchAudio(audio === "sub" ? "dub" : "sub")}
-                  >
-                    {t("watch.switchTo")}{" "}
-                    {audio === "sub"
-                      ? lang === "fr"
-                        ? "DUB · VF"
-                        : "DUB"
-                      : lang === "fr"
-                        ? "SUB · VOSTFR"
-                        : "SUB"}
-                  </Button>
-                  {hasNext && nextAction && (
-                    <Button variant="glass" className="min-h-[44px]" onClick={nextAction}>
-                      {t("watch.nextEpisode")}
+                    <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
+                  </button>
+                  <p className="font-display text-lg font-semibold sm:text-xl">
+                    {isFrenchDub
+                      ? t("watch.vfUnavailable")
+                      : aniStream.data?.error || t("watch.streamUnavailable")}
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-3">
+                    <Button
+                      variant="brand"
+                      className="min-h-[44px]"
+                      onClick={() => {
+                        setFailedServerIds([]);
+                        setFailedEmbedUrls([]);
+                        setSelectedServerId("auto");
+                        setEmbedIndex(0);
+                        void aniStream.refetch();
+                      }}
+                    >
+                      <RefreshCw className="size-4" /> {t("watch.retryStream")}
                     </Button>
-                  )}
+                    <Button
+                      variant="glass"
+                      className="min-h-[44px]"
+                      onClick={() => switchAudio(audio === "sub" ? "dub" : "sub")}
+                    >
+                      {t("watch.switchTo")}{" "}
+                      {audio === "sub"
+                        ? lang === "fr"
+                          ? "DUB · VF"
+                          : "DUB"
+                        : lang === "fr"
+                          ? "SUB · VOSTFR"
+                          : "SUB"}
+                    </Button>
+                    {hasNext && nextAction && (
+                      <Button variant="glass" className="min-h-[44px]" onClick={nextAction}>
+                        {t("watch.nextEpisode")}
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

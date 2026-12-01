@@ -2,7 +2,7 @@ import { DOWNLOAD_BUFFER_MIN_SECONDS, playbackBufferMonitor } from "@/lib/player
 import type { ResolvedStream } from "@/lib/stream/resolver";
 import { runChunkedDownload } from "./chunk-engine";
 import type { DownloadWorkerInbound, DownloadWorkerOutbound } from "./download.worker";
-import { triggerBlobDownload } from "./offline-db";
+import { saveDeviceDownload } from "./offline-db";
 
 export interface DownloadOptions {
   jobId?: string | undefined;
@@ -26,7 +26,7 @@ export interface DownloadedMediaResult {
 }
 
 function saveBlob(blob: Blob, filename: string) {
-  triggerBlobDownload(blob, filename);
+  void saveDeviceDownload(blob, filename);
 }
 
 export function safeFilename(name: string) {

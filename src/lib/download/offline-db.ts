@@ -132,6 +132,45 @@ export function triggerBlobDownload(blob: Blob, filename: string) {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
+interface CapacitorFilesystemPlugin {
+  writeFile?: (opts: { path: string; data: string; directory?: string }) => Promise<unknown>;
+}
+
+export async function saveDeviceDownload(blob: Blob, filename: string): Promise<void> {
+  const cap = (
+    globalThis as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: { Filesystem?: CapacitorFilesystemPlugin };
+      };
+    }
+  )?.Capacitor;
+
+  if (cap?.isNativePlatform?.() && cap.Plugins?.Filesystem?.writeFile) {
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result ?? "");
+          const comma = result.indexOf(",");
+          resolve(comma >= 0 ? result.slice(comma + 1) : result);
+        };
+        reader.onerror = () => reject(reader.error ?? new Error("Failed to encode file"));
+        reader.readAsDataURL(blob);
+      });
+      await cap.Plugins.Filesystem.writeFile({
+        path: filename,
+        data: base64,
+        directory: "DOCUMENTS",
+      });
+      return;
+    } catch {
+      /* fall through cleanly to browser download if native write fails */
+    }
+  }
+  triggerBlobDownload(blob, filename);
+}
+
 export const chunkStorage = {
   async putChunk(jobId: string, index: number, data: Blob): Promise<boolean> {
     const db = await openDb();
@@ -295,7 +334,7 @@ export const offlineLibrary = {
   async exportToDevice(id: string): Promise<boolean> {
     const entry = await offlineLibrary.get(id);
     if (!entry) return false;
-    triggerBlobDownload(entry.videoBlob, `${entry.filename}.${entry.ext}`);
+    await saveDeviceDownload(entry.videoBlob, `${entry.filename}.${entry.ext}`);
     return true;
   },
 

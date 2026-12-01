@@ -358,6 +358,18 @@ export default function VideoPlayer({
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [osdMessage, setOsdMessage] = useState<string | null>(null);
   const osdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [centerPulse, setCenterPulse] = useState<{ kind: "play" | "pause"; key: number } | null>(
+    null,
+  );
+  const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const triggerCenterPulse = useCallback((kind: "play" | "pause") => {
+    setCenterPulse({ kind, key: Date.now() + Math.random() });
+    if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+    pulseTimerRef.current = setTimeout(() => {
+      setCenterPulse(null);
+    }, 460);
+  }, []);
 
   const reportBufferAndState = useCallback(
     (
@@ -1030,14 +1042,16 @@ export default function VideoPlayer({
     if (v.paused) {
       autoplayBlockedRef.current = false;
       userPausedRef.current = false;
+      triggerCenterPulse("play");
       announce(t("player.play"));
       void v.play?.()?.catch?.(() => {});
     } else {
       userPausedRef.current = true;
+      triggerCenterPulse("pause");
       announce(t("player.pause"));
       v.pause();
     }
-  }, [announce, t]);
+  }, [announce, t, triggerCenterPulse]);
 
   const seekBy = useCallback(
     (delta: number) => {
@@ -1279,6 +1293,7 @@ export default function VideoPlayer({
     () => () => {
       if (hideTimer.current) clearTimeout(hideTimer.current);
       if (osdTimer.current) clearTimeout(osdTimer.current);
+      if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
     },
     [],
   );
@@ -1781,13 +1796,30 @@ export default function VideoPlayer({
         </div>
       )}
 
-      {/* Center play */}
+      {/* Animated Center Play / Pause Indicator Overlay */}
+      {!compact && !error && centerPulse && (
+        <div
+          key={centerPulse.key}
+          data-testid="center-play-pause-pulse"
+          aria-hidden="true"
+          className="player-center-pulse pointer-events-none absolute left-1/2 top-1/2 z-20 flex size-16 items-center justify-center rounded-full border border-foreground/20 bg-scrim/70 text-foreground shadow-card backdrop-blur-md sm:size-20"
+        >
+          {centerPulse.kind === "play" ? (
+            <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
+          ) : (
+            <Pause className="size-7 fill-current sm:size-8" />
+          )}
+        </div>
+      )}
+
+      {/* Center play (persistent while paused) */}
       {!compact && !playing && !waiting && !error && (
         <button
           type="button"
+          data-testid="center-play-button"
           onClick={togglePlay}
           aria-label={t("player.play")}
-          className="absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-brand-gradient shadow-glow transition hover:scale-105 sm:size-20"
+          className="absolute left-1/2 top-1/2 z-[12] flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-brand-gradient shadow-glow transition hover:scale-105 sm:size-20"
         >
           <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
         </button>
@@ -1845,7 +1877,13 @@ export default function VideoPlayer({
                 keyShortcuts="Space k"
                 onClick={togglePlay}
               >
-                {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
+                <span
+                  key={playing ? "pause" : "play"}
+                  data-testid="player-bottom-play-icon"
+                  className="player-icon-pop inline-flex items-center justify-center"
+                >
+                  {playing ? <Pause className="fill-current" /> : <Play className="fill-current" />}
+                </span>
               </CtrlButton>
               <CtrlButton
                 label={t("player.back10")}
@@ -2240,7 +2278,7 @@ function CtrlButton({
         if (e.detail > 0) e.currentTarget.blur();
         onClick();
       }}
-      className="flex size-8 min-h-[32px] min-w-[32px] shrink-0 items-center justify-center rounded-full transition hover:bg-foreground/15 [&_svg]:size-4 sm:size-11 sm:min-h-[44px] sm:min-w-[44px] sm:[&_svg]:size-5"
+      className="flex min-h-[44px] min-w-[40px] shrink-0 items-center justify-center rounded-full transition hover:bg-foreground/15 [&_svg]:size-4 sm:size-11 sm:min-h-[44px] sm:min-w-[44px] sm:[&_svg]:size-5"
     >
       {children}
     </button>

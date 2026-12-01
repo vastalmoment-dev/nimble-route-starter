@@ -2,7 +2,12 @@ import { useSyncExternalStore } from "react";
 import { toast } from "sonner";
 import { t as translate } from "@/lib/i18n";
 import { siteLanguage } from "@/lib/i18n/language";
-import { resolveStream, type ResolvedStream, type StreamRequest } from "@/lib/stream/resolver";
+import {
+  inferStreamType,
+  resolveStream,
+  type ResolvedStream,
+  type StreamRequest,
+} from "@/lib/stream/resolver";
 import { downloadStream, safeFilename } from "./downloader";
 import { offlineLibrary } from "./offline-db";
 
@@ -108,17 +113,30 @@ async function runDownload(req: DownloadRequest) {
     let stream: ResolvedStream = pref?.url
       ? {
           url: pref.downloadUrl || pref.url,
-          type: pref.downloadUrl ? (pref.downloadType ?? pref.type) : pref.type,
+          type: pref.downloadUrl
+            ? (pref.downloadType ?? inferStreamType(pref.downloadUrl))
+            : pref.type,
           provider: pref.provider ?? req.serverLabel ?? "SHADOW Stream",
           isDemo: false,
+          ...(pref.headers ? { headers: pref.headers } : {}),
+          ...(pref.downloadUrl
+            ? {
+                downloadUrl: pref.downloadUrl,
+                downloadType: pref.downloadType ?? inferStreamType(pref.downloadUrl),
+              }
+            : {}),
           ...(pref.subtitles?.length ? { subtitles: pref.subtitles } : {}),
           sources: [
             {
               url: pref.url,
               type: pref.type,
               label: req.serverLabel ?? pref.provider ?? "Active Server",
+              ...(pref.headers ? { headers: pref.headers } : {}),
               ...(pref.downloadUrl
-                ? { downloadUrl: pref.downloadUrl, downloadType: pref.downloadType ?? pref.type }
+                ? {
+                    downloadUrl: pref.downloadUrl,
+                    downloadType: pref.downloadType ?? inferStreamType(pref.downloadUrl),
+                  }
                 : {}),
               ...(pref.subtitles?.length ? { subtitles: pref.subtitles } : {}),
             },
@@ -141,10 +159,12 @@ async function runDownload(req: DownloadRequest) {
               url: backupStream.url,
               type: backupStream.type,
               label: backupStream.provider,
+              ...(backupStream.headers ? { headers: backupStream.headers } : {}),
               ...(backupStream.downloadUrl
                 ? {
                     downloadUrl: backupStream.downloadUrl,
-                    downloadType: backupStream.downloadType ?? backupStream.type,
+                    downloadType:
+                      backupStream.downloadType ?? inferStreamType(backupStream.downloadUrl),
                   }
                 : {}),
             },
@@ -163,23 +183,62 @@ async function runDownload(req: DownloadRequest) {
     const filename = safeFilename(
       `${req.title}_${filePart}${isAnime ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
     );
-    const candidates: ResolvedStream[] =
-      stream.sources && stream.sources.length > 0
-        ? stream.sources.map((src) => {
-            const candidateSubs = src.subtitles?.length ? src.subtitles : stream.subtitles;
-            return {
-              ...stream,
-              url: src.downloadUrl || src.url,
-              type: src.downloadUrl ? (src.downloadType ?? src.type) : src.type,
-              ...(candidateSubs?.length ? { subtitles: candidateSubs } : {}),
-            };
-          })
-        : [stream];
+
+    const buildCandidates = (s: ResolvedStream, skipUrls?: Set<string>): ResolvedStream[] => {
+      const list: ResolvedStream[] = [];
+      const seen = new Set<string>(skipUrls);
+      const pushCandidate = (
+        url: string | null | undefined,
+        type: ResolvedStream["type"],
+        headers?: Record<string, string>,
+        subtitles?: ResolvedStream["subtitles"],
+      ) => {
+        if (!url || seen.has(url)) return;
+        seen.add(url);
+        list.push({
+          ...s,
+          url,
+          type,
+          ...(headers ? { headers } : {}),
+          ...(subtitles?.length ? { subtitles } : {}),
+        });
+      };
+
+      if (s.downloadUrl) {
+        pushCandidate(
+          s.downloadUrl,
+          s.downloadType ?? inferStreamType(s.downloadUrl),
+          s.headers,
+          s.subtitles,
+        );
+      }
+      if (s.sources && s.sources.length > 0) {
+        for (const src of s.sources) {
+          const candidateSubs = src.subtitles?.length ? src.subtitles : s.subtitles;
+          const candidateHeaders = src.headers ?? s.headers;
+          if (src.downloadUrl && src.downloadUrl !== src.url) {
+            pushCandidate(
+              src.downloadUrl,
+              src.downloadType ?? inferStreamType(src.downloadUrl),
+              candidateHeaders,
+              candidateSubs,
+            );
+          }
+          pushCandidate(src.url, src.type, candidateHeaders, candidateSubs);
+        }
+      }
+      pushCandidate(s.url, s.type, s.headers, s.subtitles);
+      return list;
+    };
+
+    const triedUrls = new Set<string>();
+    const candidates = buildCandidates(stream);
 
     let lastErr: unknown = null;
     let downloaded: Awaited<ReturnType<typeof downloadStream>> | null = null;
     for (const candidate of candidates) {
       if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+      triedUrls.add(candidate.url);
       try {
         update(id, { progress: 0, retrying: false });
         downloaded = await downloadStream(candidate, {
@@ -216,20 +275,31 @@ async function runDownload(req: DownloadRequest) {
           lang,
           isAnime,
         });
-        update(id, { progress: 0, retrying: false });
-        downloaded = await downloadStream(freshStream, {
-          jobId: id,
-          filename,
-          includeSubtitles: includeSubs,
-          audio,
-          lang,
-          signal: controller.signal,
-          onProgress: (p) => update(id, { progress: p, retrying: false }),
-          onThrottleChange: (throttled) => update(id, { throttled }),
-          onRetry: () => {
-            update(id, { retrying: true });
-          },
-        });
+        const freshCandidates = buildCandidates(freshStream, triedUrls);
+        for (const candidate of freshCandidates) {
+          if (controller.signal.aborted) throw new DOMException("Aborted", "AbortError");
+          triedUrls.add(candidate.url);
+          try {
+            update(id, { progress: 0, retrying: false });
+            downloaded = await downloadStream(candidate, {
+              jobId: id,
+              filename,
+              includeSubtitles: includeSubs,
+              audio,
+              lang,
+              signal: controller.signal,
+              onProgress: (p) => update(id, { progress: p, retrying: false }),
+              onThrottleChange: (throttled) => update(id, { throttled }),
+              onRetry: () => {
+                update(id, { retrying: true });
+              },
+            });
+            break;
+          } catch (innerErr) {
+            if (controller.signal.aborted) throw innerErr;
+            lastErr = innerErr;
+          }
+        }
       } catch (err) {
         if (controller.signal.aborted) throw err;
         lastErr = err;

@@ -69,6 +69,13 @@ function titleSimilarity(a: string, b: string): number {
   const nb = normalizeAnimeTitle(b);
   if (!na || !nb) return 0;
   if (na === nb) return 1;
+  const ca = na.replace(/\s+/g, "");
+  const cb = nb.replace(/\s+/g, "");
+  if (ca === cb) return 1;
+  if (ca.length >= 4 && cb.length >= 4 && (ca.includes(cb) || cb.includes(ca))) {
+    const lenRatio = Math.min(ca.length, cb.length) / Math.max(ca.length, cb.length);
+    if (lenRatio >= 0.7) return Math.max(0.85, lenRatio);
+  }
   const wa = new Set(na.split(" ").filter((w) => w.length > 1));
   const wb = new Set(nb.split(" ").filter((w) => w.length > 1));
   if (wa.size === 0 || wb.size === 0) return 0;
@@ -139,17 +146,30 @@ export async function resolveAniListIdForItem(params: {
 
       if (cleanTitle.length >= 2) {
         try {
-          const hits = await searchAnime(cleanTitle, "en");
-          const scored = hits
-            .map((h) => ({
-              id: h.id,
-              score: Math.max(
-                titleSimilarity(cleanTitle, h.title),
-                titleSimilarity(cleanTitle, h.englishTitle ?? ""),
-                titleSimilarity(cleanTitle, h.romajiTitle ?? ""),
-              ),
-            }))
-            .sort((a, b) => b.score - a.score);
+          const scoreHits = (hits: Awaited<ReturnType<typeof searchAnime>>) =>
+            hits
+              .map((h) => ({
+                id: h.id,
+                score: Math.max(
+                  titleSimilarity(cleanTitle, h.title),
+                  titleSimilarity(cleanTitle, h.englishTitle ?? ""),
+                  titleSimilarity(cleanTitle, h.romajiTitle ?? ""),
+                ),
+              }))
+              .sort((a, b) => b.score - a.score);
+
+          let scored = scoreHits(await searchAnime(cleanTitle, "en"));
+          const collapsed = cleanTitle.replace(/\s+/g, "");
+          if (
+            (!scored[0] || scored[0].score < 0.75) &&
+            collapsed !== cleanTitle &&
+            collapsed.length >= 4
+          ) {
+            const altScored = scoreHits(await searchAnime(collapsed, "en"));
+            if ((altScored[0]?.score ?? 0) > (scored[0]?.score ?? 0)) {
+              scored = altScored;
+            }
+          }
           if (scored[0] && scored[0].score >= 0.75 && /^\d+$/.test(scored[0].id)) {
             return scored[0].id;
           }

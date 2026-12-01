@@ -18,6 +18,7 @@ export interface StreamSource {
   subtitles?: SubtitleTrack[] | undefined;
   serverId?: string | undefined;
   provider?: string | undefined;
+  headers?: Record<string, string> | undefined;
   downloadUrl?: string | null | undefined;
   downloadType?: StreamType | undefined;
 }
@@ -29,6 +30,7 @@ export interface ResolvedStream {
   provider: string;
   /** True when the stream is a placeholder sample, not the licensed title. */
   isDemo: boolean;
+  headers?: Record<string, string> | undefined;
   subtitles?: SubtitleTrack[];
   sources?: StreamSource[];
   downloadUrl?: string | null | undefined;
@@ -65,10 +67,17 @@ export interface StreamResolver {
 }
 
 export function inferStreamType(url: string, hint?: string | null): StreamType {
-  const h = hint?.toLowerCase();
-  if (h === "hls" || h === "m3u8" || h === "application/x-mpegurl") return "hls";
+  const h = hint?.toLowerCase() ?? "";
+  if (h === "hls" || h === "m3u8" || h.includes("mpegurl")) return "hls";
   if (h === "mp4" || h === "video/mp4") return "mp4";
-  return /\.m3u8(\?|#|$)/i.test(url) ? "hls" : "mp4";
+  if (
+    /\.m3u8(\?|#|$)/i.test(url) ||
+    /\/api\/(?:media|anilast)\/hls(?:\?|#|$)/i.test(url) ||
+    /master\.txt(\?|#|$)/i.test(url)
+  ) {
+    return "hls";
+  }
+  return "mp4";
 }
 
 /**
@@ -87,13 +96,23 @@ export function endpointResolver(base: string): StreamResolver {
       if (req.audio) u.searchParams.set("audio", req.audio);
       const res = await fetch(u.toString(), { headers: { Accept: "application/json" } });
       if (!res.ok) return null;
-      const body = (await res.json()) as { url?: string; type?: string };
+      const body = (await res.json()) as {
+        url?: string;
+        type?: string;
+        headers?: Record<string, string>;
+      };
       if (!body.url) return null;
+      const streamType = inferStreamType(body.url, body.type);
+      const resolvedUrl =
+        typeof window !== "undefined" && /^https?:\/\//i.test(body.url)
+          ? `/api/media/download?url=${encodeURIComponent(body.url)}${body.headers?.["Referer"] ? `&ref=${encodeURIComponent(body.headers["Referer"])}` : ""}`
+          : body.url;
       return {
-        url: body.url,
-        type: inferStreamType(body.url, body.type),
+        url: resolvedUrl,
+        type: streamType,
         provider: "SHADOW Stream",
         isDemo: false,
+        ...(body.headers ? { headers: body.headers } : {}),
       };
     },
   };
@@ -132,48 +151,60 @@ export const aniLastResolver: StreamResolver = {
         imdbId: req.imdbId,
       });
     }
-    if (!targetAnilistId || !/^\d+$/.test(targetAnilistId)) return null;
+    const validAnilistId =
+      targetAnilistId && /^\d+$/.test(targetAnilistId) ? targetAnilistId : null;
+    if (!validAnilistId && !req.title && !req.englishTitle && !req.romajiTitle) return null;
 
-    const continuousEpisode = await resolveContinuousAnimeEpisode(req);
-    const { resolveAnimeSeasonTarget } = await import("@/lib/catalog/anime-bridge");
-    const target = await resolveAnimeSeasonTarget({
-      source: req.source,
-      canonicalAnilistId: targetAnilistId,
-      season: req.season,
-      episode: req.episode,
-      mediaType: req.mediaType,
-      malId: req.malId,
-      title: req.title,
-      englishTitle: req.englishTitle,
-      romajiTitle: req.romajiTitle,
-      continuousEpisode,
-    });
+    let resolvedEpisode = req.episode;
+    let resolvedAnilistId = validAnilistId;
+    let malId = req.malId ?? null;
+    let resolvedTitle = req.title;
+    let englishTitle = req.englishTitle ?? null;
+    let romajiTitle = req.romajiTitle ?? null;
 
-    targetAnilistId = target.anilistId;
-    let malId = target.malId ?? null;
-    let resolvedTitle = target.title ?? req.title;
-    let englishTitle = target.englishTitle ?? req.englishTitle ?? null;
-    let romajiTitle = target.romajiTitle ?? req.romajiTitle ?? null;
+    if (resolvedAnilistId) {
+      const continuousEpisode = await resolveContinuousAnimeEpisode(req);
+      const { resolveAnimeSeasonTarget } = await import("@/lib/catalog/anime-bridge");
+      const target = await resolveAnimeSeasonTarget({
+        source: req.source,
+        canonicalAnilistId: resolvedAnilistId,
+        season: req.season,
+        episode: req.episode,
+        mediaType: req.mediaType,
+        malId: req.malId,
+        title: req.title,
+        englishTitle: req.englishTitle,
+        romajiTitle: req.romajiTitle,
+        continuousEpisode,
+      });
 
-    if (!malId) {
-      try {
-        const { fetchAnimeDetail } = await import("@/lib/catalog/anilist");
-        const detail = await fetchAnimeDetail(targetAnilistId);
-        malId = detail.malId ?? null;
-        resolvedTitle = detail.title || resolvedTitle;
-        englishTitle = englishTitle ?? detail.englishTitle ?? null;
-        romajiTitle = romajiTitle ?? detail.romajiTitle ?? null;
-      } catch {
-        /* continue with AniList id */
+      resolvedAnilistId = target.anilistId;
+      resolvedEpisode = target.episode;
+      malId = target.malId ?? malId;
+      resolvedTitle = target.title ?? resolvedTitle;
+      englishTitle = target.englishTitle ?? englishTitle;
+      romajiTitle = target.romajiTitle ?? romajiTitle;
+
+      if (!malId) {
+        try {
+          const { fetchAnimeDetail } = await import("@/lib/catalog/anilist");
+          const detail = await fetchAnimeDetail(resolvedAnilistId);
+          malId = detail.malId ?? null;
+          resolvedTitle = detail.title || resolvedTitle;
+          englishTitle = englishTitle ?? detail.englishTitle ?? null;
+          romajiTitle = romajiTitle ?? detail.romajiTitle ?? null;
+        } catch {
+          /* continue with AniList id */
+        }
       }
     }
 
     const { getAniLastAnimeStream } = await import("@/lib/stream/anilast.functions");
     const result = await getAniLastAnimeStream({
       data: {
-        anilistId: targetAnilistId,
+        anilistId: resolvedAnilistId,
         malId,
-        episode: target.episode,
+        episode: resolvedEpisode,
         audio: req.audio ?? "sub",
         lang: req.lang ?? siteLanguage.get(),
         isMovie: req.mediaType === "movie",
@@ -197,6 +228,7 @@ export const aniLastResolver: StreamResolver = {
       type: primaryType,
       provider: matched?.provider || result.provider || "SHADOW Stream",
       isDemo: false,
+      ...(matched?.headers ? { headers: matched.headers } : {}),
       subtitles: matched?.subtitles?.length ? matched.subtitles : result.subtitles,
       ...(orderedSources.length ? { sources: orderedSources } : {}),
     };

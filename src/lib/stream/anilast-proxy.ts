@@ -5,6 +5,7 @@ const ANILAST_ORIGIN = "https://anilast.xyz";
 const ANILAST_HEADERS: Record<string, string> = {
   "User-Agent":
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+  "X-AnyGo-Client": "shadow-web/1.0",
   Referer: `${ANILAST_ORIGIN}/`,
   Origin: ANILAST_ORIGIN,
   Accept: "application/vnd.apple.mpegurl,application/x-mpegurl,*/*;q=0.8",

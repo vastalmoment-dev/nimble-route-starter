@@ -216,23 +216,33 @@ export function detectAnimeSeasonFromTitles(titles: (string | null | undefined)[
 function scoreCatalogMatch(candidateTitle: string, queries: string[]): number {
   const normCand = normalizeTitle(candidateTitle);
   if (!normCand) return 0;
+  const cFlat = normCand.replace(/\s+/g, "");
   let best = 0;
   for (const q of queries) {
     const normQ = normalizeTitle(q);
     if (!normQ) continue;
     if (normCand === normQ) return 1000;
+    const qFlat = normQ.replace(/\s+/g, "");
+    if (cFlat === qFlat && cFlat.length >= 3) return 950;
     const qWords = normQ.split(" ").filter((w) => w.length > 1);
     const cWords = normCand.split(" ").filter((w) => w.length > 1);
     if (qWords.length === 0 || cWords.length === 0) continue;
     const matches = qWords.filter((w) => cWords.includes(w)).length;
     const ratio = matches / Math.max(qWords.length, cWords.length);
+    const flatBonus =
+      cFlat.length >= 4 &&
+      qFlat.length >= 4 &&
+      (cFlat.includes(qFlat) || qFlat.includes(cFlat)) &&
+      Math.min(cFlat.length, qFlat.length) / Math.max(cFlat.length, qFlat.length) >= 0.7
+        ? 400
+        : 0;
     const prefixBonus = normCand.startsWith(normQ) || normQ.startsWith(normCand) ? 120 : 0;
     const spinOffPenalty =
       /\b(chuugakkou|junior high|sd|chibi|ova|special|recap|spin)\b/i.test(normCand) &&
       !/\b(chuugakkou|junior high|sd|chibi)\b/i.test(normQ)
         ? -250
         : 0;
-    const score = Math.round(ratio * 500) + prefixBonus + spinOffPenalty;
+    const score = Math.round(ratio * 500) + prefixBonus + flatBonus + spinOffPenalty;
     if (score > best) best = score;
   }
   return best;
@@ -255,7 +265,10 @@ export function buildFrenchSearchTerms(queries: (string | null | undefined)[]): 
     const raw = rawInput?.trim() ?? "";
     if (raw.length < 2) continue;
     const clean = stripSeasonSuffix(raw);
-    for (const candidate of [clean, raw]) {
+    const collapsed = clean.replace(/\s+/g, "");
+    const variants =
+      collapsed.length >= 4 && collapsed !== clean ? [clean, raw, collapsed] : [clean, raw];
+    for (const candidate of variants) {
       const k = normalizeTitle(candidate);
       if (k.length >= 2 && !seenQueries.has(k)) {
         seenQueries.add(k);

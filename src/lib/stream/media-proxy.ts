@@ -5,6 +5,8 @@ const UPSTREAM_ORIGIN = "https://vidsrc.buzz";
 const BROWSER_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+export const ANYGO_CLIENT_HEADER = "shadow-web/1.0";
+
 function buildBrowserProxyHeaders(options: {
   referer?: string;
   origin?: string;
@@ -15,6 +17,7 @@ function buildBrowserProxyHeaders(options: {
   // Build a fresh header map so incoming cf-* / x-forwarded-* / cookie headers are never leaked upstream.
   const headers: Record<string, string> = {
     "User-Agent": BROWSER_UA,
+    "X-AnyGo-Client": ANYGO_CLIENT_HEADER,
     Accept: options.accept ?? "*/*",
     "Accept-Language": "en-US,en;q=0.9",
     "Sec-Fetch-Dest": "empty",
@@ -118,7 +121,7 @@ function getSignSecret(): string | Buffer {
 interface TokenPayload {
   u: string;
   ref?: string;
-  kind?: "segment" | "sub";
+  kind?: "segment" | "sub" | "download";
   exp: number;
 }
 
@@ -557,8 +560,9 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
   const isHls = url.pathname === "/api/media/hls";
   const isSub = url.pathname === "/api/media/sub";
   const isSeg = url.pathname === "/api/media/segment";
+  const isDownload = url.pathname === "/api/media/download";
   const isImg = url.pathname === "/api/media/image";
-  if (!isHls && !isSub && !isSeg && !isImg) return null;
+  if (!isHls && !isSub && !isSeg && !isDownload && !isImg) return null;
 
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405 });
@@ -603,6 +607,72 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
       }
       upstreamUrl = `${UPSTREAM_ORIGIN}/pl/api.php?a=sub&ref=${encodeURIComponent(ref)}`;
     }
+  } else if (isDownload) {
+    const token = url.searchParams.get("token");
+    let targetRef: string | undefined;
+    if (token) {
+      const payload = verifyMediaProxyToken(token);
+      if (!payload) {
+        return proxyJsonError("Invalid or expired download token", 403, 403);
+      }
+      upstreamUrl = payload.u;
+      targetRef = payload.ref;
+    } else {
+      const target = url.searchParams.get("url");
+      if (!target || target.length > 4096) {
+        return proxyJsonError("Missing or invalid download URL parameter", 400, 400);
+      }
+      let parsedTarget: URL;
+      try {
+        parsedTarget = new URL(target);
+      } catch {
+        return proxyJsonError("Invalid download URL parameter", 400, 400);
+      }
+      if (
+        (parsedTarget.protocol !== "https:" && parsedTarget.protocol !== "http:") ||
+        isDisallowedUpstreamHost(parsedTarget.hostname)
+      ) {
+        return proxyJsonError("Disallowed upstream download host", 403, 403);
+      }
+      upstreamUrl = target;
+      const rawRef = url.searchParams.get("ref") ?? url.searchParams.get("referer");
+      if (rawRef) {
+        try {
+          const parsedRef = new URL(rawRef);
+          if (
+            (parsedRef.protocol === "https:" || parsedRef.protocol === "http:") &&
+            !isDisallowedUpstreamHost(parsedRef.hostname)
+          ) {
+            targetRef = rawRef;
+          }
+        } catch {
+          /* ignore malformed referer */
+        }
+      }
+    }
+    segmentReferer = targetRef;
+    let originHeader: string | undefined;
+    let sameOrigin = false;
+    try {
+      const uOrigin = new URL(upstreamUrl).origin;
+      if (targetRef && new URL(targetRef).origin === uOrigin) {
+        originHeader = uOrigin;
+        sameOrigin = true;
+      } else if (targetRef) {
+        originHeader = new URL(targetRef).origin;
+      } else {
+        targetRef = `${uOrigin}/`;
+        originHeader = uOrigin;
+      }
+    } catch {
+      /* ignore */
+    }
+    customHeaders = buildBrowserProxyHeaders({
+      ...(targetRef ? { referer: targetRef } : {}),
+      ...(originHeader ? { origin: originHeader } : {}),
+      range: request.headers.get("range"),
+      sameOrigin,
+    });
   } else {
     const payload = verifyMediaProxyToken(url.searchParams.get("token"));
     if (!payload) {
@@ -638,10 +708,17 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
     });
 
     if (!upstream.ok) {
+      const downloadHttpStatus = isDownload
+        ? upstream.status >= 400 && upstream.status < 500
+          ? upstream.status
+          : 502
+        : upstream.status === 429
+          ? 429
+          : 502;
       return proxyJsonError(
         `Upstream stream host returned HTTP ${upstream.status}`,
         upstream.status,
-        upstream.status === 429 ? 429 : 502,
+        downloadHttpStatus,
         undefined,
         upstream.headers.get("retry-after"),
       );
@@ -682,7 +759,7 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
     }
 
     const canSniffSegment =
-      isSeg &&
+      (isSeg || isDownload) &&
       upstream.status !== 206 &&
       !request.headers.get("range") &&
       (DISGUISED_SEG_TYPE_RE.test(contentType) ||

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   buildAnimeEmbedFallbacks,
+  normalizeAnimeServerOption,
   type AnimeEmbedFallback,
   type AnimeServerOption,
   type AniLastStreamResult,
@@ -37,7 +38,7 @@ const ANILAST_HEADERS = {
 };
 
 export const StreamInputSchema = z.object({
-  anilistId: z.string().regex(/^\d+$/),
+  anilistId: z.string().regex(/^\d+$/).nullable().optional(),
   malId: z.number().int().positive().nullable().optional(),
   episode: z.number().int().min(1).max(5000),
   season: z.number().int().min(1).max(100).optional(),
@@ -125,9 +126,9 @@ async function queryAnimeEndpoint(
   data: z.infer<typeof StreamInputSchema>,
 ): Promise<AniLastApiResponse | null> {
   const params = new URLSearchParams({
-    anilistId: data.anilistId,
     lang: data.audio,
   });
+  if (data.anilistId) params.set("anilistId", data.anilistId);
   if (data.title) params.set("title", data.title);
   if (data.englishTitle) params.set("englishTitle", data.englishTitle);
   if (data.romajiTitle) params.set("romajiTitle", data.romajiTitle);
@@ -666,19 +667,30 @@ export async function resolveAnimeStream(
   rawInput: z.input<typeof StreamInputSchema>,
 ): Promise<AniLastStreamResult> {
   const data = StreamInputSchema.parse(rawInput);
+  const validAnilistId = data.anilistId && /^\d+$/.test(data.anilistId) ? data.anilistId : null;
   const candidates: (string | number)[] = [];
   if (data.malId) candidates.push(data.malId);
-  if (!data.malId || String(data.malId) !== data.anilistId) {
-    candidates.push(data.anilistId);
+  if (validAnilistId && (!data.malId || String(data.malId) !== validAnilistId)) {
+    candidates.push(validAnilistId);
   }
 
   let effectiveMalId: number | null = data.malId ?? null;
   let baseEmbeds = buildAnimeEmbedFallbacks({
-    anilistId: data.anilistId,
+    anilistId: validAnilistId,
     malId: effectiveMalId,
     episode: data.episode,
     audio: data.audio,
   });
+
+  const emptyExt = {
+    imdbId: null,
+    tmdbId: null,
+    malId: effectiveMalId,
+    frTitle: null,
+    enTitle: data.englishTitle ?? null,
+    romajiTitle: data.romajiTitle ?? null,
+    isMovie: Boolean(data.isMovie),
+  };
 
   const isEnglishTrack = (track: SubtitleTrack) => {
     const s = `${track.lang} ${track.label}`.toLowerCase();
@@ -691,7 +703,7 @@ export async function resolveAnimeStream(
   // with Sibnet/Sendvid/Vidmoly streams & embeds while preserving Server 1 (Default).
   if (data.lang === "fr" && data.audio === "dub") {
     try {
-      const ext = await fetchAnimeExternalIds(data.anilistId);
+      const ext = validAnilistId ? await fetchAnimeExternalIds(validAnilistId) : emptyExt;
       if (!effectiveMalId && ext.malId) effectiveMalId = ext.malId;
       const titles = [
         data.title,
@@ -778,7 +790,7 @@ export async function resolveAnimeStream(
           voirDirect,
           frenchAnimeDirect,
           frMirrorDirect,
-        });
+        }).map(normalizeAnimeServerOption);
 
         return {
           ok: directVfSources.length > 0,
@@ -806,7 +818,9 @@ export async function resolveAnimeStream(
   }
 
   try {
-    const extPromise = fetchAnimeExternalIds(data.anilistId);
+    const extPromise = validAnilistId
+      ? fetchAnimeExternalIds(validAnilistId)
+      : Promise.resolve(emptyExt);
     const baseTitles = [data.title, data.englishTitle, data.romajiTitle, ...(data.synonyms ?? [])];
 
     const frProvidersPromise =
@@ -910,11 +924,13 @@ export async function resolveAnimeStream(
         }).catch(() => null)
       : Promise.resolve(null);
 
-    const animoPromise = fetchAnimoTvSlashSources({
-      anilistId: data.anilistId,
-      episode: data.episode,
-      audio: data.audio,
-    }).catch(() => ({ sources: [], subtitles: [] }));
+    const animoPromise = validAnilistId
+      ? fetchAnimoTvSlashSources({
+          anilistId: validAnilistId,
+          episode: data.episode,
+          audio: data.audio,
+        }).catch(() => ({ sources: [], subtitles: [] }))
+      : Promise.resolve({ sources: [], subtitles: [] });
 
     const [settledInitial, ext, frProviders, enBackups, initialMp, animoResult] = await Promise.all(
       [
@@ -961,7 +977,7 @@ export async function resolveAnimeStream(
         megaplayResult = extraMp;
       }
       baseEmbeds = buildAnimeEmbedFallbacks({
-        anilistId: data.anilistId,
+        anilistId: validAnilistId,
         malId: effectiveMalId,
         episode: data.episode,
         audio: data.audio,
@@ -1323,7 +1339,7 @@ export async function resolveAnimeStream(
     const finalPrimaryEmbed = resolvedEmbedFallbacks[0]?.url ?? primaryEmbed;
 
     if (rawSources.length === 0) {
-      const servers: AnimeServerOption[] =
+      const servers: AnimeServerOption[] = (
         data.lang === "fr"
           ? buildFrenchServersList({
               server1: {
@@ -1355,7 +1371,8 @@ export async function resolveAnimeStream(
               resolvedDefaultEmbeds,
               extraMirrors: extraAnimoOrgMirrors,
               enBackups,
-            });
+            })
+      ).map(normalizeAnimeServerOption);
 
       return {
         ok: false,
@@ -1488,7 +1505,7 @@ export async function resolveAnimeStream(
     const server1Primary = server1Sources[0] ?? null;
     const server1HasWorkingEmbed = resolvedDefaultEmbeds.some((e) => e.available !== false);
 
-    const servers: AnimeServerOption[] =
+    const servers: AnimeServerOption[] = (
       data.lang === "fr"
         ? buildFrenchServersList({
             server1: {
@@ -1529,7 +1546,8 @@ export async function resolveAnimeStream(
             resolvedDefaultEmbeds,
             extraMirrors: extraAnimoOrgMirrors,
             enBackups,
-          });
+          })
+    ).map(normalizeAnimeServerOption);
 
     return {
       ok: true,
@@ -1549,6 +1567,46 @@ export async function resolveAnimeStream(
   } catch (error) {
     console.error("Anime stream lookup failed", error);
     const probedBaseEmbeds = await filterAndRankEmbeds(baseEmbeds).catch(() => baseEmbeds);
+    const fallbackServers: AnimeServerOption[] = (
+      data.lang === "fr"
+        ? buildFrenchServersList({
+            server1: {
+              id: "server-1",
+              label: "Serveur 1 (Par défaut)",
+              provider: "SHADOW Server 1",
+              kind: "embed",
+              streamUrl: null,
+              embedUrl: probedBaseEmbeds[0]?.url ?? null,
+              embedFallbacks: probedBaseEmbeds,
+              downloadUrl: null,
+              available: probedBaseEmbeds.some((e) => e.available !== false),
+            },
+            frProviders: {
+              animeSama: [],
+              vostfree: [],
+              voiranime: [],
+              frenchAnime: [],
+              frMirror: [],
+            },
+            samaDirect: [],
+            vostDirect: [],
+            voirDirect: [],
+            frenchAnimeDirect: [],
+            frMirrorDirect: [],
+          })
+        : buildEnglishServers({
+            sources: [],
+            subtitles: [],
+            resolvedDefaultEmbeds: probedBaseEmbeds,
+            enBackups: {
+              animePahe: null,
+              hianimeAllAnime: null,
+              animeKai: null,
+              auroraBackup: null,
+              onyxBackup: null,
+            },
+          })
+    ).map(normalizeAnimeServerOption);
     return {
       ok: false,
       streamUrl: null,
@@ -1556,6 +1614,7 @@ export async function resolveAnimeStream(
       provider: "SHADOW Stream",
       quality: null,
       subtitles: [],
+      servers: fallbackServers,
       embedUrl: probedBaseEmbeds[0]?.url ?? null,
       embedFallbacks: probedBaseEmbeds,
       hasFrenchSubtitles: false,

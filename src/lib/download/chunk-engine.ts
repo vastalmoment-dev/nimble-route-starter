@@ -13,7 +13,62 @@ import { chunkStorage, hasIndexedDb } from "./offline-db";
 import { muxMpegTsVideoAndAudio } from "./ts-mux";
 
 const CHUNK_FLUSH_BYTES = 512 * 1024;
-const MAX_STREAM_RETRY_ATTEMPTS = 4;
+export const MAX_DOWNLOAD_RETRIES = 2;
+
+function isHlsStreamUrl(url: string): boolean {
+  return (
+    /\.m3u8(\?|#|$)/i.test(url) ||
+    /\/api\/(?:media|anilast)\/hls(?:\?|#|$)/i.test(url) ||
+    /master\.txt(\?|#|$)/i.test(url)
+  );
+}
+
+export class PermanentDownloadError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PermanentDownloadError";
+  }
+}
+
+export function resolveDownloadUrl(rawUrl: string, headers?: Record<string, string>): string {
+  if (!/^https?:\/\//i.test(rawUrl)) return rawUrl;
+  if (!headers || Object.keys(headers).length === 0) return rawUrl;
+  const ref = headers["Referer"] ?? headers["referer"] ?? "";
+  return `/api/media/download?url=${encodeURIComponent(rawUrl)}${ref ? `&ref=${encodeURIComponent(ref)}` : ""}`;
+}
+
+async function classifyFailedResponse(res: Response): Promise<Error> {
+  const body = (await res
+    .clone()
+    .json()
+    .catch(() => null)) as { upstreamStatus?: number; error?: string } | null;
+  const upstreamStatus = body?.upstreamStatus;
+  if (
+    res.status === 401 ||
+    res.status === 403 ||
+    res.status === 404 ||
+    res.status === 410 ||
+    upstreamStatus === 401 ||
+    upstreamStatus === 403 ||
+    upstreamStatus === 404 ||
+    upstreamStatus === 410
+  ) {
+    const code = upstreamStatus ?? res.status;
+    return new PermanentDownloadError(body?.error || `Download rejected by source (HTTP ${code})`);
+  }
+  if (res.status < 500 && res.status !== 429) {
+    return new PermanentDownloadError(body?.error || `Request failed (${res.status})`);
+  }
+  return new Error(body?.error || `Request failed (${res.status})`);
+}
+
+function inspectChunkPrefix(bytes: Uint8Array): "hls" | "html" | null {
+  if (!bytes.byteLength) return null;
+  const sample = new TextDecoder().decode(bytes.subarray(0, 128)).trimStart();
+  if (sample.startsWith("#EXTM3U")) return "hls";
+  if (/^(<!doctype|<html\b)/i.test(sample)) return "html";
+  return null;
+}
 
 export interface ChunkEngineOptions {
   jobId?: string | undefined;
@@ -83,7 +138,7 @@ async function readBlobBytes(blob: Blob): Promise<Uint8Array<ArrayBuffer>> {
 async function fetchWithRetry(
   url: string,
   signal?: AbortSignal,
-  attempts = 3,
+  attempts = 1 + MAX_DOWNLOAD_RETRIES,
   cooldown?: RateCooldown,
   onRetry?: (attempt: number, error: Error) => void,
   waitIfThrottled?: (signal?: AbortSignal) => Promise<void>,
@@ -96,7 +151,16 @@ async function fetchWithRetry(
       await waitAbortable(cooldown.until - Date.now(), signal);
     }
     try {
-      const res = await fetch(url, signal ? { signal } : {});
+      let res: Response;
+      try {
+        res = await fetch(url, signal ? { signal } : {});
+      } catch (fetchErr) {
+        if (signal?.aborted) throw fetchErr;
+        if (fetchErr instanceof TypeError) {
+          throw new PermanentDownloadError("Download blocked by CORS or network restriction.");
+        }
+        throw fetchErr;
+      }
       if (res.ok) return res;
       if (res.status === 429) {
         const waitMs = parseRetryAfterMs(res.headers.get("retry-after"));
@@ -109,18 +173,19 @@ async function fetchWithRetry(
         }
         throw lastError;
       }
-      if (res.status < 500) {
-        throw new Error(`Request failed (${res.status})`);
+      const classified = await classifyFailedResponse(res);
+      if (classified instanceof PermanentDownloadError) {
+        throw classified;
       }
-      lastError = new Error(`Request failed (${res.status})`);
+      lastError = classified;
     } catch (err) {
-      if (signal?.aborted) throw err;
+      if (signal?.aborted || err instanceof PermanentDownloadError) throw err;
       lastError = err;
     }
     if (i + 1 < attempts) {
       const errObj = lastError instanceof Error ? lastError : new Error("Download retry");
       onRetry?.(i + 1, errObj);
-      await waitAbortable(350 * (i + 1), signal);
+      await waitAbortable(500 * 2 ** i, signal);
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Download failed");
@@ -131,8 +196,12 @@ async function fetchText(
   signal?: AbortSignal,
   onRetry?: (attempt: number, error: Error) => void,
 ) {
-  const res = await fetchWithRetry(url, signal, 3, undefined, onRetry);
-  return res.text();
+  const res = await fetchWithRetry(url, signal, 1 + MAX_DOWNLOAD_RETRIES, undefined, onRetry);
+  const text = await res.text();
+  if (/^\s*(<!doctype|<html\b)/i.test(text)) {
+    throw new PermanentDownloadError("Source returned an HTML page instead of a playable stream.");
+  }
+  return text;
 }
 
 function buildIv(sequenceNumber: number, hexIv?: string): Uint8Array<ArrayBuffer> {
@@ -174,6 +243,7 @@ async function fetchMediaSegmentsSequential(
   opts: {
     signal?: AbortSignal | undefined;
     cooldown: RateCooldown;
+    streamHeaders?: Record<string, string> | undefined;
     onSegmentDone: () => void;
     onRetry?: ((attempt: number, error: Error) => void) | undefined;
     waitIfThrottled?: ((signal?: AbortSignal) => Promise<void>) | undefined;
@@ -182,9 +252,9 @@ async function fetchMediaSegmentsSequential(
   let cryptoKey: CryptoKey | null = null;
   if (playlist.key?.method === "AES-128") {
     const keyRes = await fetchWithRetry(
-      playlist.key.uri,
+      resolveDownloadUrl(playlist.key.uri, opts.streamHeaders),
       opts.signal,
-      3,
+      1 + MAX_DOWNLOAD_RETRIES,
       opts.cooldown,
       opts.onRetry,
       opts.waitIfThrottled,
@@ -210,9 +280,9 @@ async function fetchMediaSegmentsSequential(
     if (opts.waitIfThrottled) await opts.waitIfThrottled(opts.signal);
 
     const res = await fetchWithRetry(
-      urls[index]!,
+      resolveDownloadUrl(urls[index]!, opts.streamHeaders),
       opts.signal,
-      6,
+      1 + MAX_DOWNLOAD_RETRIES,
       opts.cooldown,
       opts.onRetry,
       opts.waitIfThrottled,
@@ -235,7 +305,7 @@ async function fetchHlsChunked(
   opts: ChunkEngineOptions,
   subtitleVtt: string | null,
 ): Promise<{ blob: Blob; ext: string; mimeType: string }> {
-  let playlistUrl = stream.url;
+  let playlistUrl = resolveDownloadUrl(stream.url, stream.headers);
   let text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
   let audioPlaylist: MediaPlaylist | null = null;
 
@@ -244,7 +314,7 @@ async function fetchHlsChunked(
     const masterUrl = playlistUrl;
     const variant = pickVariant(parseMasterPlaylist(masterText, masterUrl));
     if (!variant) throw new Error("No downloadable video rendition was found.");
-    playlistUrl = variant.uri;
+    playlistUrl = resolveDownloadUrl(variant.uri, stream.headers);
     text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
 
     const audioTracks = parseAudioTracks(masterText, masterUrl);
@@ -255,8 +325,9 @@ async function fetchHlsChunked(
     });
     if (chosenAudio) {
       try {
-        const audioText = await fetchText(chosenAudio.uri, opts.signal, opts.onRetry);
-        const parsedAudio = parseMediaPlaylist(audioText, chosenAudio.uri);
+        const audioUrl = resolveDownloadUrl(chosenAudio.uri, stream.headers);
+        const audioText = await fetchText(audioUrl, opts.signal, opts.onRetry);
+        const parsedAudio = parseMediaPlaylist(audioText, audioUrl);
         if (!parsedAudio.encrypted && parsedAudio.segments.length > 0 && !parsedAudio.initSegment) {
           audioPlaylist = parsedAudio;
         }
@@ -290,6 +361,7 @@ async function fetchHlsChunked(
   const videoParts = await fetchMediaSegmentsSequential(playlist, {
     signal: opts.signal,
     cooldown,
+    streamHeaders: stream.headers,
     onSegmentDone,
     onRetry: opts.onRetry,
     waitIfThrottled: opts.waitIfThrottled,
@@ -298,6 +370,7 @@ async function fetchHlsChunked(
     ? await fetchMediaSegmentsSequential(effectiveAudioPlaylist, {
         signal: opts.signal,
         cooldown,
+        streamHeaders: stream.headers,
         onSegmentDone,
         onRetry: opts.onRetry,
         waitIfThrottled: opts.waitIfThrottled,
@@ -383,8 +456,11 @@ async function fetchFileChunked(
     memBlobs.push(partBlob);
   };
 
+  const targetUrl = resolveDownloadUrl(stream.url, stream.headers);
+  let hlsRedirectStream: ResolvedStream | null = null;
+
   try {
-    for (let attempt = 0; attempt < MAX_STREAM_RETRY_ATTEMPTS; attempt++) {
+    for (let attempt = 0; attempt < 1 + MAX_DOWNLOAD_RETRIES; attempt++) {
       if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       if (opts.waitIfThrottled) await opts.waitIfThrottled(opts.signal);
 
@@ -406,12 +482,25 @@ async function fetchFileChunked(
 
       let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       try {
-        const res = await fetch(stream.url, init);
-        if (!res.ok) {
-          if (res.status < 500 && res.status !== 429) {
-            throw new Error(`Request failed (${res.status})`);
+        let res: Response;
+        try {
+          res = await fetch(targetUrl, init);
+        } catch (fetchErr) {
+          if (opts.signal?.aborted) throw fetchErr;
+          if (fetchErr instanceof TypeError) {
+            throw new PermanentDownloadError("Download blocked by CORS or network restriction.");
           }
-          throw new Error(`Request failed (${res.status})`);
+          throw fetchErr;
+        }
+        if (!res.ok) {
+          throw await classifyFailedResponse(res);
+        }
+
+        const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
+        if (/mpegurl|m3u8/i.test(contentType)) {
+          await res.body?.cancel().catch(() => {});
+          hlsRedirectStream = { ...stream, type: "hls", url: targetUrl };
+          break;
         }
 
         const acceptRanges = (res.headers.get("accept-ranges") ?? "").toLowerCase();
@@ -430,6 +519,18 @@ async function fetchFileChunked(
         if (!res.body) {
           const buf = await res.arrayBuffer();
           const slice = new Uint8Array(buf);
+          if (attempt === 0 && received === 0) {
+            const prefix = inspectChunkPrefix(slice);
+            if (prefix === "hls") {
+              hlsRedirectStream = { ...stream, type: "hls", url: targetUrl };
+              break;
+            }
+            if (prefix === "html") {
+              throw new PermanentDownloadError(
+                "Source returned an HTML page instead of video data.",
+              );
+            }
+          }
           received += slice.byteLength;
           pendingParts.push(slice);
           pendingBytes += slice.byteLength;
@@ -447,6 +548,21 @@ async function fetchFileChunked(
           if (done) break;
           if (!value?.byteLength) continue;
 
+          if (attempt === 0 && received === 0) {
+            const prefix = inspectChunkPrefix(value);
+            if (prefix === "hls") {
+              await reader.cancel().catch(() => {});
+              hlsRedirectStream = { ...stream, type: "hls", url: targetUrl };
+              break;
+            }
+            if (prefix === "html") {
+              await reader.cancel().catch(() => {});
+              throw new PermanentDownloadError(
+                "Source returned an HTML page instead of video data.",
+              );
+            }
+          }
+
           pendingParts.push(value);
           pendingBytes += value.byteLength;
           received += value.byteLength;
@@ -458,6 +574,7 @@ async function fetchFileChunked(
             opts.onProgress?.(Math.min(1, received / totalExpected));
           }
         }
+        if (hlsRedirectStream) break;
 
         await flushPending();
         opts.onProgress?.(1);
@@ -470,17 +587,18 @@ async function fetchFileChunked(
             /* ignore */
           }
         }
-        if (opts.signal?.aborted) throw err;
-        if (err instanceof Error && /^Request failed \(4(?!29)\d\d\)$/.test(err.message)) {
-          throw err;
-        }
-        if (attempt + 1 >= MAX_STREAM_RETRY_ATTEMPTS) {
+        if (opts.signal?.aborted || err instanceof PermanentDownloadError) throw err;
+        if (attempt >= MAX_DOWNLOAD_RETRIES) {
           throw err instanceof Error ? err : new Error("Download failed");
         }
         const errObj = err instanceof Error ? err : new Error("Network connection lost");
         opts.onRetry?.(attempt + 1, errObj);
-        await waitAbortable(500 * (attempt + 1), opts.signal);
+        await waitAbortable(500 * 2 ** attempt, opts.signal);
       }
+    }
+
+    if (hlsRedirectStream) {
+      return await fetchHlsChunked(hlsRedirectStream, opts, subtitleVtt);
     }
 
     let finalBlob: Blob | null = null;
@@ -541,8 +659,9 @@ export async function runChunkedDownload(
   opts: ChunkEngineOptions,
 ): Promise<ChunkEngineResult> {
   const subtitleVtt = await fetchBestSubtitleVtt(stream, opts);
+  const resolvedType = stream.type === "hls" || isHlsStreamUrl(stream.url) ? "hls" : "mp4";
   const video =
-    stream.type === "hls"
+    resolvedType === "hls"
       ? await fetchHlsChunked(stream, opts, subtitleVtt)
       : await fetchFileChunked(stream, opts, subtitleVtt);
 

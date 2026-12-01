@@ -1,7 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
-import type { StreamSource, StreamType, SubtitleTrack } from "./resolver";
+import {
+  inferStreamType,
+  type StreamSource,
+  type StreamType,
+  type SubtitleTrack,
+} from "./resolver";
 
 export interface AnimeEmbedFallback {
   label: string;
@@ -11,9 +16,13 @@ export interface AnimeEmbedFallback {
 
 export interface AnimeServerOption {
   id: string;
+  name?: string;
   label: string;
   provider: string;
   kind: "stream" | "embed";
+  url?: string | null;
+  type?: "hls" | "mp4" | "embed";
+  headers?: Record<string, string>;
   streamUrl?: string | null;
   streamType?: StreamType;
   subtitles?: SubtitleTrack[];
@@ -24,14 +33,42 @@ export interface AnimeServerOption {
   available: boolean;
 }
 
+export function normalizeAnimeServerOption(srv: AnimeServerOption): AnimeServerOption {
+  const fallbackEmbed =
+    srv.embedUrl ??
+    srv.embedFallbacks?.find((fb) => fb.available !== false)?.url ??
+    srv.embedFallbacks?.[0]?.url ??
+    null;
+  const url = srv.url ?? srv.streamUrl ?? fallbackEmbed ?? null;
+  const resolvedType: "hls" | "mp4" | "embed" =
+    srv.type ??
+    (srv.streamUrl
+      ? (srv.streamType ?? inferStreamType(srv.streamUrl))
+      : url && srv.kind === "stream"
+        ? inferStreamType(url)
+        : "embed");
+  const headers: Record<string, string> = srv.headers ?? {
+    "X-AnyGo-Client": "shadow-web/1.0",
+    Referer: fallbackEmbed || "https://anilast.xyz/",
+  };
+  return {
+    ...srv,
+    name: srv.name || srv.label,
+    url,
+    type: resolvedType,
+    headers,
+  };
+}
+
 export function buildAnimeEmbedFallbacks(params: {
-  anilistId: string;
+  anilistId?: string | null | undefined;
   malId?: number | null | undefined;
   episode: number;
   audio: "sub" | "dub";
 }): AnimeEmbedFallback[] {
   const out: AnimeEmbedFallback[] = [];
   const seen = new Set<string>();
+  const anilistId = params.anilistId && /^\d+$/.test(params.anilistId) ? params.anilistId : "";
   const push = (label: string, url: string) => {
     if (!seen.has(url)) {
       seen.add(url);
@@ -47,36 +84,30 @@ export function buildAnimeEmbedFallbacks(params: {
         `https://megaplay.buzz/stream/mal/${params.malId}/${params.episode}/dub`,
       );
     }
-    if (/^\d+$/.test(params.anilistId)) {
-      push("vidsrc.su", `https://vidsrc.su/embed/anime/${params.anilistId}/${params.episode}/dub`);
-      push("vidlink.pro", `https://vidlink.pro/anime/${params.anilistId}/${params.episode}/dub`);
-      push("vidnest.fun", `https://vidnest.fun/anime/${params.anilistId}/${params.episode}/dub`);
+    if (anilistId) {
+      push("vidsrc.su", `https://vidsrc.su/embed/anime/${anilistId}/${params.episode}/dub`);
+      push("vidlink.pro", `https://vidlink.pro/anime/${anilistId}/${params.episode}/dub`);
+      push("vidnest.fun", `https://vidnest.fun/anime/${anilistId}/${params.episode}/dub`);
       push(
         "animotvslash.ru",
-        `https://animotvslash.ru/watch/${params.anilistId}/${params.episode}?lang=dub&embed=1`,
+        `https://animotvslash.ru/watch/${anilistId}/${params.episode}?lang=dub&embed=1`,
       );
       push(
         "megaplay.buzz (AniList)",
-        `https://megaplay.buzz/stream/ani/${params.anilistId}/${params.episode}/dub`,
+        `https://megaplay.buzz/stream/ani/${anilistId}/${params.episode}/dub`,
       );
-      push(
-        "tryembed",
-        `https://tryembed.us.cc/embed/anime/${params.anilistId}/${params.episode}/dub`,
-      );
+      push("tryembed", `https://tryembed.us.cc/embed/anime/${anilistId}/${params.episode}/dub`);
       push(
         "vidnest.fun (Mirror)",
-        `https://vidnest.fun/animepahe/${params.anilistId}/${params.episode}/dub`,
+        `https://vidnest.fun/animepahe/${anilistId}/${params.episode}/dub`,
       );
-      push(
-        "vidcore.io",
-        `https://vidcore.io/embed/anime/${params.anilistId}/${params.episode}?dub=true`,
-      );
+      push("vidcore.io", `https://vidcore.io/embed/anime/${anilistId}/${params.episode}?dub=true`);
     }
     return out;
   }
 
-  if (/^\d+$/.test(params.anilistId)) {
-    push("vidcore.io", `https://vidcore.io/embed/anime/${params.anilistId}/${params.episode}`);
+  if (anilistId) {
+    push("vidcore.io", `https://vidcore.io/embed/anime/${anilistId}/${params.episode}`);
   }
   if (params.malId && params.malId > 0) {
     push(
@@ -84,34 +115,28 @@ export function buildAnimeEmbedFallbacks(params: {
       `https://megaplay.buzz/stream/mal/${params.malId}/${params.episode}/${params.audio}`,
     );
   }
-  if (/^\d+$/.test(params.anilistId)) {
+  if (anilistId) {
     push(
       "vidsrc.su",
-      `https://vidsrc.su/embed/anime/${params.anilistId}/${params.episode}/${params.audio}`,
+      `https://vidsrc.su/embed/anime/${anilistId}/${params.episode}/${params.audio}`,
     );
-    push(
-      "vidnest.fun",
-      `https://vidnest.fun/anime/${params.anilistId}/${params.episode}/${params.audio}`,
-    );
-    push(
-      "vidlink.pro",
-      `https://vidlink.pro/anime/${params.anilistId}/${params.episode}/${params.audio}`,
-    );
+    push("vidnest.fun", `https://vidnest.fun/anime/${anilistId}/${params.episode}/${params.audio}`);
+    push("vidlink.pro", `https://vidlink.pro/anime/${anilistId}/${params.episode}/${params.audio}`);
     push(
       "animotvslash.ru",
-      `https://animotvslash.ru/watch/${params.anilistId}/${params.episode}?lang=${params.audio}&embed=1`,
+      `https://animotvslash.ru/watch/${anilistId}/${params.episode}?lang=${params.audio}&embed=1`,
     );
     push(
       "megaplay.buzz (AniList)",
-      `https://megaplay.buzz/stream/ani/${params.anilistId}/${params.episode}/${params.audio}`,
+      `https://megaplay.buzz/stream/ani/${anilistId}/${params.episode}/${params.audio}`,
     );
     push(
       "tryembed",
-      `https://tryembed.us.cc/embed/anime/${params.anilistId}/${params.episode}/${params.audio}`,
+      `https://tryembed.us.cc/embed/anime/${anilistId}/${params.episode}/${params.audio}`,
     );
     push(
       "vidnest.fun (Mirror)",
-      `https://vidnest.fun/animepahe/${params.anilistId}/${params.episode}/${params.audio}`,
+      `https://vidnest.fun/animepahe/${anilistId}/${params.episode}/${params.audio}`,
     );
   }
   return out;
@@ -135,7 +160,7 @@ export interface AniLastStreamResult {
 }
 
 const StreamInputSchema = z.object({
-  anilistId: z.string().regex(/^\d+$/),
+  anilistId: z.string().regex(/^\d+$/).nullable().optional(),
   malId: z.number().int().positive().nullable().optional(),
   episode: z.number().int().min(1).max(5000),
   season: z.number().int().min(1).max(100).optional(),
