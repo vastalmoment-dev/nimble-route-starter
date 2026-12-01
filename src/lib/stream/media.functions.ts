@@ -49,6 +49,7 @@ export interface MediaStreamResult {
   sources?: StreamSource[];
   embedFallbacks?: EmbedFallback[];
   hasFrenchAudio?: boolean;
+  titleUnavailable?: boolean;
   error?: string;
 }
 
@@ -1100,7 +1101,8 @@ export async function resolveMediaStream(
       subtitles: [],
       embedUrl: null,
       embedFallbacks: [],
-      error: "Playback identifier is unavailable for this title.",
+      titleUnavailable: true,
+      error: "This title/movie is not available to stream yet",
     };
   }
 
@@ -1174,29 +1176,37 @@ export async function resolveMediaStream(
       };
     }
 
+    const hasReachableEmbed = embedFallbacks.some((e) => e.available !== false);
     return {
       ok: false,
       streamUrl: null,
       type: "hls",
       provider: "SHADOW Stream",
       subtitles: [],
-      embedUrl,
-      embedFallbacks,
+      embedUrl: hasReachableEmbed ? embedUrl : null,
+      embedFallbacks: hasReachableEmbed ? embedFallbacks : [],
       hasFrenchAudio: data.lang === "fr" && embedFallbacks.some((e) => e.label.includes("VF")),
-      error: "Using alternate player for this title.",
+      titleUnavailable: !hasReachableEmbed,
+      error: hasReachableEmbed
+        ? "Using alternate player for this title."
+        : "This title/movie is not available to stream yet",
     };
   } catch (error) {
     console.error("Media stream resolution failed", error);
-    const embedFallbacks = await embedProbePromise.catch(() => rawEmbedFallbacks);
+    const embedFallbacks = await embedProbePromise.catch(() => []);
+    const hasReachableEmbed = embedFallbacks.some((e) => e.available !== false);
     return {
       ok: false,
       streamUrl: null,
       type: "hls",
       provider: "SHADOW Stream",
       subtitles: [],
-      embedUrl: embedFallbacks[0]?.url ?? null,
-      embedFallbacks,
-      error: "Stream temporarily unavailable.",
+      embedUrl: hasReachableEmbed ? (embedFallbacks[0]?.url ?? null) : null,
+      embedFallbacks: hasReachableEmbed ? embedFallbacks : [],
+      titleUnavailable: !hasReachableEmbed,
+      error: hasReachableEmbed
+        ? "Stream temporarily unavailable."
+        : "This title/movie is not available to stream yet",
     };
   }
 }

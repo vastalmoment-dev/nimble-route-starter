@@ -20,6 +20,7 @@ import {
 import type { AnimeEnOnyxResolution, AnimeEnServerResolution } from "./anime-en";
 import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "./animotvslash";
 import { filterAndRankEmbeds, probeSingleEmbed, type ProbeableEmbed } from "./embed-probe";
+import { resolveMediaStream } from "./media.functions";
 import { signMediaProxyUrl } from "./media-proxy";
 import { inferStreamType, type StreamSource, type SubtitleTrack } from "./resolver";
 import { fetchAniSkipSegments, mergeSkipSegments, type SkipSegments } from "./skip-times";
@@ -429,6 +430,7 @@ function buildEnglishServers(params: {
   subtitles: SubtitleTrack[];
   resolvedDefaultEmbeds: AnimeEmbedFallback[];
   extraMirrors?: AnimeEmbedFallback[];
+  disableEmbedFallback?: boolean;
   enBackups: {
     animePahe: AnimeEnServerResolution | null;
     hianimeAllAnime: AnimeEnServerResolution | null;
@@ -439,12 +441,11 @@ function buildEnglishServers(params: {
 }): AnimeServerOption[] {
   const server1Sources = params.sources.filter((s) => s.serverId === "server-1");
   const server1Primary = server1Sources[0] ?? null;
-  const allCandidateEmbeds = dedupeEmbeds([
-    ...params.resolvedDefaultEmbeds,
-    ...(params.extraMirrors ?? []),
-  ]);
+  const allCandidateEmbeds = params.disableEmbedFallback
+    ? []
+    : dedupeEmbeds([...params.resolvedDefaultEmbeds, ...(params.extraMirrors ?? [])]);
   const workingEmbeds = allCandidateEmbeds.filter((e) => e.available !== false);
-  const server1HasWorkingEmbed = workingEmbeds.length > 0;
+  const server1HasWorkingEmbed = !params.disableEmbedFallback && workingEmbeds.length > 0;
 
   const usedStreamUrls = new Set<string>();
   if (server1Primary?.url) usedStreamUrls.add(server1Primary.url);
@@ -598,8 +599,8 @@ function buildEnglishServers(params: {
     streamUrl: server1Primary?.url ?? null,
     ...(server1Primary ? { streamType: server1Primary.type } : {}),
     subtitles: server1Primary?.subtitles ?? params.subtitles,
-    embedUrl: params.resolvedDefaultEmbeds[0]?.url ?? null,
-    embedFallbacks: params.resolvedDefaultEmbeds,
+    embedUrl: params.disableEmbedFallback ? null : (params.resolvedDefaultEmbeds[0]?.url ?? null),
+    embedFallbacks: params.disableEmbedFallback ? [] : params.resolvedDefaultEmbeds,
     downloadUrl: server1Primary?.downloadUrl ?? server1Primary?.url ?? null,
     downloadType: server1Primary?.downloadType ?? server1Primary?.type ?? "hls",
     ...(server1Primary?.skipSegments ? { skipSegments: server1Primary.skipSegments } : {}),
@@ -671,7 +672,10 @@ function buildEnglishServers(params: {
 export async function resolveAnimeStream(
   rawInput: z.input<typeof StreamInputSchema>,
 ): Promise<AniLastStreamResult> {
-  const data = StreamInputSchema.parse(rawInput);
+  const parsed = StreamInputSchema.parse(rawInput);
+  const effectiveEpisode = parsed.isMovie ? 1 : parsed.episode;
+  const data =
+    effectiveEpisode === parsed.episode ? parsed : { ...parsed, episode: effectiveEpisode };
   const validAnilistId = data.anilistId && /^\d+$/.test(data.anilistId) ? data.anilistId : null;
   const candidates: (string | number)[] = [];
   if (data.malId) candidates.push(data.malId);
@@ -780,7 +784,7 @@ export async function resolveAnimeStream(
         ...frMirrorDirect,
       ];
 
-      if (mergedVfEmbeds.length > 0 || directVfSources.length > 0) {
+      if (directVfSources.length > 0 || mergedVfEmbeds.some((e) => e.available !== false)) {
         const servers = buildFrenchServersList({
           server1: {
             id: "server-1",
@@ -883,16 +887,19 @@ export async function resolveAnimeStream(
                 titles: allEnTitles,
                 episode: data.episode,
                 audio: data.audio,
+                isMovie: isMov,
               }),
               resolveAnimeKaiServer({
                 titles: allEnTitles,
                 episode: data.episode,
                 audio: data.audio,
+                isMovie: isMov,
               }),
               resolveKickAssAnimeServer({
                 titles: allEnTitles,
                 episode: data.episode,
                 audio: data.audio,
+                isMovie: isMov,
               }),
               resolveOnyxServer({
                 titles: allEnTitles,
@@ -1226,6 +1233,9 @@ export async function resolveAnimeStream(
       });
     }
 
+    const isMovieEntry = Boolean(data.isMovie || ext?.isMovie);
+    const effectiveLookupEpisode = isMovieEntry ? 1 : data.episode;
+
     // If Server 1 yielded no direct hits yet, extract from Server 1 embeds in parallel with Animo mirrors.
     let extraExtractedSubs: SubtitleTrack[] = [];
     let resolvedEmbedFallbacks = embedFallbacks;
@@ -1243,8 +1253,9 @@ export async function resolveAnimeStream(
         }),
         resolveAnimoTvSlashOrgMirrors({
           titles: allTitles,
-          episode: data.episode,
+          episode: effectiveLookupEpisode,
           audio: data.audio,
+          isMovie: isMovieEntry,
         }).catch(() => []),
       ]);
       extraExtractedSubs = normalizeSourceSubs(fallbackExtracted.subtitles);
@@ -1352,10 +1363,152 @@ export async function resolveAnimeStream(
     addEnBackupSource(enBackups.auroraBackup, 1);
     addEnBackupSource(enBackups.onyxBackup, 2);
 
+    // Movie cross-provider fallback (e.g. Dandadan: First Encounter or anime films absent from TV episode endpoints).
+    if (isMovieEntry && rawSources.length === 0) {
+      const movieTitle =
+        data.title ??
+        ext?.enTitle ??
+        data.englishTitle ??
+        ext?.romajiTitle ??
+        data.romajiTitle ??
+        null;
+      const movieFallback = await resolveMediaStream({
+        mediaType: "movie",
+        imdbId: ext?.imdbId ?? null,
+        tmdbId: ext?.tmdbId ?? null,
+        title: movieTitle,
+        season: 1,
+        episode: 1,
+        lang: data.lang,
+        section: "anime",
+      }).catch(() => null);
+      if (movieFallback?.sources?.length) {
+        const movieSubs = normalizeSourceSubs(movieFallback.subtitles);
+        for (const mSrc of movieFallback.sources) {
+          if (!mSrc.url) continue;
+          const canon = canonicalUpstreamPathKey(mSrc.url);
+          if (canonicalSeen.has(canon)) continue;
+          canonicalSeen.add(canon);
+          rawSources.push({
+            source: {
+              ...mSrc,
+              serverId: "server-1",
+              provider: mSrc.provider || "SHADOW Movie",
+              ...(movieSubs.length > 0 ? { subtitles: movieSubs } : {}),
+            },
+            quality: "HD",
+            priority: 2,
+          });
+        }
+      }
+      if (data.audio !== "dub" && movieFallback?.embedFallbacks?.length) {
+        const workingMovieEmbeds = movieFallback.embedFallbacks.filter(
+          (e) => e.available !== false,
+        );
+        if (workingMovieEmbeds.length > 0) {
+          resolvedDefaultEmbeds = dedupeEmbeds([...resolvedDefaultEmbeds, ...workingMovieEmbeds]);
+          resolvedEmbedFallbacks = dedupeEmbeds([...resolvedEmbedFallbacks, ...workingMovieEmbeds]);
+        }
+      }
+    }
+
     const finalPrimaryEmbed = resolvedEmbedFallbacks[0]?.url ?? primaryEmbed;
     const aniSkipSegments = await aniSkipPromise.catch(() => null);
 
     if (rawSources.length === 0) {
+      if (data.audio === "dub") {
+        // Check quickly if Subbed streams exist so the player can offer a one-tap Switch to Subbed button.
+        const subAvailableCheck = await (async (): Promise<boolean> => {
+          if (vostfrEmbeds.some((e) => e.available !== false)) return true;
+          const subChecks = await Promise.allSettled([
+            ...(candidates[0]
+              ? [
+                  queryAnimeEndpoint(candidates[0], { ...data, audio: "sub" }).then((hit) =>
+                    Boolean(hit?.url),
+                  ),
+                ]
+              : []),
+            ...(validAnilistId
+              ? [
+                  fetchAnimoTvSlashSources({
+                    anilistId: validAnilistId,
+                    episode: effectiveLookupEpisode,
+                    audio: "sub",
+                  }).then((res) => res.sources.length > 0),
+                ]
+              : []),
+          ]);
+          return subChecks.some((r) => r.status === "fulfilled" && r.value);
+        })().catch(() => false);
+
+        const emptyServers: AnimeServerOption[] = (
+          data.lang === "fr"
+            ? buildFrenchServersList({
+                server1: {
+                  id: "server-1",
+                  label: "Serveur 1 (Par défaut)",
+                  provider: "Default",
+                  kind: "embed",
+                  streamUrl: null,
+                  embedUrl: null,
+                  embedFallbacks: [],
+                  downloadUrl: null,
+                  available: false,
+                },
+                frProviders: {
+                  animeSama: [],
+                  vostfree: [],
+                  voiranime: [],
+                  frenchAnime: [],
+                  frMirror: [],
+                },
+                samaDirect: [],
+                vostDirect: [],
+                voirDirect: [],
+                frenchAnimeDirect: [],
+                frMirrorDirect: [],
+              })
+            : buildEnglishServers({
+                sources: [],
+                subtitles: [],
+                resolvedDefaultEmbeds: [],
+                extraMirrors: [],
+                disableEmbedFallback: true,
+                enBackups: {
+                  animePahe: null,
+                  hianimeAllAnime: null,
+                  animeKai: null,
+                  auroraBackup: null,
+                  onyxBackup: null,
+                },
+              })
+        ).map(normalizeAnimeServerOption);
+
+        return {
+          ok: false,
+          streamUrl: null,
+          type: "hls",
+          provider: "SHADOW Stream",
+          quality: null,
+          subtitles: [],
+          servers: emptyServers,
+          embedUrl: null,
+          embedFallbacks: [],
+          hasFrenchSubtitles: false,
+          isFrenchAudio: false,
+          dubFallbackToEnglish,
+          dubNotAvailable: true,
+          hasSubAvailable: subAvailableCheck,
+          titleUnavailable: !subAvailableCheck,
+          malId: effectiveMalId,
+          skipSegments: aniSkipSegments,
+          error:
+            data.lang === "fr"
+              ? "La version française (VF) de cet épisode n'est pas encore disponible."
+              : "The English dub version for this episode is not out yet.",
+        };
+      }
+
       const servers: AnimeServerOption[] = (
         data.lang === "fr"
           ? buildFrenchServersList({
@@ -1376,11 +1529,7 @@ export async function resolveAnimeStream(
               voirDirect,
               frenchAnimeDirect,
               frMirrorDirect,
-              ...(data.audio === "sub"
-                ? {
-                    spareEmbeds: resolvedDefaultEmbeds.filter((e) => e.available !== false),
-                  }
-                : {}),
+              spareEmbeds: resolvedDefaultEmbeds.filter((e) => e.available !== false),
             })
           : buildEnglishServers({
               sources: [],
@@ -1391,6 +1540,9 @@ export async function resolveAnimeStream(
             })
       ).map(normalizeAnimeServerOption);
 
+      const hasAnyAvailableServer = servers.some((s) => s.available);
+      const hasAnyWorkingEmbed = resolvedEmbedFallbacks.some((e) => e.available !== false);
+
       return {
         ok: false,
         streamUrl: null,
@@ -1399,16 +1551,17 @@ export async function resolveAnimeStream(
         quality: null,
         subtitles: [],
         servers,
-        embedUrl: finalPrimaryEmbed,
-        embedFallbacks: resolvedEmbedFallbacks,
+        embedUrl: hasAnyWorkingEmbed ? finalPrimaryEmbed : null,
+        embedFallbacks: hasAnyWorkingEmbed ? resolvedEmbedFallbacks : [],
         hasFrenchSubtitles: vostfrEmbeds.length > 0,
         isFrenchAudio: false,
         dubFallbackToEnglish,
+        titleUnavailable: !hasAnyAvailableServer && !hasAnyWorkingEmbed,
         malId: effectiveMalId,
         skipSegments: aniSkipSegments,
         error:
-          data.audio === "dub"
-            ? "Dub audio is not available for this episode yet — try Sub or another episode."
+          !hasAnyAvailableServer && !hasAnyWorkingEmbed
+            ? "This title/movie is not available to stream yet"
             : "Direct video stream is temporarily unavailable for this episode.",
       };
     }
@@ -1594,7 +1747,14 @@ export async function resolveAnimeStream(
     };
   } catch (error) {
     console.error("Anime stream lookup failed", error);
-    const probedBaseEmbeds = await filterAndRankEmbeds(baseEmbeds).catch(() => baseEmbeds);
+    const suppressDubEmbeds = data.audio === "dub";
+    const probedBaseEmbeds = suppressDubEmbeds
+      ? []
+      : await filterAndRankEmbeds(baseEmbeds).catch(() =>
+          baseEmbeds.map((e) => ({ ...e, available: false })),
+        );
+    const hasWorkingFallbackEmbed =
+      !suppressDubEmbeds && probedBaseEmbeds.some((e) => e.available !== false);
     const fallbackServers: AnimeServerOption[] = (
       data.lang === "fr"
         ? buildFrenchServersList({
@@ -1604,10 +1764,10 @@ export async function resolveAnimeStream(
               provider: "SHADOW Server 1",
               kind: "embed",
               streamUrl: null,
-              embedUrl: probedBaseEmbeds[0]?.url ?? null,
-              embedFallbacks: probedBaseEmbeds,
+              embedUrl: hasWorkingFallbackEmbed ? (probedBaseEmbeds[0]?.url ?? null) : null,
+              embedFallbacks: hasWorkingFallbackEmbed ? probedBaseEmbeds : [],
               downloadUrl: null,
-              available: probedBaseEmbeds.some((e) => e.available !== false),
+              available: hasWorkingFallbackEmbed,
             },
             frProviders: {
               animeSama: [],
@@ -1625,7 +1785,8 @@ export async function resolveAnimeStream(
         : buildEnglishServers({
             sources: [],
             subtitles: [],
-            resolvedDefaultEmbeds: probedBaseEmbeds,
+            resolvedDefaultEmbeds: hasWorkingFallbackEmbed ? probedBaseEmbeds : [],
+            ...(suppressDubEmbeds ? { disableEmbedFallback: true } : {}),
             enBackups: {
               animePahe: null,
               hianimeAllAnime: null,
@@ -1643,14 +1804,18 @@ export async function resolveAnimeStream(
       quality: null,
       subtitles: [],
       servers: fallbackServers,
-      embedUrl: probedBaseEmbeds[0]?.url ?? null,
-      embedFallbacks: probedBaseEmbeds,
+      embedUrl: hasWorkingFallbackEmbed ? (probedBaseEmbeds[0]?.url ?? null) : null,
+      embedFallbacks: hasWorkingFallbackEmbed ? probedBaseEmbeds : [],
       hasFrenchSubtitles: false,
       isFrenchAudio: false,
       dubFallbackToEnglish,
+      ...(suppressDubEmbeds ? { dubNotAvailable: true, hasSubAvailable: false } : {}),
+      titleUnavailable: !fallbackServers.some((s) => s.available) && !hasWorkingFallbackEmbed,
       malId: effectiveMalId,
       skipSegments: null,
-      error: "Stream server temporarily unavailable.",
+      error: suppressDubEmbeds
+        ? "The English dub version for this episode is not out yet."
+        : "This title/movie is not available to stream yet",
     };
   }
 }

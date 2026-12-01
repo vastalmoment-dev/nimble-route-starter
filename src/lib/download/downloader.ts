@@ -23,6 +23,7 @@ export interface DownloadedMediaResult {
   ext: string;
   mimeType: string;
   subtitleVtt: string | null;
+  nativeUri?: string | undefined;
 }
 
 function saveBlob(blob: Blob, filename: string) {
@@ -205,7 +206,7 @@ export async function downloadStream(
       ? await downloadViaWorker(stream, opts, jobId)
       : await runInlineDownload(stream, opts, jobId);
 
-  if (!opts.skipSaveFile) {
+  if (!opts.skipSaveFile && !result.nativeUri) {
     saveBlob(result.blob, `${opts.filename}.${result.ext}`);
   }
   return result;

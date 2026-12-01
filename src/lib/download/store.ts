@@ -308,27 +308,29 @@ async function runDownload(req: DownloadRequest) {
     if (!downloaded) {
       throw lastErr instanceof Error ? lastErr : new Error("Download failed");
     }
-    await offlineLibrary
-      .save({
-        id: offlineId,
-        source: req.source,
-        itemId: req.id,
-        season: req.season ?? 1,
-        episode: req.episode,
-        audio,
-        lang,
-        title: req.title,
-        poster: req.poster ?? null,
-        mediaType: req.mediaType,
-        filename,
-        ext: downloaded.ext,
-        mimeType: downloaded.mimeType,
-        byteSize: downloaded.blob.size,
-        savedAt: Date.now(),
-        videoBlob: downloaded.blob,
-        subtitleVtt: downloaded.subtitleVtt,
-      })
-      .catch(() => false);
+    if (downloaded.blob.size > 0) {
+      await offlineLibrary
+        .save({
+          id: offlineId,
+          source: req.source,
+          itemId: req.id,
+          season: req.season ?? 1,
+          episode: req.episode,
+          audio,
+          lang,
+          title: req.title,
+          poster: req.poster ?? null,
+          mediaType: req.mediaType,
+          filename,
+          ext: downloaded.ext,
+          mimeType: downloaded.mimeType,
+          byteSize: downloaded.blob.size,
+          savedAt: Date.now(),
+          videoBlob: downloaded.blob,
+          subtitleVtt: downloaded.subtitleVtt,
+        })
+        .catch(() => false);
+    }
     update(id, { status: "done", progress: 1, offlineId, throttled: false, retrying: false });
     notifyToast(
       "success",

@@ -384,20 +384,23 @@ describe("Black Clover Season 2 routing, split-audio HLS muxing, and catalog aut
     );
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      const url = requestUrl(input);
-      if (url.endsWith("/master.m3u8")) {
+      const rawUrl = requestUrl(input);
+      const targetUrl = rawUrl.startsWith("/api/proxy-download")
+        ? (new URL(rawUrl, "http://localhost").searchParams.get("url") ?? rawUrl)
+        : rawUrl;
+      if (targetUrl.endsWith("/master.m3u8")) {
         return new Response(masterM3u8, { status: 200 });
       }
-      if (url.endsWith("/video.m3u8")) {
+      if (targetUrl.endsWith("/video.m3u8")) {
         return new Response("#EXTM3U\n#EXTINF:5,\nv0.ts\n", { status: 200 });
       }
-      if (url.endsWith("/audio-en.m3u8")) {
+      if (targetUrl.endsWith("/audio-en.m3u8")) {
         return new Response("#EXTM3U\n#EXTINF:5,\na0.ts\n", { status: 200 });
       }
-      if (url.endsWith("/v0.ts")) {
+      if (targetUrl.endsWith("/v0.ts")) {
         return new Response(videoBuf, { status: 200, headers: { "content-type": "video/mp2t" } });
       }
-      if (url.endsWith("/a0.ts")) {
+      if (targetUrl.endsWith("/a0.ts")) {
         return new Response(audioBuf, { status: 200, headers: { "content-type": "video/mp2t" } });
       }
       return new Response("Not Found", { status: 404 });

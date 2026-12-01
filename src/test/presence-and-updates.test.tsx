@@ -231,7 +231,9 @@ describe("Anime Dub audio prioritization & multi-audio HLS selection", () => {
     });
     expect(res.ok).toBe(false);
     expect(res.streamUrl).toBeNull();
-    expect(res.embedFallbacks?.[0]?.url).toContain("/dub");
+    expect(res.dubNotAvailable).toBe(true);
+    expect(res.embedUrl).toBeNull();
+    expect(res.embedFallbacks).toEqual([]);
   });
 });
 

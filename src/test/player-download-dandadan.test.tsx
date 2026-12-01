@@ -136,14 +136,14 @@ describe("VideoPlayer Center Play/Pause Animation, Download Proxy/Retries, and D
     expect(forbiddenBody.upstreamStatus).toBe(403);
   });
 
-  it("routes headered URLs via /api/media/download, aborts immediately on 403/502-403/CORS, caps retries at 2, and resolves #EXTM3U streams", async () => {
+  it("routes headered URLs via /api/proxy-download, aborts immediately on 403/502-403/CORS, caps retries at 2, and resolves #EXTM3U streams", async () => {
     expect(
       resolveDownloadUrl("https://cdn.example.net/ep1.mp4", {
         "X-AnyGo-Client": "shadow-web/1.0",
         Referer: "https://allmanga.to/",
       }),
     ).toBe(
-      "/api/media/download?url=https%3A%2F%2Fcdn.example.net%2Fep1.mp4&ref=https%3A%2F%2Fallmanga.to%2F",
+      "/api/proxy-download?url=https%3A%2F%2Fcdn.example.net%2Fep1.mp4&ref=https%3A%2F%2Fallmanga.to%2F&headers=%7B%22X-AnyGo-Client%22%3A%22shadow-web%2F1.0%22%7D",
     );
 
     // 1. 403 -> immediate failure, 0 retries

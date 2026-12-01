@@ -266,9 +266,14 @@ export function buildFrenchSearchTerms(queries: (string | null | undefined)[]): 
     const raw = rawInput?.trim() ?? "";
     if (raw.length < 2) continue;
     const clean = stripSeasonSuffix(raw);
+    const colonBase = clean.split(/[:\-–—]/)[0]?.trim() ?? "";
     const collapsed = clean.replace(/\s+/g, "");
-    const variants =
-      collapsed.length >= 4 && collapsed !== clean ? [clean, raw, collapsed] : [clean, raw];
+    const variants = [
+      clean,
+      raw,
+      ...(colonBase.length >= 3 && colonBase !== clean ? [colonBase] : []),
+      ...(collapsed.length >= 4 && collapsed !== clean ? [collapsed] : []),
+    ];
     for (const candidate of variants) {
       const k = normalizeTitle(candidate);
       if (k.length >= 2 && !seenQueries.has(k)) {
@@ -436,7 +441,8 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
   const cookie = epRes.headers.get("set-cookie");
   const epHtml = await epRes.text();
 
-  const epIdx = Math.max(0, panel.localEpisode - 1);
+  const hasEpisodeZero = />\s*[eé]pisode\s*0\s*</i.test(epHtml);
+  const epIdx = Math.max(0, panel.localEpisode - (hasEpisodeZero ? 0 : 1));
   let sourceHtml = epHtml;
   const jeton = /var epsJeton = "([^"]+)"/.exec(epHtml)?.[1];
 
@@ -446,7 +452,9 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
       const arrMatch = new RegExp(`var eps${srv}\\s*=\\s*\\[([^\\]]+)\\]`).exec(html);
       if (!arrMatch?.[1]) continue;
       const items = [...arrMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
-      const entry = items[epIdx];
+      const entry =
+        items[epIdx] ??
+        (epIdx >= items.length && hasEpisodeZero ? items[panel.localEpisode - 1] : undefined);
       if (!entry) continue;
       const lienMatch = /^lien:(\d+)$/.exec(entry);
       if (lienMatch?.[1]) {
@@ -720,13 +728,16 @@ export async function resolveVostfreeEmbeds(params: {
     if (!pageRes.ok) return [];
     const html = await pageRes.text();
 
-    // Match the option tag for Episode N to locate its button_box container id (e.g. buttons_1)
+    // Match the option tag for Episode N using explicit episode keyword first so "Saison 2 Episode 5" picks ep 5, not ep 2.
     let boxId = `buttons_${params.episode}`;
     const epOptions = [
       ...html.matchAll(/<option[^>]+value="(buttons_\d+)"[^>]*>([\s\S]*?)<\/option>/gi),
     ];
     const matchedOpt = epOptions.find((m) => {
-      const numMatch = /\b0*(\d+)\b/.exec(m[2]!);
+      const labelText = (m[2] ?? "").replace(/<[^>]+>/g, " ");
+      const explicitEpMatch = /\b(?:[eé]pisode|ep)\s*\.?\s*0*(\d+)\b/i.exec(labelText);
+      if (explicitEpMatch?.[1]) return Number(explicitEpMatch[1]) === params.episode;
+      const numMatch = /\b0*(\d+)\b/.exec(labelText);
       return numMatch && Number(numMatch[1]) === params.episode;
     });
     if (matchedOpt?.[1]) boxId = matchedOpt[1];

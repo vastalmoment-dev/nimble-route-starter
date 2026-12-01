@@ -158,6 +158,9 @@ export interface AniLastStreamResult {
   hasFrenchSubtitles?: boolean;
   isFrenchAudio?: boolean;
   dubFallbackToEnglish?: boolean;
+  dubNotAvailable?: boolean;
+  hasSubAvailable?: boolean;
+  titleUnavailable?: boolean;
   malId?: number | null | undefined;
   skipSegments?: SkipSegments | null | undefined;
   error?: string;

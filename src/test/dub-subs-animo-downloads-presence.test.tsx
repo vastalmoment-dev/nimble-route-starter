@@ -294,13 +294,14 @@ describe("Embedded MP4 subtitles without separate VTT download", () => {
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = requestUrl(input);
-      if (url === "https://cdn.example.net/ep5.mp4") {
+      const decoded = decodeURIComponent(url);
+      if (url.startsWith("/api/proxy-download") && decoded.includes("ep5.mp4")) {
         return new Response(new Uint8Array(origMp4), {
           status: 200,
           headers: { "content-type": "video/mp4" },
         });
       }
-      if (url === "https://cdn.example.net/ep5-en.vtt") {
+      if (url.startsWith("/api/proxy-download") && decoded.includes("ep5-en.vtt")) {
         return new Response("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nInside MP4!\n", {
           status: 200,
         });

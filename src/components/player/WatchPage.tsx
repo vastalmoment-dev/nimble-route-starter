@@ -732,11 +732,20 @@ export function WatchPage({
   // Anime audio/subtitle mode initialization when stream resolves.
   useEffect(() => {
     if (!useAnimePipeline || !aniStream.data) return;
-    if (lang === "fr") {
-      if (audio === "dub") {
-        setPlayerMode(aniStream.data.ok && aniStream.data.streamUrl ? "native" : "embed");
+    if (audio === "dub") {
+      if (
+        aniStream.data.dubNotAvailable ||
+        (!aniStream.data.ok &&
+          !aniStream.data.streamUrl &&
+          !(aniStream.data.isFrenchAudio && aniStream.data.embedUrl))
+      ) {
+        setPlayerMode("native");
         return;
       }
+      setPlayerMode(aniStream.data.ok && aniStream.data.streamUrl ? "native" : "embed");
+      return;
+    }
+    if (lang === "fr") {
       if (
         audio === "sub" &&
         !aniStream.data.hasFrenchSubtitles &&
@@ -1229,7 +1238,7 @@ export function WatchPage({
       : [];
     const fallbackEmbedPool = aniStream.data
       ? (aniStream.data.embedFallbacks ?? [])
-      : isFrenchDub
+      : audio === "dub"
         ? []
         : clientAniEmbeds;
 
@@ -1500,7 +1509,14 @@ export function WatchPage({
 
     const activeEmbeds = activeServer ? getServerEmbeds(activeServer) : [];
     const safeAniEmbedIdx = activeEmbeds.length ? Math.min(embedIndex, activeEmbeds.length - 1) : 0;
-    const aniEmbedUrl = activeEmbeds[safeAniEmbedIdx]?.url ?? null;
+    const rawAniEmbedUrl = activeEmbeds[safeAniEmbedIdx]?.url ?? null;
+    const blockSilentDubIframe =
+      audio === "dub" &&
+      !waitingForAnimeResolve &&
+      !activeServer?.streamUrl &&
+      !aniStream.data?.isFrenchAudio &&
+      (Boolean(aniStream.data?.dubNotAvailable) || aniStream.data?.ok === false || !rawAniEmbedUrl);
+    const aniEmbedUrl = blockSilentDubIframe ? null : rawAniEmbedUrl;
 
     const forceServer1VostfrEmbed =
       isFrenchSub &&
@@ -1517,7 +1533,7 @@ export function WatchPage({
 
     activeEmbedTargetRef.current = {
       url: showAniNative ? null : aniEmbedUrl,
-      pool: activeEmbeds,
+      pool: blockSilentDubIframe ? [] : activeEmbeds,
     };
 
     const nativePlayerSources: StreamSource[] = [];
@@ -1965,7 +1981,12 @@ export function WatchPage({
                 />
               </>
             ) : (
-              <div className="relative flex flex-1 flex-col items-center justify-center overflow-hidden p-6 text-center">
+              <div
+                data-testid={
+                  blockSilentDubIframe ? "dub-not-available-state" : "stream-unavailable-state"
+                }
+                className="relative flex flex-1 flex-col items-center justify-center overflow-hidden p-6 text-center"
+              >
                 {(detail.data?.backdrop ?? detail.data?.poster) && (
                   <img
                     src={detail.data?.backdrop ?? detail.data?.poster ?? ""}
@@ -1978,7 +1999,7 @@ export function WatchPage({
                 <div className="relative z-10 m-auto flex max-w-md flex-col items-center gap-4">
                   <button
                     type="button"
-                    aria-label={t("watch.retryStream")}
+                    aria-label={t("watch.retryCheckOtherSources")}
                     onClick={() => {
                       setFailedServerIds([]);
                       setFailedEmbedUrls([]);
@@ -1991,13 +2012,47 @@ export function WatchPage({
                     <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
                   </button>
                   <p className="font-display text-lg font-semibold sm:text-xl">
-                    {isFrenchDub
-                      ? t("watch.vfUnavailable")
-                      : aniStream.data?.error || t("watch.streamUnavailable")}
+                    {blockSilentDubIframe
+                      ? isFrenchDub
+                        ? t("watch.frenchDubNotOutYet")
+                        : t("watch.englishDubNotOutYet")
+                      : aniStream.data?.titleUnavailable
+                        ? t("watch.titleNotAvailableYet")
+                        : isFrenchDub
+                          ? t("watch.vfUnavailable")
+                          : aniStream.data?.error || t("watch.streamUnavailable")}
                   </p>
                   <div className="flex flex-wrap justify-center gap-3">
+                    {blockSilentDubIframe && aniStream.data?.hasSubAvailable !== false ? (
+                      <Button
+                        data-testid="switch-to-sub-button"
+                        variant="brand"
+                        className="min-h-[44px]"
+                        onClick={() => switchAudio("sub")}
+                      >
+                        {t("watch.switchToSubbedJapanese")}
+                      </Button>
+                    ) : (
+                      !blockSilentDubIframe && (
+                        <Button
+                          variant="glass"
+                          className="min-h-[44px]"
+                          onClick={() => switchAudio(audio === "sub" ? "dub" : "sub")}
+                        >
+                          {t("watch.switchTo")}{" "}
+                          {audio === "sub"
+                            ? lang === "fr"
+                              ? "DUB · VF"
+                              : "DUB"
+                            : lang === "fr"
+                              ? "SUB · VOSTFR"
+                              : "SUB"}
+                        </Button>
+                      )
+                    )}
                     <Button
-                      variant="brand"
+                      data-testid="retry-sources-button"
+                      variant={blockSilentDubIframe ? "glass" : "brand"}
                       className="min-h-[44px]"
                       onClick={() => {
                         setFailedServerIds([]);
@@ -2007,21 +2062,10 @@ export function WatchPage({
                         void aniStream.refetch();
                       }}
                     >
-                      <RefreshCw className="size-4" /> {t("watch.retryStream")}
-                    </Button>
-                    <Button
-                      variant="glass"
-                      className="min-h-[44px]"
-                      onClick={() => switchAudio(audio === "sub" ? "dub" : "sub")}
-                    >
-                      {t("watch.switchTo")}{" "}
-                      {audio === "sub"
-                        ? lang === "fr"
-                          ? "DUB · VF"
-                          : "DUB"
-                        : lang === "fr"
-                          ? "SUB · VOSTFR"
-                          : "SUB"}
+                      <RefreshCw className="size-4" />{" "}
+                      {aniStream.data?.titleUnavailable || blockSilentDubIframe
+                        ? t("watch.retryCheckOtherSources")
+                        : t("watch.retryStream")}
                     </Button>
                     {hasNext && nextAction && (
                       <Button variant="glass" className="min-h-[44px]" onClick={nextAction}>
@@ -2132,7 +2176,10 @@ export function WatchPage({
                   anilistId={canonicalAnilistId}
                   serverId={activeServer?.id}
                   serverLabel={activeServer?.label}
-                  preferredStream={activePreferredStream}
+                  preferredStream={activePreferredStream ?? undefined}
+                  streamAvailable={
+                    waitingForAnimeResolve ? undefined : Boolean(activePreferredStream)
+                  }
                   className="min-h-[40px] rounded-lg px-3.5 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
                 />
               </div>
@@ -2257,6 +2304,31 @@ export function WatchPage({
     const mediaSources = mediaStream.data?.sources ?? [];
     const canUseNative = Boolean(mediaStream.data?.ok && mediaStream.data.streamUrl);
     const showNative = playerMode === "native" && canUseNative;
+    const chosenMediaSource = mediaSources[selectedSourceIndex] ?? mediaSources[0] ?? null;
+    const activeMediaStream: ResolvedStream | null = canUseNative
+      ? chosenMediaSource
+        ? {
+            url: chosenMediaSource.url,
+            type: chosenMediaSource.type,
+            provider: chosenMediaSource.provider ?? mediaStream.data!.provider,
+            isDemo: false,
+            ...(chosenMediaSource.headers ? { headers: chosenMediaSource.headers } : {}),
+            subtitles: chosenMediaSource.subtitles ?? mediaStream.data!.subtitles,
+            ...(chosenMediaSource.downloadUrl
+              ? {
+                  downloadUrl: chosenMediaSource.downloadUrl,
+                  downloadType: chosenMediaSource.downloadType ?? chosenMediaSource.type,
+                }
+              : {}),
+          }
+        : {
+            url: mediaStream.data!.streamUrl!,
+            type: mediaStream.data!.type,
+            provider: mediaStream.data!.provider,
+            isDemo: false,
+            subtitles: mediaStream.data!.subtitles,
+          }
+      : null;
     const clientEmbedFallbacks = prioritizeEmbedsForLanguage(
       buildMediaEmbedFallbacks({
         mediaType: inferredMediaType,
@@ -2270,12 +2342,14 @@ export function WatchPage({
     );
     const serverEmbeds = mediaStream.data?.embedFallbacks ?? [];
     const seenEmbedUrls = new Set(serverEmbeds.map((fb) => fb.url));
-    const rawEmbedFallbacks = prioritizeEmbedsForLanguage(
-      serverEmbeds.length > 0
-        ? [...serverEmbeds, ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url))]
-        : clientEmbedFallbacks,
-      lang,
-    );
+    const rawEmbedFallbacks = mediaStream.data?.titleUnavailable
+      ? []
+      : prioritizeEmbedsForLanguage(
+          serverEmbeds.length > 0
+            ? [...serverEmbeds, ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url))]
+            : clientEmbedFallbacks,
+          lang,
+        );
     const embedFallbacks = rawEmbedFallbacks.filter((fb) => !failedEmbedUrls.includes(fb.url));
     const safeEmbedIdx = embedFallbacks.length
       ? Math.min(embedIndex, embedFallbacks.length - 1)
@@ -2392,6 +2466,8 @@ export function WatchPage({
           item={downloadItem}
           season={isMovie ? 1 : season}
           episode={isMovie ? 1 : ep}
+          preferredStream={activeMediaStream ?? undefined}
+          streamAvailable={mediaStream.isPending ? undefined : Boolean(activeMediaStream)}
           className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
         />
       </>
@@ -2655,11 +2731,17 @@ export function WatchPage({
               />
             </>
           ) : (
-            <div className="m-auto flex max-w-md flex-col items-center gap-4 text-center">
+            <div
+              data-testid="media-unavailable-state"
+              className="m-auto flex max-w-md flex-col items-center gap-4 text-center"
+            >
               <p className="font-display text-xl font-semibold">
-                {mediaStream.data?.error || t("watch.streamUnavailable")}
+                {mediaStream.data?.titleUnavailable
+                  ? t("watch.titleNotAvailableYet")
+                  : mediaStream.data?.error || t("watch.streamUnavailable")}
               </p>
               <Button
+                data-testid="media-retry-sources-button"
                 variant="brand"
                 className="min-h-[44px]"
                 onClick={() => {
@@ -2669,7 +2751,10 @@ export function WatchPage({
                   void mediaStream.refetch();
                 }}
               >
-                <RefreshCw className="size-4" /> {t("watch.retryStream")}
+                <RefreshCw className="size-4" />{" "}
+                {mediaStream.data?.titleUnavailable
+                  ? t("watch.retryCheckOtherSources")
+                  : t("watch.retryStream")}
               </Button>
             </div>
           )}

@@ -8,6 +8,25 @@ import { useT } from "@/lib/i18n";
 import { canStreamSource, type AudioOption, type ResolvedStream } from "@/lib/stream/resolver";
 import { cn } from "@/lib/utils";
 
+function hasDirectMediaStreamUrl(stream?: ResolvedStream | null): boolean {
+  const candidate = stream?.downloadUrl || stream?.url || "";
+  if (!candidate) return false;
+  if (/\/api\/embed\b/i.test(candidate)) return false;
+  if (
+    /\.(mp4|m3u8)(?:[?#]|$)/i.test(candidate) ||
+    /\/api\/(?:media|anilast)\/(?:hls|stream|download)(?:\?|#|$)/i.test(candidate) ||
+    /\/api\/proxy-download(?:\?|#|$)/i.test(candidate) ||
+    /master\.txt(?:\?|#|$)/i.test(candidate) ||
+    stream?.type === "hls" ||
+    stream?.type === "mp4" ||
+    stream?.downloadType === "hls" ||
+    stream?.downloadType === "mp4"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function DownloadButton({
   item,
   episode = 1,
@@ -18,6 +37,7 @@ export function DownloadButton({
   serverId,
   serverLabel,
   preferredStream,
+  streamAvailable,
   variant = "glass",
   compact = false,
   className,
@@ -43,6 +63,7 @@ export function DownloadButton({
   serverId?: string | undefined;
   serverLabel?: string | undefined;
   preferredStream?: ResolvedStream | null | undefined;
+  streamAvailable?: boolean | undefined;
   variant?: "glass" | "icon";
   compact?: boolean;
   className?: string;
@@ -70,6 +91,12 @@ export function DownloadButton({
   const isAnime = Boolean(isAnimeItem(item) || anilistId);
   const isMovie = item.mediaType === "movie";
 
+  const sourceUnavailable =
+    streamAvailable === false ||
+    (preferredStream !== undefined &&
+      streamAvailable !== true &&
+      !hasDirectMediaStreamUrl(preferredStream));
+
   const audioShort =
     lang === "fr" ? (trackAudio === "dub" ? "VF" : "VOSTFR") : trackAudio.toUpperCase();
   const formatTag =
@@ -79,25 +106,33 @@ export function DownloadButton({
     ? `${Math.round((job?.progress ?? 0) * 100)}%`
     : done
       ? t("common.saved")
-      : isAnime
-        ? `${t("common.download")} ${audioShort}${formatTag}${includeSubs ? ` ${t("watch.plusSubs")}` : ""}`
-        : isMovie
-          ? t("common.downloadMovie")
-          : t("common.download");
+      : sourceUnavailable
+        ? t("download.unavailableForSource")
+        : isAnime
+          ? `${t("common.download")} ${audioShort}${formatTag}${includeSubs ? ` ${t("watch.plusSubs")}` : ""}`
+          : isMovie
+            ? t("common.downloadMovie")
+            : t("common.download");
   if (!canStreamSource(item.source)) return null;
 
-  const buttonTitle = serverLabel ? `${label} (${serverLabel})` : label;
+  const buttonTitle = sourceUnavailable || !serverLabel ? label : `${label} (${serverLabel})`;
 
   return (
     <Button
       type="button"
       variant={variant}
       size={compact ? "round" : "xl"}
-      className={cn(compact && "size-9", className)}
+      disabled={sourceUnavailable && !done && !busy}
+      className={cn(
+        compact && "size-9",
+        sourceUnavailable && !done && !busy && "cursor-not-allowed opacity-60",
+        className,
+      )}
       title={buttonTitle}
       data-testid="watch-download-button"
       data-download-server={serverId ?? "auto"}
       data-download-url={preferredStream?.downloadUrl ?? preferredStream?.url ?? ""}
+      data-download-available={sourceUnavailable ? "false" : "true"}
       aria-label={
         compact
           ? isMovie
@@ -107,7 +142,7 @@ export function DownloadButton({
       }
       onClick={(e) => {
         e.stopPropagation();
-        if (busy) return;
+        if (busy || (sourceUnavailable && !done)) return;
         void downloads.start({
           source: item.source,
           id: item.id,

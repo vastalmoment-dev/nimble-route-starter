@@ -30,11 +30,74 @@ export class PermanentDownloadError extends Error {
   }
 }
 
-export function resolveDownloadUrl(rawUrl: string, headers?: Record<string, string>): string {
+export function resolveDownloadUrl(
+  rawUrl: string,
+  headers?: Record<string, string>,
+  filename?: string,
+): string {
   if (!/^https?:\/\//i.test(rawUrl)) return rawUrl;
-  if (!headers || Object.keys(headers).length === 0) return rawUrl;
-  const ref = headers["Referer"] ?? headers["referer"] ?? "";
-  return `/api/media/download?url=${encodeURIComponent(rawUrl)}${ref ? `&ref=${encodeURIComponent(ref)}` : ""}`;
+  const params = new URLSearchParams({ url: rawUrl });
+  const ref = headers?.["Referer"] ?? headers?.["referer"];
+  const origin = headers?.["Origin"] ?? headers?.["origin"];
+  if (ref) params.set("ref", ref);
+  if (origin) params.set("origin", origin);
+  if (filename?.trim()) params.set("filename", filename.trim());
+  if (headers) {
+    const extra: Record<string, string> = {};
+    for (const [k, v] of Object.entries(headers)) {
+      const lower = k.toLowerCase();
+      if (lower !== "referer" && lower !== "origin" && v) {
+        extra[k] = v;
+      }
+    }
+    if (Object.keys(extra).length > 0) {
+      params.set("headers", JSON.stringify(extra));
+    }
+  }
+  return `/api/proxy-download?${params.toString()}`;
+}
+
+interface CapacitorFilesystemPlugin {
+  downloadFile?: (options: {
+    url: string;
+    path: string;
+    directory?: string;
+    headers?: Record<string, string>;
+  }) => Promise<{ path?: string }>;
+}
+
+function getCapacitorState(): {
+  isNative: boolean;
+  filesystem: CapacitorFilesystemPlugin | null;
+} {
+  const cap = (
+    globalThis as {
+      Capacitor?: {
+        isNativePlatform?: () => boolean;
+        Plugins?: { Filesystem?: CapacitorFilesystemPlugin };
+      };
+    }
+  ).Capacitor;
+  const isNative = Boolean(cap?.isNativePlatform?.());
+  return {
+    isNative,
+    filesystem: cap?.Plugins?.Filesystem ?? null,
+  };
+}
+
+async function resolveCapacitorFilesystem(): Promise<CapacitorFilesystemPlugin | null> {
+  const { isNative, filesystem } = getCapacitorState();
+  if (!isNative) return null;
+  if (filesystem?.downloadFile) return filesystem;
+  try {
+    const pkg = ["@capacitor", "filesystem"].join("/");
+    const mod = (await import(/* @vite-ignore */ pkg)) as {
+      Filesystem?: CapacitorFilesystemPlugin;
+    };
+    return mod?.Filesystem?.downloadFile ? mod.Filesystem : null;
+  } catch {
+    return null;
+  }
 }
 
 async function classifyFailedResponse(res: Response): Promise<Error> {
@@ -87,6 +150,7 @@ export interface ChunkEngineResult {
   ext: string;
   mimeType: string;
   subtitleVtt: string | null;
+  nativeUri?: string | undefined;
 }
 
 interface RateCooldown {
@@ -300,24 +364,38 @@ async function fetchMediaSegmentsSequential(
   return parts;
 }
 
+function extractUpstreamBaseUrl(maybeProxiedUrl: string): string {
+  if (maybeProxiedUrl.startsWith("/api/proxy-download")) {
+    try {
+      const target = new URL(maybeProxiedUrl, "http://localhost").searchParams.get("url");
+      if (target) return target;
+    } catch {
+      /* ignore invalid proxy query */
+    }
+  }
+  return maybeProxiedUrl;
+}
+
 async function fetchHlsChunked(
   stream: ResolvedStream,
   opts: ChunkEngineOptions,
   subtitleVtt: string | null,
 ): Promise<{ blob: Blob; ext: string; mimeType: string }> {
   let playlistUrl = resolveDownloadUrl(stream.url, stream.headers);
+  let baseUrl = extractUpstreamBaseUrl(playlistUrl);
   let text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
   let audioPlaylist: MediaPlaylist | null = null;
 
   if (isMasterPlaylist(text)) {
     const masterText = text;
-    const masterUrl = playlistUrl;
-    const variant = pickVariant(parseMasterPlaylist(masterText, masterUrl));
+    const masterBaseUrl = baseUrl;
+    const variant = pickVariant(parseMasterPlaylist(masterText, masterBaseUrl));
     if (!variant) throw new Error("No downloadable video rendition was found.");
     playlistUrl = resolveDownloadUrl(variant.uri, stream.headers);
+    baseUrl = extractUpstreamBaseUrl(playlistUrl);
     text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
 
-    const audioTracks = parseAudioTracks(masterText, masterUrl);
+    const audioTracks = parseAudioTracks(masterText, masterBaseUrl);
     const chosenAudio = pickAudioRendition(audioTracks, {
       groupId: variant.audioGroup,
       audio: opts.audio,
@@ -326,8 +404,9 @@ async function fetchHlsChunked(
     if (chosenAudio) {
       try {
         const audioUrl = resolveDownloadUrl(chosenAudio.uri, stream.headers);
+        const audioBaseUrl = extractUpstreamBaseUrl(audioUrl);
         const audioText = await fetchText(audioUrl, opts.signal, opts.onRetry);
-        const parsedAudio = parseMediaPlaylist(audioText, audioUrl);
+        const parsedAudio = parseMediaPlaylist(audioText, audioBaseUrl);
         if (!parsedAudio.encrypted && parsedAudio.segments.length > 0 && !parsedAudio.initSegment) {
           audioPlaylist = parsedAudio;
         }
@@ -337,7 +416,7 @@ async function fetchHlsChunked(
     }
   }
 
-  const playlist = parseMediaPlaylist(text, playlistUrl);
+  const playlist = parseMediaPlaylist(text, baseUrl);
   if (playlist.encrypted)
     throw new Error("This stream uses DRM protection and can't be saved offline.");
   if (!playlist.segments.length) throw new Error("This stream has no segments to download.");
@@ -456,7 +535,7 @@ async function fetchFileChunked(
     memBlobs.push(partBlob);
   };
 
-  const targetUrl = resolveDownloadUrl(stream.url, stream.headers);
+  const targetUrl = resolveDownloadUrl(stream.url, stream.headers, `${opts.filename}.mp4`);
   let hlsRedirectStream: ResolvedStream | null = null;
 
   try {
@@ -643,7 +722,8 @@ async function fetchBestSubtitleVtt(
   ];
   for (const candidate of ordered) {
     try {
-      const res = await fetchWithRetry(candidate.url, opts.signal, 2);
+      const subUrl = resolveDownloadUrl(candidate.url, stream.headers);
+      const res = await fetchWithRetry(subUrl, opts.signal, 2);
       const vtt = await res.text();
       if (!vtt.trim() || /^\s*(<!doctype|<html\b)/i.test(vtt)) continue;
       return vtt;
@@ -660,6 +740,32 @@ export async function runChunkedDownload(
 ): Promise<ChunkEngineResult> {
   const subtitleVtt = await fetchBestSubtitleVtt(stream, opts);
   const resolvedType = stream.type === "hls" || isHlsStreamUrl(stream.url) ? "hls" : "mp4";
+
+  if (resolvedType === "mp4" && /^https?:\/\//i.test(stream.url)) {
+    const fsPlugin = await resolveCapacitorFilesystem();
+    if (fsPlugin?.downloadFile) {
+      try {
+        opts.onProgress?.(0.15);
+        const downloaded = await fsPlugin.downloadFile({
+          url: stream.url,
+          path: `${opts.filename}.mp4`,
+          directory: "DOCUMENTS",
+          ...(stream.headers ? { headers: stream.headers } : {}),
+        });
+        opts.onProgress?.(1);
+        return {
+          blob: new Blob([], { type: "video/mp4" }),
+          ext: "mp4",
+          mimeType: "video/mp4",
+          subtitleVtt,
+          ...(downloaded?.path ? { nativeUri: downloaded.path } : {}),
+        };
+      } catch {
+        /* fall back cleanly to proxied chunked download if native downloadFile fails */
+      }
+    }
+  }
+
   const video =
     resolvedType === "hls"
       ? await fetchHlsChunked(stream, opts, subtitleVtt)

@@ -267,38 +267,58 @@ export async function resolveAnimoTvSlashOrgMirrors(params: {
   titles: (string | null | undefined)[];
   episode: number;
   audio: "sub" | "dub";
+  isMovie?: boolean;
 }): Promise<ProbeableEmbed[]> {
   const cleanTitles = params.titles.map((t) => t?.trim() ?? "").filter((t) => t.length >= 2);
   if (cleanTitles.length === 0) return [];
 
   try {
-    const query = cleanTitles[0]!;
-    const searchRes = await fetch(`${ANIMOTVSLASH_ORG_ORIGIN}/?s=${encodeURIComponent(query)}`, {
-      headers: { "User-Agent": BROWSER_UA, Referer: `${ANIMOTVSLASH_ORG_ORIGIN}/` },
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!searchRes.ok) return [];
-    const searchHtml = await searchRes.text();
+    const primaryQuery = cleanTitles[0]!;
+    const colonBase = primaryQuery.split(/[:\-–—]/)[0]?.trim() ?? "";
+    const queriesToTry = Array.from(
+      new Set([
+        primaryQuery,
+        ...(colonBase.length >= 3 && colonBase !== primaryQuery ? [colonBase] : []),
+      ]),
+    );
 
-    const hits = [
-      ...searchHtml.matchAll(
-        /<a[^>]+href="(https:\/\/animotvslash\.org\/anime\/[^"/]+\/?)"[^>]*title="([^"]*)"/gi,
-      ),
-    ];
+    let hits: RegExpMatchArray[] = [];
+    let matchedQuery = primaryQuery;
+    for (const q of queriesToTry) {
+      const searchRes = await fetch(`${ANIMOTVSLASH_ORG_ORIGIN}/?s=${encodeURIComponent(q)}`, {
+        headers: { "User-Agent": BROWSER_UA, Referer: `${ANIMOTVSLASH_ORG_ORIGIN}/` },
+        signal: AbortSignal.timeout(3500),
+      });
+      if (!searchRes.ok) continue;
+      const searchHtml = await searchRes.text();
+      const found = [
+        ...searchHtml.matchAll(
+          /<a[^>]+href="(https:\/\/animotvslash\.org\/anime\/[^"/]+\/?)"[^>]*title="([^"]*)"/gi,
+        ),
+      ];
+      if (found.length > 0) {
+        hits = found;
+        matchedQuery = q;
+        break;
+      }
+    }
     if (hits.length === 0) return [];
 
-    const normQuery = normalizeTitle(query);
+    const normQuery = normalizeTitle(matchedQuery);
     let bestUrl: string | null = null;
     let bestScore = -1;
     for (const h of hits) {
       const url = h[1]!;
       const normTitle = normalizeTitle(h[2] ?? "");
-      const score =
+      let score =
         normTitle === normQuery
           ? 100
           : normTitle.includes(normQuery) || normQuery.includes(normTitle)
             ? 60
             : 10;
+      const isMovieHit = /\b(movie|film)\b/i.test(`${h[2] ?? ""} ${url}`);
+      if (params.isMovie && isMovieHit) score += 25;
+      if (!params.isMovie && isMovieHit) score -= 40;
       if (score > bestScore) {
         bestScore = score;
         bestUrl = url.replace(/\/+$/, "");
@@ -310,6 +330,14 @@ export async function resolveAnimoTvSlashOrgMirrors(params: {
     if (!slug) return [];
 
     const epUrls = [
+      ...(params.isMovie
+        ? [
+            `${bestUrl}/`,
+            `${ANIMOTVSLASH_ORG_ORIGIN}/${slug}-movie/`,
+            `${ANIMOTVSLASH_ORG_ORIGIN}/${slug}-the-movie/`,
+            ...(params.audio === "dub" ? [`${ANIMOTVSLASH_ORG_ORIGIN}/${slug}-dub-movie/`] : []),
+          ]
+        : []),
       `${ANIMOTVSLASH_ORG_ORIGIN}/${slug}-episode-${params.episode}/`,
       ...(params.audio === "dub"
         ? [`${ANIMOTVSLASH_ORG_ORIGIN}/${slug}-dub-episode-${params.episode}/`]

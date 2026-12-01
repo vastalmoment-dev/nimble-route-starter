@@ -555,17 +555,113 @@ export function convertSubtitleToVtt(rawText: string): string {
   return `WEBVTT\n\n${vttTimestamps}`;
 }
 
+const PROXY_DOWNLOAD_CORS_HEADERS: Record<string, string> = {
+  "access-control-allow-origin": "*",
+  "access-control-allow-methods": "GET, POST, OPTIONS",
+  "access-control-allow-headers": "Content-Type, Range",
+  "access-control-expose-headers": "Content-Length, Content-Range, Content-Disposition",
+};
+
+function withCorsHeaders(res: Response, includeCors: boolean): Response {
+  if (!includeCors) return res;
+  const nextHeaders = new Headers(res.headers);
+  for (const [k, v] of Object.entries(PROXY_DOWNLOAD_CORS_HEADERS)) {
+    nextHeaders.set(k, v);
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: nextHeaders,
+  });
+}
+
+function sanitizeDownloadFilename(raw: string | null | undefined, fallbackUrl?: string): string {
+  const cleaned = (raw ?? "")
+    .replace(/[\r\n"/\\<>:*?|]+/g, "_")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 140);
+  if (cleaned) {
+    return /\.[a-z0-9]{2,5}$/i.test(cleaned) ? cleaned : `${cleaned}.mp4`;
+  }
+  if (fallbackUrl) {
+    try {
+      const seg = new URL(fallbackUrl).pathname.split("/").pop() ?? "";
+      const base = seg.replace(/[\r\n"/\\<>:*?|]+/g, "_").trim();
+      if (base && /\.[a-z0-9]{2,5}$/i.test(base)) return base.slice(0, 140);
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+  return "video.mp4";
+}
+
+function parseSafeCustomHeaders(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof v !== "string") continue;
+    const lower = k.toLowerCase().trim();
+    const val = v.replace(/[\r\n]+/g, " ").trim();
+    if (!val || val.length > 2048) continue;
+    if (lower === "referer" || lower === "referrer") {
+      try {
+        const parsed = new URL(val);
+        if (
+          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+          !isDisallowedUpstreamHost(parsed.hostname)
+        ) {
+          out["Referer"] = val;
+        }
+      } catch {
+        /* ignore invalid referer */
+      }
+    } else if (lower === "origin") {
+      try {
+        const parsed = new URL(val);
+        if (
+          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+          !isDisallowedUpstreamHost(parsed.hostname)
+        ) {
+          out["Origin"] = parsed.origin;
+        }
+      } catch {
+        /* ignore invalid origin */
+      }
+    } else if (lower === "user-agent") {
+      out["User-Agent"] = val.slice(0, 400);
+    } else if (lower === "accept-language") {
+      out["Accept-Language"] = val.slice(0, 120);
+    } else if (lower === "accept") {
+      out["Accept"] = val.slice(0, 200);
+    } else if (lower === "x-anygo-client") {
+      out["X-AnyGo-Client"] = val.slice(0, 120);
+    }
+  }
+  return out;
+}
+
 export async function handleMediaProxyRequest(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   const isHls = url.pathname === "/api/media/hls";
   const isSub = url.pathname === "/api/media/sub";
   const isSeg = url.pathname === "/api/media/segment";
-  const isDownload = url.pathname === "/api/media/download";
+  const isMediaDownload = url.pathname === "/api/media/download";
+  const isProxyDownload = url.pathname === "/api/proxy-download";
+  const isDownload = isMediaDownload || isProxyDownload;
   const isImg = url.pathname === "/api/media/image";
   if (!isHls && !isSub && !isSeg && !isDownload && !isImg) return null;
 
-  if (request.method !== "GET" && request.method !== "HEAD") {
-    return new Response("Method not allowed", { status: 405 });
+  if (isProxyDownload && request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: { ...PROXY_DOWNLOAD_CORS_HEADERS, "cache-control": "no-store" },
+    });
+  }
+
+  const allowedMethods = isProxyDownload ? ["GET", "HEAD", "POST"] : ["GET", "HEAD"];
+  if (!allowedMethods.includes(request.method)) {
+    return withCorsHeaders(new Response("Method not allowed", { status: 405 }), isProxyDownload);
   }
 
   if (isImg) {
@@ -575,6 +671,7 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
   let upstreamUrl: string;
   let segmentReferer: string | undefined;
   let customHeaders: Record<string, string> = { ...UPSTREAM_HEADERS };
+  let requestedFilename: string | null = url.searchParams.get("filename");
 
   if (isHls) {
     const id = url.searchParams.get("id");
@@ -608,31 +705,70 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
       upstreamUrl = `${UPSTREAM_ORIGIN}/pl/api.php?a=sub&ref=${encodeURIComponent(ref)}`;
     }
   } else if (isDownload) {
-    const token = url.searchParams.get("token");
     let targetRef: string | undefined;
-    if (token) {
+    let bodyTarget: string | null = null;
+    let bodyHeadersRaw: unknown = null;
+
+    if (request.method === "POST") {
+      try {
+        const body = (await request.json()) as {
+          url?: unknown;
+          headers?: unknown;
+          filename?: unknown;
+        } | null;
+        if (typeof body?.url === "string") bodyTarget = body.url;
+        if (body?.headers) bodyHeadersRaw = body.headers;
+        if (typeof body?.filename === "string") requestedFilename = body.filename;
+      } catch {
+        return withCorsHeaders(
+          proxyJsonError("Invalid JSON body for download proxy", 400, 400),
+          isProxyDownload,
+        );
+      }
+    } else if (url.searchParams.get("headers")) {
+      try {
+        bodyHeadersRaw = JSON.parse(url.searchParams.get("headers")!);
+      } catch {
+        /* ignore malformed headers query param */
+      }
+    }
+
+    const token = url.searchParams.get("token");
+    if (token && !bodyTarget) {
       const payload = verifyMediaProxyToken(token);
       if (!payload) {
-        return proxyJsonError("Invalid or expired download token", 403, 403);
+        return withCorsHeaders(
+          proxyJsonError("Invalid or expired download token", 403, 403),
+          isProxyDownload,
+        );
       }
       upstreamUrl = payload.u;
       targetRef = payload.ref;
     } else {
-      const target = url.searchParams.get("url");
+      const target = bodyTarget ?? url.searchParams.get("url");
       if (!target || target.length > 4096) {
-        return proxyJsonError("Missing or invalid download URL parameter", 400, 400);
+        return withCorsHeaders(
+          proxyJsonError("Missing or invalid download URL parameter", 400, 400),
+          isProxyDownload,
+        );
       }
       let parsedTarget: URL;
       try {
         parsedTarget = new URL(target);
       } catch {
-        return proxyJsonError("Invalid download URL parameter", 400, 400);
+        return withCorsHeaders(
+          proxyJsonError("Invalid download URL parameter", 400, 400),
+          isProxyDownload,
+        );
       }
       if (
         (parsedTarget.protocol !== "https:" && parsedTarget.protocol !== "http:") ||
         isDisallowedUpstreamHost(parsedTarget.hostname)
       ) {
-        return proxyJsonError("Disallowed upstream download host", 403, 403);
+        return withCorsHeaders(
+          proxyJsonError("Disallowed upstream download host", 403, 403),
+          isProxyDownload,
+        );
       }
       upstreamUrl = target;
       const rawRef = url.searchParams.get("ref") ?? url.searchParams.get("referer");
@@ -650,29 +786,37 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
         }
       }
     }
+
+    const extraSafeHeaders = parseSafeCustomHeaders(bodyHeadersRaw);
+    if (!targetRef && extraSafeHeaders["Referer"]) {
+      targetRef = extraSafeHeaders["Referer"];
+    }
     segmentReferer = targetRef;
-    let originHeader: string | undefined;
+    let originHeader: string | undefined = extraSafeHeaders["Origin"];
     let sameOrigin = false;
     try {
       const uOrigin = new URL(upstreamUrl).origin;
       if (targetRef && new URL(targetRef).origin === uOrigin) {
-        originHeader = uOrigin;
+        originHeader ??= uOrigin;
         sameOrigin = true;
       } else if (targetRef) {
-        originHeader = new URL(targetRef).origin;
+        originHeader ??= new URL(targetRef).origin;
       } else {
         targetRef = `${uOrigin}/`;
-        originHeader = uOrigin;
+        originHeader ??= uOrigin;
       }
     } catch {
       /* ignore */
     }
-    customHeaders = buildBrowserProxyHeaders({
-      ...(targetRef ? { referer: targetRef } : {}),
-      ...(originHeader ? { origin: originHeader } : {}),
-      range: request.headers.get("range"),
-      sameOrigin,
-    });
+    customHeaders = {
+      ...buildBrowserProxyHeaders({
+        ...(targetRef ? { referer: targetRef } : {}),
+        ...(originHeader ? { origin: originHeader } : {}),
+        range: request.headers.get("range"),
+        sameOrigin,
+      }),
+      ...extraSafeHeaders,
+    };
   } else {
     const payload = verifyMediaProxyToken(url.searchParams.get("token"));
     if (!payload) {
@@ -715,12 +859,15 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
         : upstream.status === 429
           ? 429
           : 502;
-      return proxyJsonError(
-        `Upstream stream host returned HTTP ${upstream.status}`,
-        upstream.status,
-        downloadHttpStatus,
-        undefined,
-        upstream.headers.get("retry-after"),
+      return withCorsHeaders(
+        proxyJsonError(
+          `Upstream stream host returned HTTP ${upstream.status}`,
+          upstream.status,
+          downloadHttpStatus,
+          undefined,
+          upstream.headers.get("retry-after"),
+        ),
+        isProxyDownload,
       );
     }
 
@@ -740,23 +887,34 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
           upstream.url || upstreamUrl,
           segmentReferer ?? `${UPSTREAM_ORIGIN}/`,
         );
-        return new Response(rewritten, {
-          status: 200,
-          headers: {
-            "content-type": "application/vnd.apple.mpegurl; charset=utf-8",
-            "cache-control": "no-store",
-          },
-        });
+        return withCorsHeaders(
+          new Response(rewritten, {
+            status: 200,
+            headers: {
+              "content-type": "application/vnd.apple.mpegurl; charset=utf-8",
+              "cache-control": "no-store",
+            },
+          }),
+          isProxyDownload,
+        );
       }
-      return proxyJsonError(
-        isHtmlOrChallengeBody(text, contentType)
-          ? "Upstream stream host returned a challenge/HTML page instead of an HLS playlist"
-          : "Upstream returned an invalid HLS playlist",
-        upstream.status,
-        502,
-        { blocked: true },
+      return withCorsHeaders(
+        proxyJsonError(
+          isHtmlOrChallengeBody(text, contentType)
+            ? "Upstream stream host returned a challenge/HTML page instead of an HLS playlist"
+            : "Upstream returned an invalid HLS playlist",
+          upstream.status,
+          502,
+          { blocked: true },
+        ),
+        isProxyDownload,
       );
     }
+
+    const attachmentHeader =
+      isProxyDownload || requestedFilename
+        ? `attachment; filename="${sanitizeDownloadFilename(requestedFilename, upstreamUrl)}"`
+        : null;
 
     const canSniffSegment =
       (isSeg || isDownload) &&
@@ -780,13 +938,16 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
           upstream.url || upstreamUrl,
           segmentReferer ?? `${UPSTREAM_ORIGIN}/`,
         );
-        return new Response(rewritten, {
-          status: 200,
-          headers: {
-            "content-type": "application/vnd.apple.mpegurl; charset=utf-8",
-            "cache-control": "no-store",
-          },
-        });
+        return withCorsHeaders(
+          new Response(rewritten, {
+            status: 200,
+            headers: {
+              "content-type": "application/vnd.apple.mpegurl; charset=utf-8",
+              "cache-control": "no-store",
+            },
+          }),
+          isProxyDownload,
+        );
       }
 
       const tsOffset = findMpegTsOffset(first, upstreamUrl);
@@ -797,11 +958,14 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
         const headText = new TextDecoder().decode(first.subarray(0, 600));
         if (first.byteLength === 0 || isHtmlOrChallengeBody(headText, "")) {
           void reader?.cancel().catch(() => {});
-          return proxyJsonError(
-            "Upstream segment host returned an HTML challenge instead of media data",
-            upstream.status,
-            502,
-            { blocked: true },
+          return withCorsHeaders(
+            proxyJsonError(
+              "Upstream segment host returned an HTML challenge instead of media data",
+              upstream.status,
+              502,
+              { blocked: true },
+            ),
+            isProxyDownload,
           );
         }
       }
@@ -816,8 +980,9 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
           : contentType || "application/octet-stream";
       const headers = new Headers({
         "content-type": resolvedType,
-        "cache-control": "public, max-age=300",
+        "cache-control": isProxyDownload ? "no-store" : "public, max-age=300",
       });
+      if (attachmentHeader) headers.set("content-disposition", attachmentHeader);
       if (!hasStripPrefix) {
         const cl = upstream.headers.get("content-length");
         if (cl) headers.set("content-length", cl);
@@ -827,10 +992,13 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
       const ar = upstream.headers.get("accept-ranges");
       if (ar && !hasStripPrefix) headers.set("accept-ranges", ar);
 
-      return new Response(prependChunkStream(payloadFirst, reader), {
-        status: upstream.status === 206 && !hasStripPrefix ? 206 : 200,
-        headers,
-      });
+      return withCorsHeaders(
+        new Response(prependChunkStream(payloadFirst, reader), {
+          status: upstream.status === 206 && !hasStripPrefix ? 206 : 200,
+          headers,
+        }),
+        isProxyDownload,
+      );
     }
 
     if (isSub) {
@@ -856,8 +1024,13 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
     const headers = new Headers({
       "content-type":
         contentType || (isSub ? "text/vtt; charset=utf-8" : "application/octet-stream"),
-      "cache-control": isSub ? "public, max-age=3600" : "public, max-age=300",
+      "cache-control": isSub
+        ? "public, max-age=3600"
+        : isProxyDownload
+          ? "no-store"
+          : "public, max-age=300",
     });
+    if (attachmentHeader) headers.set("content-disposition", attachmentHeader);
     const cl = upstream.headers.get("content-length");
     if (cl) headers.set("content-length", cl);
     const cr = upstream.headers.get("content-range");
@@ -865,12 +1038,18 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
     const ar = upstream.headers.get("accept-ranges");
     if (ar) headers.set("accept-ranges", ar);
 
-    return new Response(upstream.body, {
-      status: upstream.status === 206 ? 206 : 200,
-      headers,
-    });
+    return withCorsHeaders(
+      new Response(upstream.body, {
+        status: upstream.status === 206 ? 206 : 200,
+        headers,
+      }),
+      isProxyDownload,
+    );
   } catch (error) {
     console.error("Media proxy error", error);
-    return proxyJsonError("Failed to fetch upstream stream data", 504, 502, { blocked: true });
+    return withCorsHeaders(
+      proxyJsonError("Failed to fetch upstream stream data", 504, 502, { blocked: true }),
+      isProxyDownload,
+    );
   }
 }

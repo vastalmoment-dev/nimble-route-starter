@@ -299,6 +299,12 @@ const EN = {
   "watch.serverAuto": "Auto (Best)",
   "watch.serverUnavailableTag": "Unavailable",
   "watch.serverAutoFallback": "{from} unavailable — switched automatically to {to}",
+  "watch.englishDubNotOutYet": "The English dub version for this episode is not out yet.",
+  "watch.frenchDubNotOutYet": "The French dub (VF) version for this episode is not out yet.",
+  "watch.switchToSubbedJapanese": "Switch to Subbed (Japanese Audio)",
+  "watch.titleNotAvailableYet": "This title/movie is not available to stream yet",
+  "watch.retryCheckOtherSources": "Retry / Check Other Sources",
+  "download.unavailableForSource": "Download unavailable for this source",
 
   // VideoPlayer Controls
   "player.play": "Play",
@@ -336,6 +342,8 @@ const EN = {
   "player.pip": "Picture in picture",
   "player.fullScreen": "Full screen",
   "player.exitFullScreen": "Exit full screen",
+  "player.rotateLandscape": "Rotate / Landscape",
+  "player.exitLandscape": "Portrait mode",
   "player.shortcuts": "Keyboard shortcuts",
   "player.audioTrack": "Audio Track",
   "player.original": "Original",
@@ -784,6 +792,13 @@ const FR: Record<TranslationKey, string> = {
   "watch.serverAuto": "Auto (Meilleur)",
   "watch.serverUnavailableTag": "Indisponible",
   "watch.serverAutoFallback": "{from} indisponible — basculement automatique vers {to}",
+  "watch.englishDubNotOutYet":
+    "La version doublée en anglais de cet épisode n'est pas encore sortie.",
+  "watch.frenchDubNotOutYet": "La version française (VF) de cet épisode n'est pas encore sortie.",
+  "watch.switchToSubbedJapanese": "Passer en VOSTFR (Audio Japonais)",
+  "watch.titleNotAvailableYet": "Ce titre ou film n'est pas encore disponible en streaming",
+  "watch.retryCheckOtherSources": "Réessayer / Vérifier d'autres sources",
+  "download.unavailableForSource": "Téléchargement indisponible pour cette source",
 
   // VideoPlayer Controls
   "player.play": "Lecture",
@@ -821,6 +836,8 @@ const FR: Record<TranslationKey, string> = {
   "player.pip": "Image dans l'image",
   "player.fullScreen": "Plein écran",
   "player.exitFullScreen": "Quitter le plein écran",
+  "player.rotateLandscape": "Pivoter / Paysage",
+  "player.exitLandscape": "Mode portrait",
   "player.shortcuts": "Raccourcis clavier",
   "player.audioTrack": "Piste audio",
   "player.original": "Originale",

@@ -19,6 +19,7 @@ import {
   Settings,
   SkipBack,
   SkipForward,
+  Smartphone,
   Volume1,
   Volume2,
   VolumeX,
@@ -133,6 +134,9 @@ type NativeAudioTrackList = {
   [index: number]: { id?: string; label?: string; language?: string; enabled: boolean };
 };
 
+const NON_ENGLISH_AUDIO_RE =
+  /(?:^|[^a-z])(?:hi|hin|hindi|ta|tam|tamil|te|tel|telugu|ml|mal|malayalam|kn|kan|kannada|bn|ben|bengali|mr|mar|marathi|pa|pan|punjabi|ur|urd|urdu|es|esp|spa|spanish|espa[nñ]ol|latino|latam|de|ger|deu|german|deutsch|it|ita|italian|pt|por|portuguese|dublado|ru|rus|russian|ar|ara|arabic|tr|tur|turkish|ko|kor|korean|zh|chi|chinese|pl|pol|polish|nl|dut|dutch|th|tha|thai|vi|vie|vietnamese|id|ind|indonesian)(?:$|[^a-z])/i;
+
 export function pickPreferredAudioTrack(
   tracks: AudioTrackOption[],
   preferred?: "en" | "fr" | "ja",
@@ -147,11 +151,11 @@ export function pickPreferredAudioTrack(
   const exact = tracks.find((tr) => re.test(tr.lang.trim()) || re.test(tr.name.trim()));
   if (exact) return exact.id;
   if (preferred === "en") {
-    // If looking for English on a Japanese/French dual-audio track with an untagged alt track, prefer non-FR/non-JA track.
-    const nonForeign = tracks.find(
-      (tr) =>
-        !matchers.fr.test(`${tr.lang} ${tr.name}`) && !matchers.ja.test(`${tr.lang} ${tr.name}`),
-    );
+    // Reject explicit Hindi/Tamil/Spanish/French/Japanese tracks so an untagged track wins over foreign dubs.
+    const nonForeign = tracks.find((tr) => {
+      const hay = `${tr.lang} ${tr.name}`;
+      return !matchers.fr.test(hay) && !matchers.ja.test(hay) && !NON_ENGLISH_AUDIO_RE.test(hay);
+    });
     if (nonForeign) return nonForeign.id;
   }
   return tracks[0]?.id ?? -1;
@@ -344,10 +348,14 @@ export default function VideoPlayer({
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [audioTrackIndex, setAudioTrackIndex] = useState(-1);
   const [rate, setRate] = useState(1);
-  const { fullscreen, toggleFullscreen: runLandscapeFullscreen } = useLandscapeFullscreen(
-    containerRef,
-    videoRef,
-  );
+  const {
+    fullscreen,
+    pseudoFullscreen,
+    isLandscape,
+    cssLandscapeForced,
+    toggleFullscreen: runLandscapeFullscreen,
+    toggleOrientation: runToggleOrientation,
+  } = useLandscapeFullscreen(containerRef, videoRef);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [menu, setMenu] = useState<null | "settings" | "servers">(null);
   const menuRef = useRef(menu);
@@ -632,6 +640,8 @@ export default function VideoPlayer({
   sourceIndexRef.current = sourceIndex;
   const autoplayBlockedRef = useRef(false);
   const userPausedRef = useRef(false);
+  const lastKnownTimeRef = useRef(initialTime > 0 ? initialTime : 0);
+  const lastTouchTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
 
   // Load parsed WebVTT cues for active subtitle track so captions always render inside the video frame.
   useEffect(() => {
@@ -786,13 +796,19 @@ export default function VideoPlayer({
 
     const armStartupWatchers = () => {
       clearStartupWatchers();
-      if (disposed || hasStarted) return;
+      if (disposed || hasStarted || (typeof document !== "undefined" && document.hidden)) return;
       preRaceCtrl = new AbortController();
       const remainingSources = activeSourcesRef.current.slice(sourceIndexRef.current + 1);
       if (remainingSources.length > 1) {
         preRaceTimer = setTimeout(
           () => {
-            if (disposed || hasStarted || autoplayBlockedRef.current || userPausedRef.current) {
+            if (
+              disposed ||
+              hasStarted ||
+              autoplayBlockedRef.current ||
+              userPausedRef.current ||
+              (typeof document !== "undefined" && document.hidden)
+            ) {
               return;
             }
             void raceSecondarySources(remainingSources, 3200, preRaceCtrl.signal).then(
@@ -807,7 +823,13 @@ export default function VideoPlayer({
         );
       }
       startupTimeout = setTimeout(() => {
-        if (!disposed && !hasStarted && !autoplayBlockedRef.current && !userPausedRef.current) {
+        if (
+          !disposed &&
+          !hasStarted &&
+          !autoplayBlockedRef.current &&
+          !userPausedRef.current &&
+          !(typeof document !== "undefined" && document.hidden)
+        ) {
           triggerFallbackRef.current();
         }
       }, PRIMARY_SERVER_TIMEOUT_MS);
@@ -1045,12 +1067,21 @@ export default function VideoPlayer({
   }, [activeUrl, activeType, reloadNonce, active]);
 
   // Stall watchdog: if buffering stays stuck for > 16s mid-playback without user pausing or progressing, fail over cleanly.
+  // Never penalize or trigger failover when browser tab is backgrounded/hidden.
   useEffect(() => {
     if (!waiting || error) return;
+    if (typeof document !== "undefined" && document.hidden) return;
     const armedTime = videoRef.current?.currentTime ?? 0;
     const stallTimer = setTimeout(() => {
       const v = videoRef.current;
-      if (!v || v.paused || v.seeking || userPausedRef.current || autoplayBlockedRef.current) {
+      if (
+        !v ||
+        v.paused ||
+        v.seeking ||
+        userPausedRef.current ||
+        autoplayBlockedRef.current ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
         return;
       }
       if (v.readyState >= 3 || Math.abs(v.currentTime - armedTime) >= 0.25) {
@@ -1061,6 +1092,33 @@ export default function VideoPlayer({
     }, PRIMARY_SERVER_TIMEOUT_MS);
     return () => clearTimeout(stallTimer);
   }, [waiting, error, activeUrl, reloadNonce]);
+
+  // Preserve & restore playback position if browser discards/resets media buffer while tab is idle in background.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => {
+      const v = videoRef.current;
+      if (!v) return;
+      if (document.hidden) {
+        if (v.currentTime > 1) {
+          lastKnownTimeRef.current = v.currentTime;
+          onProgressRef.current?.(v.currentTime, v.duration || 0);
+        }
+      } else if (lastKnownTimeRef.current > 2 && v.currentTime < 1 && !v.ended) {
+        const target = lastKnownTimeRef.current;
+        resumeOverrideRef.current = target;
+        appliedSeekUrlRef.current = null;
+        try {
+          v.currentTime = target;
+          setCurrent(target);
+        } catch {
+          /* applyInitialSeek will seek once metadata reloads */
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   useEffect(() => {
     manualAudioChoiceRef.current = false;
@@ -1122,14 +1180,23 @@ export default function VideoPlayer({
   );
 
   const toggleFullscreen = useCallback(async () => {
-    if (getFullscreenElement()) {
+    if (getFullscreenElement() || pseudoFullscreen) {
       announce(t("player.exitFullScreen"));
-      await exitLandscapeFullscreen();
+      if (getFullscreenElement()) {
+        await exitLandscapeFullscreen();
+      } else {
+        await runLandscapeFullscreen();
+      }
       return;
     }
     announce(t("player.fullScreen"));
     await runLandscapeFullscreen();
-  }, [announce, runLandscapeFullscreen, t]);
+  }, [announce, pseudoFullscreen, runLandscapeFullscreen, t]);
+
+  const toggleOrientation = useCallback(async () => {
+    await runToggleOrientation();
+    announce(isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape"));
+  }, [announce, isLandscape, runToggleOrientation, t]);
 
   const toggleMute = useCallback(() => {
     const v = videoRef.current;
@@ -1492,8 +1559,12 @@ export default function VideoPlayer({
   return (
     <div
       ref={containerRef}
+      data-landscape={isLandscape ? "true" : "false"}
       className={cn(
         "relative flex size-full select-none items-center justify-center overflow-hidden bg-scrim",
+        pseudoFullscreen && "fixed inset-0 z-[9999] h-[100dvh] w-screen",
+        cssLandscapeForced &&
+          "fixed left-1/2 top-1/2 z-[9999] !h-[100vw] !w-[100dvh] -translate-x-1/2 -translate-y-1/2 rotate-90",
         !showUi && "cursor-none",
       )}
       onMouseMove={poke}
@@ -1516,6 +1587,27 @@ export default function VideoPlayer({
           {...(poster ? { poster } : {})}
           onClick={compact ? undefined : togglePlay}
           onDoubleClick={compact ? undefined : () => void toggleFullscreen()}
+          onTouchEnd={
+            compact
+              ? undefined
+              : (e) => {
+                  const touch = e.changedTouches[0];
+                  if (!touch) return;
+                  const now = Date.now();
+                  const prev = lastTouchTapRef.current;
+                  if (
+                    prev &&
+                    now - prev.at < 300 &&
+                    Math.abs(touch.clientX - prev.x) < 36 &&
+                    Math.abs(touch.clientY - prev.y) < 36
+                  ) {
+                    lastTouchTapRef.current = null;
+                    void toggleFullscreen();
+                  } else {
+                    lastTouchTapRef.current = { at: now, x: touch.clientX, y: touch.clientY };
+                  }
+                }
+          }
           onLoadedMetadata={(e) => {
             const v = e.currentTarget;
             if (v.videoWidth > 0 && v.videoHeight > 0) {
@@ -1557,6 +1649,9 @@ export default function VideoPlayer({
           onPause={(e) => {
             setPlaying(false);
             setControlsVisible(true);
+            if (e.currentTarget.currentTime > 0.5) {
+              lastKnownTimeRef.current = e.currentTarget.currentTime;
+            }
             onProgressRef.current?.(e.currentTarget.currentTime, e.currentTarget.duration || 0);
             reportBufferAndState(e.currentTarget, { playing: false });
           }}
@@ -1568,6 +1663,7 @@ export default function VideoPlayer({
             setWaiting(false);
             setHasFirstFrame(true);
             setSwitchingMessage(null);
+            syncSubtitlesAt(e.currentTarget.currentTime);
             reportBufferAndState(e.currentTarget, { playing: true, waiting: false });
           }}
           onCanPlay={(e) => {
@@ -1575,12 +1671,20 @@ export default function VideoPlayer({
             setHasFirstFrame(true);
             setSwitchingMessage(null);
             applyInitialSeek(e.currentTarget);
+            syncSubtitlesAt(e.currentTarget.currentTime);
             reportBufferAndState(e.currentTarget, { waiting: false });
+          }}
+          onRateChange={(e) => {
+            setRate(e.currentTarget.playbackRate || 1);
+            syncSubtitlesAt(e.currentTarget.currentTime);
           }}
           onTimeUpdate={(e) => {
             const v = e.currentTarget;
             const cur = v.currentTime;
             const d = v.duration || 0;
+            if (cur > 0.5) {
+              lastKnownTimeRef.current = cur;
+            }
             setCurrent(cur);
             if (!v.paused && v.readyState >= 3) {
               setWaiting(false);
@@ -1595,6 +1699,9 @@ export default function VideoPlayer({
           }}
           onSeeked={(e) => {
             const v = e.currentTarget;
+            if (v.currentTime > 0.5) {
+              lastKnownTimeRef.current = v.currentTime;
+            }
             if (Number.isFinite(v.duration) && v.duration > 0) {
               setDuration((prev) => (prev === v.duration ? prev : v.duration));
             }
@@ -2390,6 +2497,17 @@ export default function VideoPlayer({
                 <PictureInPicture2 className={cn(pipActive && "text-cerulean")} />
               </CtrlButton>
               <CtrlButton
+                testId="player-rotate-toggle"
+                label={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
+                ariaPressed={isLandscape}
+                onClick={() => void toggleOrientation()}
+              >
+                <Smartphone
+                  className={cn("transition-transform", isLandscape && "-rotate-90 text-cerulean")}
+                />
+              </CtrlButton>
+              <CtrlButton
+                testId="player-fullscreen-toggle"
                 label={fullscreen ? t("player.exitFullScreen") : t("player.fullScreen")}
                 shortcutHint={`${fullscreen ? t("player.exitFullScreen") : t("player.fullScreen")} (F)`}
                 keyShortcuts="f"
@@ -2409,19 +2527,25 @@ function CtrlButton({
   label,
   shortcutHint,
   keyShortcuts,
+  testId,
+  ariaPressed,
   onClick,
   children,
 }: {
   label: string;
   shortcutHint?: string;
   keyShortcuts?: string;
+  testId?: string;
+  ariaPressed?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
   return (
     <button
       type="button"
+      data-testid={testId}
       aria-label={label}
+      aria-pressed={ariaPressed}
       aria-keyshortcuts={keyShortcuts}
       title={shortcutHint ?? label}
       onClick={(e) => {

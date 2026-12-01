@@ -383,13 +383,17 @@ describe("Anime bridge, dub parity, French backup providers, and offline storage
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = requestUrl(input);
-      if (url === "https://cdn.example.net/video.mp4") {
+      const decoded = decodeURIComponent(url);
+      if (url.startsWith("/api/proxy-download") && decoded.includes("cdn.example.net/video.mp4")) {
         return new Response(new Uint8Array([0, 1, 2, 3, 4, 5]), {
           status: 200,
           headers: { "content-type": "video/mp4" },
         });
       }
-      if (url === "https://cdn.example.net/subs-fr.vtt") {
+      if (
+        url.startsWith("/api/proxy-download") &&
+        decoded.includes("cdn.example.net/subs-fr.vtt")
+      ) {
         return new Response("WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nBonjour\n", { status: 200 });
       }
       return new Response("", { status: 404 });
@@ -552,16 +556,23 @@ describe("Anime bridge, dub parity, French backup providers, and offline storage
   it("skips 404/HTML subtitle tracks to download a working WEBVTT track and maps multi-season TVmaze anime episodes continuously", async () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = requestUrl(input);
-      if (url === "https://cdn.example.net/ep1.mp4") {
+      const decoded = decodeURIComponent(url);
+      if (url.startsWith("/api/proxy-download") && decoded.includes("cdn.example.net/ep1.mp4")) {
         return new Response(new Uint8Array([1, 2, 3, 4]), {
           status: 200,
           headers: { "content-type": "video/mp4" },
         });
       }
-      if (url === "https://cdn.example.net/broken-en.vtt") {
+      if (
+        url.startsWith("/api/proxy-download") &&
+        decoded.includes("cdn.example.net/broken-en.vtt")
+      ) {
         return new Response("<!DOCTYPE html><html>404 Not Found</html>", { status: 404 });
       }
-      if (url === "https://cdn.example.net/working-en.vtt") {
+      if (
+        url.startsWith("/api/proxy-download") &&
+        decoded.includes("cdn.example.net/working-en.vtt")
+      ) {
         return new Response("WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nAsta!\n", { status: 200 });
       }
       if (url.startsWith("https://api.tvmaze.com/shows/31467")) {

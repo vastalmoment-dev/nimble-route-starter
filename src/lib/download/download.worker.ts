@@ -27,6 +27,7 @@ export type DownloadWorkerOutbound =
         ext: string;
         mimeType: string;
         subtitleVtt: string | null;
+        nativeUri?: string | undefined;
       };
     }
   | { type: "error"; message: string; aborted: boolean };

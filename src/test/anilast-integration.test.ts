@@ -578,13 +578,14 @@ describe("AniLast anime integration", () => {
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input.toString();
+      const decoded = decodeURIComponent(url);
       if (url === "https://cdn.example.net/seg-1.jpg") {
         return new Response("Rate Limited", { status: 429, headers: { "retry-after": "2" } });
       }
-      if (url === "https://dl.example.net/master.m3u8") {
+      if (url.startsWith("/api/proxy-download") && decoded.includes("dl.example.net/master.m3u8")) {
         return new Response("#EXTM3U\n#EXTINF:4.0,\nseg1.ts\n#EXT-X-ENDLIST\n", { status: 200 });
       }
-      if (url === "https://dl.example.net/seg1.ts") {
+      if (url.startsWith("/api/proxy-download") && decoded.includes("dl.example.net/seg1.ts")) {
         segCalls++;
         if (segCalls === 1) {
           return new Response("Too Many Requests", {

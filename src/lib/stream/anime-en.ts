@@ -65,9 +65,16 @@ export function buildUniqueTitleQueries(titles: (string | null | undefined)[]): 
     const trimmed = raw?.trim() ?? "";
     if (trimmed.length < 2) continue;
     const clean = stripSeasonSuffix(trimmed);
+    const colonBase = clean.split(/[:\-–—]/)[0]?.trim() ?? "";
     const collapsed = clean.replace(/\s+/g, "");
-    const variants =
-      collapsed.length >= 4 && collapsed !== clean ? [trimmed, clean, collapsed] : [trimmed, clean];
+    const spaced = clean.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/\bDandadan\b/i, "Dan Da Dan");
+    const variants = [
+      trimmed,
+      clean,
+      ...(colonBase.length >= 3 && colonBase !== clean ? [colonBase] : []),
+      ...(spaced !== clean ? [spaced] : []),
+      ...(collapsed.length >= 4 && collapsed !== clean ? [collapsed] : []),
+    ];
     for (const candidate of variants) {
       const k = normalizeTitle(candidate);
       if (k.length >= 2 && !seen.has(k)) {
@@ -439,16 +446,23 @@ export async function resolveAnimePaheServer(params: {
     const best = searchHits[0];
     if (!best || best.score < 160) return null;
 
-    const estimatedPage = Math.max(1, Math.ceil(params.episode / 30));
+    const findMatchingEp = (eps: { id: string; number: number; title?: string }[] | undefined) => {
+      if (!eps?.length) return undefined;
+      return (
+        eps.find((e) => Number(e.number) === params.episode) ??
+        (params.isMovie && params.episode === 1 && eps.length === 1 ? eps[0] : undefined)
+      );
+    };
+    const estimatedPage = params.isMovie ? 1 : Math.max(1, Math.ceil(params.episode / 30));
     let info = await withTimeout(client.fetchAnimeInfo(best.id, estimatedPage), 4500);
-    let epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    let epMatch = findMatchingEp(info?.episodes);
     if (!epMatch && estimatedPage !== 1) {
       info = await withTimeout(client.fetchAnimeInfo(best.id, 1), 4500);
-      epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+      epMatch = findMatchingEp(info?.episodes);
     }
     if (!epMatch) {
       info = await withTimeout(client.fetchAnimeInfo(best.id, -1), 5000);
-      epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+      epMatch = findMatchingEp(info?.episodes);
     }
     if (!epMatch?.id) return null;
 
@@ -553,6 +567,15 @@ export async function resolveHianimeServer(params: {
       }
     }
 
+    if (params.isMovie) {
+      for (const h of hits) {
+        const isMovieHit = /\b(movie|film|encounter|the movie)\b/i.test(
+          `${h.title} ${h.japaneseTitle ?? ""}`,
+        );
+        if (isMovieHit) h.score += 90;
+      }
+    }
+
     if (hits.length === 0 && typeof client.fetchSearchSuggestions === "function") {
       try {
         const suggest = await withTimeout(client.fetchSearchSuggestions(queries[0]!), 4500);
@@ -567,7 +590,11 @@ export async function resolveHianimeServer(params: {
     if (!best || best.score < 160) return null;
 
     const info = await withTimeout(client.fetchAnimeInfo(best.id), 5500);
-    const epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    const epMatch =
+      info?.episodes?.find((e) => Number(e.number) === params.episode) ??
+      (params.isMovie && params.episode === 1 && info?.episodes?.length === 1
+        ? info.episodes[0]
+        : undefined);
     if (!epMatch?.id) return null;
     if (params.audio === "dub" && epMatch.isDubbed === false) return null;
     if (params.audio === "sub" && epMatch.isSubbed === false) return null;
@@ -668,6 +695,7 @@ export async function resolveAllAnimeServer(params: {
   titles: (string | null | undefined)[];
   episode: number;
   audio: "sub" | "dub";
+  isMovie?: boolean;
 }): Promise<AnimeEnServerResolution | null> {
   const queries = buildUniqueTitleQueries(params.titles);
   if (queries.length === 0) return null;
@@ -681,6 +709,7 @@ export async function resolveAllAnimeServer(params: {
           name
           englishName
           nativeName
+          __typename
           availableEpisodes
         }
       }
@@ -734,8 +763,13 @@ export async function resolveAllAnimeServer(params: {
         if (!show._id || seenShows.has(show._id)) continue;
         seenShows.add(show._id);
         const availCount = show.availableEpisodes?.[mode] ?? 0;
-        if (availCount < params.episode) continue;
-        const score = scoreTitleMatch([show.name, show.englishName, show.nativeName], queries);
+        if (availCount < (params.isMovie ? 1 : params.episode)) continue;
+        let score = scoreTitleMatch([show.name, show.englishName, show.nativeName], queries);
+        const isMovieHit = /\b(movie|film|encounter)\b/i.test(
+          `${show.name ?? ""} ${show.englishName ?? ""}`,
+        );
+        if (params.isMovie && isMovieHit) score += 80;
+        if (!params.isMovie && isMovieHit) score -= 180;
         searchCandidates.push({ id: show._id, score });
       }
     }
@@ -865,6 +899,7 @@ export async function resolveAnimeKaiServer(params: {
   titles: (string | null | undefined)[];
   episode: number;
   audio: "sub" | "dub";
+  isMovie?: boolean;
 }): Promise<AnimeEnServerResolution | null> {
   const queries = buildUniqueTitleQueries(params.titles);
   if (queries.length === 0) return null;
@@ -884,7 +919,10 @@ export async function resolveAnimeKaiServer(params: {
       for (const item of r.value?.results ?? []) {
         if (!item.id || seen.has(item.id)) continue;
         seen.add(item.id);
-        const score = scoreTitleMatch([item.title, item.japaneseTitle, item.aliasTitle], queries);
+        let score = scoreTitleMatch([item.title, item.japaneseTitle, item.aliasTitle], queries);
+        const isMovieHit = /\b(movie|film)\b/i.test(item.title);
+        if (params.isMovie && isMovieHit) score += 80;
+        if (!params.isMovie && isMovieHit) score -= 180;
         hits.push({ id: item.id, title: item.title, score });
       }
     }
@@ -893,7 +931,11 @@ export async function resolveAnimeKaiServer(params: {
     if (!best || best.score < 160) return null;
 
     const info = await withTimeout(client.fetchAnimeInfo(best.id), 5000);
-    const epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    const epMatch =
+      info?.episodes?.find((e) => Number(e.number) === params.episode) ??
+      (params.isMovie && params.episode === 1 && info?.episodes?.length === 1
+        ? info.episodes[0]
+        : undefined);
     if (!epMatch?.id) return null;
     if (params.audio === "dub" && epMatch.isDubbed === false) return null;
     if (params.audio === "sub" && epMatch.isSubbed === false) return null;
@@ -968,6 +1010,7 @@ export async function resolveKickAssAnimeServer(params: {
   titles: (string | null | undefined)[];
   episode: number;
   audio: "sub" | "dub";
+  isMovie?: boolean;
 }): Promise<AnimeEnServerResolution | null> {
   // KickAssAnime predominantly indexes subbed releases reliably; avoid mis-serving sub on dub requests.
   if (params.audio === "dub") return null;
@@ -988,10 +1031,14 @@ export async function resolveKickAssAnimeServer(params: {
       for (const item of r.value?.results ?? []) {
         if (!item.id || seen.has(item.id)) continue;
         seen.add(item.id);
+        let score = scoreTitleMatch([item.title], queries);
+        const isMovieHit = /\b(movie|film)\b/i.test(item.type ?? item.title);
+        if (params.isMovie && isMovieHit) score += 80;
+        if (!params.isMovie && isMovieHit) score -= 180;
         hits.push({
           id: item.id,
           title: item.title,
-          score: scoreTitleMatch([item.title], queries),
+          score,
         });
       }
     }
@@ -1000,7 +1047,11 @@ export async function resolveKickAssAnimeServer(params: {
     if (!best || best.score < 160) return null;
 
     const info = await withTimeout(client.fetchAnimeInfo(best.id), 4500);
-    const epMatch = info?.episodes?.find((e) => Number(e.number) === params.episode);
+    const epMatch =
+      info?.episodes?.find((e) => Number(e.number) === params.episode) ??
+      (params.isMovie && params.episode === 1 && info?.episodes?.length === 1
+        ? info.episodes[0]
+        : undefined);
     if (!epMatch?.id) return null;
 
     const epData = await withTimeout(client.fetchEpisodeSources(epMatch.id), 5000);
@@ -1206,14 +1257,23 @@ export async function resolveOnyxServer(params: {
       if (!epListHtml) continue;
 
       let matchedEpDataId: string | null = null;
+      let singleMovieDataId: string | null = null;
+      let epAnchorCount = 0;
       for (const tag of epListHtml.matchAll(/<a\b([^>]+)>/gi)) {
         const attrs = tag[1] ?? "";
         const numRaw = /\bdata-number=["'](\d+)["']/i.exec(attrs)?.[1];
         const dataId = /\bdata-id=["']([^"']+)["']/i.exec(attrs)?.[1];
+        if (dataId) {
+          epAnchorCount += 1;
+          singleMovieDataId = dataId;
+        }
         if (numRaw && dataId && Number(numRaw) === params.episode) {
           matchedEpDataId = dataId;
           break;
         }
+      }
+      if (!matchedEpDataId && params.isMovie && params.episode === 1 && epAnchorCount === 1) {
+        matchedEpDataId = singleMovieDataId;
       }
       if (!matchedEpDataId) continue;
 
