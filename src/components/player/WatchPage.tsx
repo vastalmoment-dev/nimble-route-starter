@@ -17,6 +17,7 @@ import {
   Play,
   RefreshCw,
   Server,
+  Smartphone,
   Square,
   Subtitles,
   Users,
@@ -109,33 +110,61 @@ function EmbedPlayerFrame({
 }) {
   const { t } = useT();
   const containerRef = useRef<HTMLDivElement>(null);
-  const { fullscreen, toggleFullscreen } = useLandscapeFullscreen(containerRef);
+  const { fullscreen, isLandscape, cssLandscapeForced, toggleFullscreen, toggleOrientation } =
+    useLandscapeFullscreen(containerRef);
 
   return (
     <div
       ref={containerRef}
       data-testid="embed-player-container"
+      data-landscape={isLandscape ? "true" : "false"}
       className={cn(
         "group/embed relative flex min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[min(72vh,680px)]",
-        fullscreen
-          ? "fixed inset-0 z-[70] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
-          : className,
+        cssLandscapeForced
+          ? "fixed left-1/2 top-1/2 z-[70] h-[100vw] min-h-0 w-[100dvh] max-w-none -translate-x-1/2 -translate-y-1/2 rotate-90 rounded-none border-0"
+          : fullscreen
+            ? "fixed inset-0 z-[70] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
+            : className,
       )}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-1.5 backdrop-blur-md">
         <span className="min-w-0 truncate text-[11px] font-medium text-muted-foreground">
           {title}
         </span>
-        <button
-          type="button"
-          onClick={() => void toggleFullscreen()}
-          aria-label={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
-          title={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
-          className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-foreground/20 bg-surface/90 px-3 py-1 text-xs font-semibold text-foreground shadow-sm transition hover:border-cerulean hover:bg-scrim sm:min-h-[32px]"
-        >
-          {fullscreen ? <Minimize className="size-3.5" /> : <Maximize className="size-3.5" />}
-          <span>{fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="embed-landscape-toggle"
+            onClick={() => void toggleOrientation()}
+            aria-label={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
+            aria-pressed={isLandscape}
+            title={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
+            className={cn(
+              "inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold shadow-sm transition sm:min-h-[32px]",
+              isLandscape
+                ? "border-cerulean bg-cerulean/20 text-foreground"
+                : "border-foreground/20 bg-surface/90 text-foreground hover:border-cerulean hover:bg-scrim",
+            )}
+          >
+            <Smartphone
+              className={cn(
+                "size-3.5 transition-transform",
+                isLandscape && "-rotate-90 text-cerulean",
+              )}
+            />
+            <span>{isLandscape ? t("player.portraitShort") : t("player.landscapeShort")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void toggleFullscreen()}
+            aria-label={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
+            title={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-foreground/20 bg-surface/90 px-3 py-1 text-xs font-semibold text-foreground shadow-sm transition hover:border-cerulean hover:bg-scrim sm:min-h-[32px]"
+          >
+            {fullscreen ? <Minimize className="size-3.5" /> : <Maximize className="size-3.5" />}
+            <span>{fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}</span>
+          </button>
+        </div>
       </div>
       <div className="relative min-h-0 w-full flex-1 bg-black">
         <iframe
@@ -1568,7 +1597,7 @@ export function WatchPage({
         )
       : 0;
 
-    const activePreferredStream: ResolvedStream | null =
+    const activeServerStreamSource: StreamSource | null =
       activeServer && (activeServer.streamUrl || activeServer.downloadUrl)
         ? {
             url: activeServer.streamUrl || activeServer.downloadUrl!,
@@ -1576,8 +1605,9 @@ export function WatchPage({
               activeServer.streamType ||
               activeServer.downloadType ||
               inferStreamType(activeServer.streamUrl || activeServer.downloadUrl!),
+            label: activeServer.label,
+            serverId: activeServer.id,
             provider: activeServer.provider,
-            isDemo: false,
             ...(activeServer.headers ? { headers: activeServer.headers } : {}),
             subtitles: activeServer.subtitles ?? aniStream.data?.subtitles ?? [],
             ...(activeServer.downloadUrl
@@ -1588,6 +1618,69 @@ export function WatchPage({
               : {}),
           }
         : null;
+
+    const allDownloadSources: StreamSource[] = [];
+    const seenDownloadUrls = new Set<string>();
+    const pushDownloadSource = (src: StreamSource | null | undefined) => {
+      if (!src) return;
+      const key = src.downloadUrl || src.url;
+      if (!key || seenDownloadUrls.has(key)) return;
+      seenDownloadUrls.add(key);
+      allDownloadSources.push(src);
+    };
+    pushDownloadSource(activeServerStreamSource);
+    for (const src of nativePlayerSources) {
+      pushDownloadSource(src);
+    }
+
+    const fallbackDownloadSource = allDownloadSources[0] ?? null;
+    const activePreferredStream: ResolvedStream | null = activeServerStreamSource
+      ? {
+          url: activeServerStreamSource.url,
+          type: activeServerStreamSource.type,
+          provider: activeServerStreamSource.provider || activeServer!.provider,
+          isDemo: false,
+          ...(activeServerStreamSource.headers
+            ? { headers: activeServerStreamSource.headers }
+            : {}),
+          subtitles: activeServerStreamSource.subtitles ?? aniStream.data?.subtitles ?? [],
+          ...(activeServerStreamSource.downloadUrl
+            ? {
+                downloadUrl: activeServerStreamSource.downloadUrl,
+                downloadType: activeServerStreamSource.downloadType ?? "mp4",
+              }
+            : {}),
+          ...(allDownloadSources.length > 0 ? { sources: allDownloadSources } : {}),
+        }
+      : fallbackDownloadSource
+        ? {
+            url: fallbackDownloadSource.downloadUrl || fallbackDownloadSource.url,
+            type: fallbackDownloadSource.downloadUrl
+              ? (fallbackDownloadSource.downloadType ??
+                inferStreamType(fallbackDownloadSource.downloadUrl))
+              : fallbackDownloadSource.type,
+            provider: fallbackDownloadSource.provider || "SHADOW Stream",
+            isDemo: false,
+            ...(fallbackDownloadSource.headers ? { headers: fallbackDownloadSource.headers } : {}),
+            subtitles: fallbackDownloadSource.subtitles ?? aniStream.data?.subtitles ?? [],
+            ...(fallbackDownloadSource.downloadUrl
+              ? {
+                  downloadUrl: fallbackDownloadSource.downloadUrl,
+                  downloadType: fallbackDownloadSource.downloadType ?? "mp4",
+                }
+              : {}),
+            ...(allDownloadSources.length > 0 ? { sources: allDownloadSources } : {}),
+          }
+        : null;
+
+    const hasOnDemandDownloadCandidate =
+      !waitingForAnimeResolve &&
+      !aniStream.data?.dubNotAvailable &&
+      !aniStream.data?.titleUnavailable &&
+      (activeEmbeds.length > 0 || serverList.some((srv) => srv.available));
+    const animeDownloadAvailable = waitingForAnimeResolve
+      ? undefined
+      : Boolean(activePreferredStream) || hasOnDemandDownloadCandidate;
 
     const aniAudioBadge =
       lang === "fr"
@@ -2174,12 +2267,22 @@ export function WatchPage({
                   audio={audio}
                   includeSubtitles={includeSubtitles}
                   anilistId={canonicalAnilistId}
-                  serverId={activeServer?.id}
-                  serverLabel={activeServer?.label}
-                  preferredStream={activePreferredStream ?? undefined}
-                  streamAvailable={
-                    waitingForAnimeResolve ? undefined : Boolean(activePreferredStream)
+                  serverId={
+                    activePreferredStream
+                      ? activeServerStreamSource
+                        ? activeServer?.id
+                        : fallbackDownloadSource?.serverId
+                      : undefined
                   }
+                  serverLabel={
+                    activePreferredStream
+                      ? activeServerStreamSource
+                        ? activeServer?.label
+                        : fallbackDownloadSource?.label
+                      : undefined
+                  }
+                  preferredStream={activePreferredStream ?? undefined}
+                  streamAvailable={animeDownloadAvailable}
                   className="min-h-[40px] rounded-lg px-3.5 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
                 />
               </div>

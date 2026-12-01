@@ -125,11 +125,12 @@ async function classifyFailedResponse(res: Response): Promise<Error> {
   return new Error(body?.error || `Request failed (${res.status})`);
 }
 
-function inspectChunkPrefix(bytes: Uint8Array): "hls" | "html" | null {
+function inspectChunkPrefix(bytes: Uint8Array): "hls" | "html" | "json-error" | null {
   if (!bytes.byteLength) return null;
-  const sample = new TextDecoder().decode(bytes.subarray(0, 128)).trimStart();
+  const sample = new TextDecoder().decode(bytes.subarray(0, 192)).trimStart();
   if (sample.startsWith("#EXTM3U")) return "hls";
   if (/^(<!doctype|<html\b)/i.test(sample)) return "html";
+  if (sample.startsWith("{") && /"ok"\s*:\s*false\b/i.test(sample)) return "json-error";
   return null;
 }
 
@@ -265,6 +266,9 @@ async function fetchText(
   if (/^\s*(<!doctype|<html\b)/i.test(text)) {
     throw new PermanentDownloadError("Source returned an HTML page instead of a playable stream.");
   }
+  if (/^\s*\{/.test(text) && /"ok"\s*:\s*false\b/i.test(text)) {
+    throw new PermanentDownloadError("Source returned an error response instead of a stream.");
+  }
   return text;
 }
 
@@ -381,45 +385,88 @@ async function fetchHlsChunked(
   opts: ChunkEngineOptions,
   subtitleVtt: string | null,
 ): Promise<{ blob: Blob; ext: string; mimeType: string }> {
-  let playlistUrl = resolveDownloadUrl(stream.url, stream.headers);
-  let baseUrl = extractUpstreamBaseUrl(playlistUrl);
-  let text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
+  const playlistUrl = resolveDownloadUrl(stream.url, stream.headers);
+  const baseUrl = extractUpstreamBaseUrl(playlistUrl);
+  const text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
+  let playlist: MediaPlaylist | null = null;
   let audioPlaylist: MediaPlaylist | null = null;
 
   if (isMasterPlaylist(text)) {
     const masterText = text;
     const masterBaseUrl = baseUrl;
-    const variant = pickVariant(parseMasterPlaylist(masterText, masterBaseUrl));
-    if (!variant) throw new Error("No downloadable video rendition was found.");
-    playlistUrl = resolveDownloadUrl(variant.uri, stream.headers);
-    baseUrl = extractUpstreamBaseUrl(playlistUrl);
-    text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
+    const allVariants = parseMasterPlaylist(masterText, masterBaseUrl);
+    const preferredVariant = pickVariant(allVariants);
+    if (!preferredVariant) throw new Error("No downloadable video rendition was found.");
+
+    const orderedVariants = [
+      preferredVariant,
+      ...[...allVariants].reverse().filter((v) => v.uri !== preferredVariant.uri),
+    ];
 
     const audioTracks = parseAudioTracks(masterText, masterBaseUrl);
-    const chosenAudio = pickAudioRendition(audioTracks, {
-      groupId: variant.audioGroup,
-      audio: opts.audio,
-      lang: opts.lang,
-    });
-    if (chosenAudio) {
+    let lastVariantErr: unknown = null;
+
+    for (const variant of orderedVariants) {
       try {
-        const audioUrl = resolveDownloadUrl(chosenAudio.uri, stream.headers);
-        const audioBaseUrl = extractUpstreamBaseUrl(audioUrl);
-        const audioText = await fetchText(audioUrl, opts.signal, opts.onRetry);
-        const parsedAudio = parseMediaPlaylist(audioText, audioBaseUrl);
-        if (!parsedAudio.encrypted && parsedAudio.segments.length > 0 && !parsedAudio.initSegment) {
-          audioPlaylist = parsedAudio;
+        const variantUrl = resolveDownloadUrl(variant.uri, stream.headers);
+        const variantBaseUrl = extractUpstreamBaseUrl(variantUrl);
+        const variantText = await fetchText(variantUrl, opts.signal, opts.onRetry);
+        const parsed = parseMediaPlaylist(variantText, variantBaseUrl);
+        if (parsed.encrypted) {
+          lastVariantErr = new PermanentDownloadError(
+            "This stream uses DRM protection and can't be saved offline.",
+          );
+          continue;
         }
-      } catch {
-        /* fallback cleanly if separate audio playlist is unavailable */
+        if (!parsed.segments.length) {
+          lastVariantErr = new Error("This stream variant has no segments to download.");
+          continue;
+        }
+        playlist = parsed;
+
+        const chosenAudio = pickAudioRendition(audioTracks, {
+          groupId: variant.audioGroup,
+          audio: opts.audio,
+          lang: opts.lang,
+        });
+        if (chosenAudio) {
+          try {
+            const audioUrl = resolveDownloadUrl(chosenAudio.uri, stream.headers);
+            const audioBaseUrl = extractUpstreamBaseUrl(audioUrl);
+            const audioText = await fetchText(audioUrl, opts.signal, opts.onRetry);
+            const parsedAudio = parseMediaPlaylist(audioText, audioBaseUrl);
+            if (
+              !parsedAudio.encrypted &&
+              parsedAudio.segments.length > 0 &&
+              !parsedAudio.initSegment
+            ) {
+              audioPlaylist = parsedAudio;
+            }
+          } catch {
+            /* fallback cleanly if separate audio playlist is unavailable */
+          }
+        }
+        break;
+      } catch (err) {
+        if (opts.signal?.aborted) throw err;
+        lastVariantErr = err;
       }
     }
-  }
 
-  const playlist = parseMediaPlaylist(text, baseUrl);
-  if (playlist.encrypted)
-    throw new Error("This stream uses DRM protection and can't be saved offline.");
-  if (!playlist.segments.length) throw new Error("This stream has no segments to download.");
+    if (!playlist) {
+      throw lastVariantErr instanceof Error
+        ? lastVariantErr
+        : new Error("No downloadable video rendition was found.");
+    }
+  } else {
+    playlist = parseMediaPlaylist(text, baseUrl);
+    if (playlist.encrypted) {
+      throw new Error("This stream uses DRM protection and can't be saved offline.");
+    }
+    if (!playlist.segments.length) {
+      throw new Error("This stream has no segments to download.");
+    }
+  }
 
   const isFmp4 =
     Boolean(playlist.initSegment) || /\.(m4s|mp4)(\?|$)/i.test(playlist.segments[0] ?? "");
@@ -456,25 +503,48 @@ async function fetchHlsChunked(
       })
     : [];
 
-  const rawParts: BlobPart[] =
-    audioParts.length > 0 ? muxMpegTsVideoAndAudio(videoParts, audioParts) : videoParts;
+  let rawParts: BlobPart[] = videoParts;
+  if (audioParts.length > 0) {
+    try {
+      rawParts = muxMpegTsVideoAndAudio(videoParts, audioParts);
+    } catch {
+      rawParts = videoParts;
+    }
+  }
+
+  const safeEmbedSubs = (mp4Bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => {
+    if (!opts.includeSubtitles || !subtitleVtt) return mp4Bytes;
+    try {
+      return embedSubtitlesInMp4(
+        mp4Bytes,
+        subtitleVtt,
+        opts.lang ?? "en",
+      ) as Uint8Array<ArrayBuffer>;
+    } catch {
+      return mp4Bytes;
+    }
+  };
 
   if (isFmp4 && !(opts.includeSubtitles && subtitleVtt)) {
+    const outBlob = new Blob(rawParts, { type: "video/mp4" });
+    if (outBlob.size === 0) {
+      throw new PermanentDownloadError("Downloaded stream returned empty data.");
+    }
     return {
-      blob: new Blob(rawParts, { type: "video/mp4" }),
+      blob: outBlob,
       ext: "mp4",
       mimeType: "video/mp4",
     };
   }
 
   const bytes = concatBytes(rawParts);
+  if (bytes.byteLength === 0) {
+    throw new PermanentDownloadError("Downloaded stream returned empty data.");
+  }
   if (!isFmp4) {
     const remuxed = transmuxTsToMp4(bytes);
     if (remuxed) {
-      const finalBytes =
-        opts.includeSubtitles && subtitleVtt
-          ? embedSubtitlesInMp4(remuxed, subtitleVtt, opts.lang ?? "en")
-          : remuxed;
+      const finalBytes = safeEmbedSubs(remuxed as Uint8Array<ArrayBuffer>);
       return {
         blob: new Blob([finalBytes as BlobPart], { type: "video/mp4" }),
         ext: "mp4",
@@ -488,10 +558,7 @@ async function fetchHlsChunked(
     };
   }
 
-  const finalBytes =
-    opts.includeSubtitles && subtitleVtt
-      ? embedSubtitlesInMp4(bytes, subtitleVtt, opts.lang ?? "en")
-      : bytes;
+  const finalBytes = safeEmbedSubs(bytes);
   return {
     blob: new Blob([finalBytes as BlobPart], { type: "video/mp4" }),
     ext: "mp4",
@@ -609,6 +676,11 @@ async function fetchFileChunked(
                 "Source returned an HTML page instead of video data.",
               );
             }
+            if (prefix === "json-error" || contentType.includes("application/json")) {
+              throw new PermanentDownloadError(
+                "Source returned an error response instead of video data.",
+              );
+            }
           }
           received += slice.byteLength;
           pendingParts.push(slice);
@@ -638,6 +710,12 @@ async function fetchFileChunked(
               await reader.cancel().catch(() => {});
               throw new PermanentDownloadError(
                 "Source returned an HTML page instead of video data.",
+              );
+            }
+            if (prefix === "json-error" || contentType.includes("application/json")) {
+              await reader.cancel().catch(() => {});
+              throw new PermanentDownloadError(
+                "Source returned an error response instead of video data.",
               );
             }
           }
@@ -691,11 +769,18 @@ async function fetchFileChunked(
     if (!finalBlob) {
       finalBlob = new Blob(memBlobs, { type: mimeType });
     }
+    if (finalBlob.size === 0) {
+      throw new PermanentDownloadError("Downloaded video file was empty.");
+    }
 
     if (needsSubtitleEmbed && subtitleVtt) {
-      const rawBytes = await readBlobBytes(finalBlob);
-      const embedded = embedSubtitlesInMp4(rawBytes, subtitleVtt, opts.lang ?? "en");
-      finalBlob = new Blob([embedded as BlobPart], { type: mimeType });
+      try {
+        const rawBytes = await readBlobBytes(finalBlob);
+        const embedded = embedSubtitlesInMp4(rawBytes, subtitleVtt, opts.lang ?? "en");
+        finalBlob = new Blob([embedded as BlobPart], { type: mimeType });
+      } catch {
+        /* keep valid raw MP4 if subtitle box embedding fails on edge container */
+      }
     }
 
     return { blob: finalBlob, ext: "mp4", mimeType };

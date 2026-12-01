@@ -63,6 +63,7 @@ export interface StreamRequest {
   serverId?: string | undefined;
   serverLabel?: string | undefined;
   preferredStream?: ResolvedStream | null | undefined;
+  forDownload?: boolean | undefined;
 }
 
 /** Any backend that can answer `{ url, type }` for a title plugs in here. */
@@ -213,30 +214,64 @@ export const aniLastResolver: StreamResolver = {
         audio: req.audio ?? "sub",
         lang: req.lang ?? siteLanguage.get(),
         isMovie: req.mediaType === "movie",
+        ...(req.forDownload ? { forDownload: true } : {}),
         title: resolvedTitle,
         englishTitle,
         romajiTitle,
       },
     });
-    if (!result.ok || !result.streamUrl) return null;
-    const sources = result.sources ?? [];
-    const matched = req.serverId ? sources.find((s) => s.serverId === req.serverId) : undefined;
+    if (result.dubNotAvailable) return null;
+
+    const rawSources: StreamSource[] = [...(result.sources ?? [])];
+    const seenUrls = new Set(rawSources.map((s) => s.url));
+    for (const srv of result.servers ?? []) {
+      const srvUrl = srv.downloadUrl || srv.streamUrl;
+      if (!srvUrl || seenUrls.has(srvUrl)) continue;
+      seenUrls.add(srvUrl);
+      rawSources.push({
+        url: srv.streamUrl || srvUrl,
+        type: srv.streamType ?? inferStreamType(srv.streamUrl || srvUrl),
+        label: srv.label,
+        serverId: srv.id,
+        provider: srv.provider,
+        ...(srv.headers ? { headers: srv.headers } : {}),
+        ...(srv.subtitles?.length ? { subtitles: srv.subtitles } : {}),
+        ...(srv.downloadUrl
+          ? {
+              downloadUrl: srv.downloadUrl,
+              downloadType: srv.downloadType ?? inferStreamType(srv.downloadUrl),
+            }
+          : {}),
+        ...(srv.skipSegments ? { skipSegments: srv.skipSegments } : {}),
+      });
+    }
+
+    if (rawSources.length === 0 && (!result.ok || !result.streamUrl)) return null;
+
+    const matched = req.serverId ? rawSources.find((s) => s.serverId === req.serverId) : undefined;
     const orderedSources = matched
-      ? [matched, ...sources.filter((s) => s.url !== matched.url)]
-      : sources;
-    const primaryUrl = matched?.downloadUrl || matched?.url || result.streamUrl;
-    const primaryType = matched?.downloadUrl
-      ? (matched.downloadType ?? inferStreamType(matched.downloadUrl))
-      : (matched?.type ?? result.type);
-    const skipSegments = matched?.skipSegments ?? result.skipSegments ?? undefined;
+      ? [matched, ...rawSources.filter((s) => s.url !== matched.url)]
+      : rawSources;
+    const primarySource = matched ?? orderedSources[0];
+    const primaryUrl = primarySource?.downloadUrl || primarySource?.url || result.streamUrl!;
+    const primaryType = primarySource?.downloadUrl
+      ? (primarySource.downloadType ?? inferStreamType(primarySource.downloadUrl))
+      : (primarySource?.type ?? result.type);
+    const skipSegments = primarySource?.skipSegments ?? result.skipSegments ?? undefined;
     return {
       url: primaryUrl,
       type: primaryType,
-      provider: matched?.provider || result.provider || "SHADOW Stream",
+      provider: primarySource?.provider || result.provider || "SHADOW Stream",
       isDemo: false,
-      ...(matched?.headers ? { headers: matched.headers } : {}),
-      subtitles: matched?.subtitles?.length ? matched.subtitles : result.subtitles,
+      ...(primarySource?.headers ? { headers: primarySource.headers } : {}),
+      subtitles: primarySource?.subtitles?.length ? primarySource.subtitles : result.subtitles,
       ...(orderedSources.length ? { sources: orderedSources } : {}),
+      ...(primarySource?.downloadUrl
+        ? {
+            downloadUrl: primarySource.downloadUrl,
+            downloadType: primarySource.downloadType ?? inferStreamType(primarySource.downloadUrl),
+          }
+        : {}),
       ...(skipSegments ? { skipSegments } : {}),
     };
   },
@@ -276,10 +311,15 @@ function extractImdbAndTmdb(req: StreamRequest): {
 export const mediaStreamResolver: StreamResolver = {
   name: "media-stream",
   async resolve(req) {
-    if (req.source === "anilist") return null;
+    const isAnimeDownloadFallback =
+      req.source === "anilist" && Boolean(req.forDownload && req.audio !== "dub");
+    if (req.source === "anilist" && !isAnimeDownloadFallback) return null;
     const extracted = extractImdbAndTmdb(req);
     let imdbId = extracted.imdbId;
-    const { tmdbId, mediaType } = extracted;
+    const { tmdbId } = extracted;
+    const mediaType: "movie" | "tv" = isAnimeDownloadFallback
+      ? (req.mediaType ?? "tv")
+      : extracted.mediaType;
 
     if (!imdbId && !tmdbId && req.source === "tvmaze") {
       try {
@@ -291,7 +331,8 @@ export const mediaStreamResolver: StreamResolver = {
       }
     }
 
-    if (!imdbId && !tmdbId && !req.title) return null;
+    const fallbackTitle = req.title || req.englishTitle || req.romajiTitle || null;
+    if (!imdbId && !tmdbId && !fallbackTitle) return null;
 
     const { getMediaStream } = await import("./media.functions");
     const result = await getMediaStream({
@@ -299,11 +340,12 @@ export const mediaStreamResolver: StreamResolver = {
         mediaType,
         imdbId,
         tmdbId,
-        title: req.title || null,
+        title: fallbackTitle,
         year: req.year ?? null,
         season: req.season ?? 1,
         episode: req.episode,
         lang: req.lang ?? siteLanguage.get(),
+        ...(isAnimeDownloadFallback ? { section: "anime" } : {}),
       },
     });
     if (!result.ok || !result.streamUrl) return null;
@@ -356,7 +398,7 @@ function configuredResolvers(req: StreamRequest): StreamResolver[] {
   if (req.source === "anilist" || req.isAnime || req.anilistId) {
     list.push(aniLastResolver);
   }
-  if (req.source !== "anilist") {
+  if (req.source !== "anilist" || (req.forDownload && req.audio !== "dub")) {
     list.push(mediaStreamResolver);
   }
   if (RESOLVER_BASE) list.push(endpointResolver(RESOLVER_BASE));

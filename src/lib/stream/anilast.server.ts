@@ -47,6 +47,7 @@ export const StreamInputSchema = z.object({
   audio: z.enum(["sub", "dub"]).default("sub"),
   lang: z.enum(["en", "fr"]).default("en"),
   isMovie: z.boolean().optional(),
+  forDownload: z.boolean().optional(),
   title: z.string().max(300).nullable().optional(),
   englishTitle: z.string().max(300).nullable().optional(),
   romajiTitle: z.string().max(300).nullable().optional(),
@@ -734,6 +735,7 @@ export async function resolveAnimeStream(
         isMovie: Boolean(data.isMovie || ext.isMovie),
       });
 
+      const vfMaxCandidates = data.forDownload ? 10 : 8;
       const [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect, vfAniSkip] =
         await Promise.all([
           extractDirectStreamsFromEmbeds(frProviders.animeSama, {
@@ -741,30 +743,35 @@ export async function resolveAnimeStream(
             streamLang: "fr",
             serverId: "anime-sama",
             provider: "Anime-Sama",
+            maxCandidates: vfMaxCandidates,
           }),
           extractDirectStreamsFromEmbeds(frProviders.vostfree, {
             langLabel: "VF",
             streamLang: "fr",
             serverId: "vostfree",
             provider: "Vostfree",
+            maxCandidates: vfMaxCandidates,
           }),
           extractDirectStreamsFromEmbeds(frProviders.voiranime, {
             langLabel: "VF",
             streamLang: "fr",
             serverId: "voiranime",
             provider: "Voiranime",
+            maxCandidates: vfMaxCandidates,
           }),
           extractDirectStreamsFromEmbeds(frProviders.frenchAnime, {
             langLabel: "VF",
             streamLang: "fr",
             serverId: "french-anime",
             provider: "French-Anime",
+            maxCandidates: vfMaxCandidates,
           }),
           extractDirectStreamsFromEmbeds(frProviders.frMirror, {
             langLabel: "VF",
             streamLang: "fr",
             serverId: "fr-mirror",
             provider: "Multi-FR",
+            maxCandidates: vfMaxCandidates,
           }),
           vfAniSkipPromise,
         ]);
@@ -1241,7 +1248,7 @@ export async function resolveAnimeStream(
     let resolvedEmbedFallbacks = embedFallbacks;
     let resolvedDefaultEmbeds = defaultServerEmbeds;
     let extraAnimoOrgMirrors: AnimeEmbedFallback[] = [];
-    if (rawSources.length === 0) {
+    if (rawSources.length === 0 || data.forDownload) {
       const [fallbackExtracted, animoOrgMirrors] = await Promise.all([
         extractDirectStreamsAndSubsFromEmbeds(defaultServerEmbeds, {
           langLabel:
@@ -1250,6 +1257,7 @@ export async function resolveAnimeStream(
           requestedAudio: data.audio,
           serverId: "server-1",
           provider: "SHADOW Server 1",
+          maxCandidates: data.forDownload ? 10 : 8,
         }),
         resolveAnimoTvSlashOrgMirrors({
           titles: allTitles,
@@ -1288,36 +1296,42 @@ export async function resolveAnimeStream(
     let frenchAnimeDirect: StreamSource[] = [];
     let frMirrorDirect: StreamSource[] = [];
     if (data.lang === "fr" && data.audio === "sub") {
+      const frMaxCandidates = data.forDownload ? 10 : 8;
       [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect] = await Promise.all([
         extractDirectStreamsFromEmbeds(frProviders.animeSama, {
           langLabel: "VOSTFR",
           streamLang: "ja",
           serverId: "anime-sama",
           provider: "Anime-Sama",
+          maxCandidates: frMaxCandidates,
         }),
         extractDirectStreamsFromEmbeds(frProviders.vostfree, {
           langLabel: "VOSTFR",
           streamLang: "ja",
           serverId: "vostfree",
           provider: "Vostfree",
+          maxCandidates: frMaxCandidates,
         }),
         extractDirectStreamsFromEmbeds(frProviders.voiranime, {
           langLabel: "VOSTFR",
           streamLang: "ja",
           serverId: "voiranime",
           provider: "Voiranime",
+          maxCandidates: frMaxCandidates,
         }),
         extractDirectStreamsFromEmbeds(frProviders.frenchAnime, {
           langLabel: "VOSTFR",
           streamLang: "ja",
           serverId: "french-anime",
           provider: "French-Anime",
+          maxCandidates: frMaxCandidates,
         }),
         extractDirectStreamsFromEmbeds(frProviders.frMirror, {
           langLabel: "VOSTFR",
           streamLang: "ja",
           serverId: "fr-mirror",
           provider: "Multi-FR",
+          maxCandidates: frMaxCandidates,
         }),
       ]);
       for (const frSrc of [
@@ -1363,8 +1377,8 @@ export async function resolveAnimeStream(
     addEnBackupSource(enBackups.auroraBackup, 1);
     addEnBackupSource(enBackups.onyxBackup, 2);
 
-    // Movie cross-provider fallback (e.g. Dandadan: First Encounter or anime films absent from TV episode endpoints).
-    if (isMovieEntry && rawSources.length === 0) {
+    // Movie & download cross-provider fallback (e.g. Dandadan: First Encounter or anime series missing from anime endpoints).
+    if ((isMovieEntry || (data.forDownload && data.audio !== "dub")) && rawSources.length === 0) {
       const movieTitle =
         data.title ??
         ext?.enTitle ??
@@ -1373,12 +1387,12 @@ export async function resolveAnimeStream(
         data.romajiTitle ??
         null;
       const movieFallback = await resolveMediaStream({
-        mediaType: "movie",
+        mediaType: isMovieEntry ? "movie" : "tv",
         imdbId: ext?.imdbId ?? null,
         tmdbId: ext?.tmdbId ?? null,
         title: movieTitle,
-        season: 1,
-        episode: 1,
+        season: isMovieEntry ? 1 : (data.season ?? detectAnimeSeasonFromTitles(allTitles)),
+        episode: isMovieEntry ? 1 : data.episode,
         lang: data.lang,
         section: "anime",
       }).catch(() => null);

@@ -174,6 +174,7 @@ const StreamInputSchema = z.object({
   audio: z.enum(["sub", "dub"]).default("sub"),
   lang: z.enum(["en", "fr"]).default("en"),
   isMovie: z.boolean().optional(),
+  forDownload: z.boolean().optional(),
   title: z.string().max(300).nullable().optional(),
   englishTitle: z.string().max(300).nullable().optional(),
   romajiTitle: z.string().max(300).nullable().optional(),

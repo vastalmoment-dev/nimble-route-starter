@@ -1468,23 +1468,33 @@ async function verifyDirectMediaUrl(
   origin: string,
 ): Promise<{ ok: boolean; isMp4: boolean }> {
   const isMp4 = /\.mp4(\?|$)/i.test(rawUrl);
+  const headers: Record<string, string> = {
+    "User-Agent": BROWSER_UA,
+    Referer: referer,
+    Origin: origin,
+    Accept: "*/*",
+  };
   try {
-    const check = await fetch(rawUrl, {
+    let check = await fetch(rawUrl, {
       method: isMp4 ? "HEAD" : "GET",
-      headers: {
-        "User-Agent": BROWSER_UA,
-        Referer: referer,
-        Origin: origin,
-        Accept: "*/*",
-      },
+      headers,
       redirect: "follow",
       signal: AbortSignal.timeout(3500),
     });
-    if (!check.ok) return { ok: false, isMp4 };
+    if (isMp4 && !check.ok) {
+      check = await fetch(rawUrl, {
+        method: "GET",
+        headers: { ...headers, Range: "bytes=0-1" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(3500),
+      });
+    }
+    if (!check.ok && check.status !== 206) return { ok: false, isMp4 };
     if (!isMp4) {
       const manifest = await check.text();
       if (!manifest.includes("#EXTM3U")) return { ok: false, isMp4 };
     } else {
+      void check.body?.cancel().catch(() => {});
       const ct = (check.headers.get("content-type") ?? "").toLowerCase();
       if (ct.includes("text/html")) return { ok: false, isMp4 };
     }
@@ -1494,36 +1504,67 @@ async function verifyDirectMediaUrl(
   }
 }
 
+function normalizeCandidateMediaUrl(raw: string | undefined, baseOrigin?: string): string | null {
+  if (!raw) return null;
+  let clean = raw
+    .trim()
+    .replace(/\\u002F/gi, "/")
+    .replace(/\\u0026/gi, "&")
+    .replace(/\\\//g, "/");
+  if (!clean) return null;
+  if (clean.startsWith("//")) clean = `https:${clean}`;
+  else if (clean.startsWith("/") && baseOrigin) clean = `${baseOrigin}${clean}`;
+  return /^https?:\/\//i.test(clean) ? clean : null;
+}
+
 function extractHostSpecificMediaCandidates(embedUrl: string, html: string): string[] {
   const out: string[] = [];
+  let origin = "";
+  try {
+    origin = new URL(embedUrl).origin;
+  } catch {
+    origin = "";
+  }
+  const push = (raw: string | undefined, customOrigin = origin) => {
+    const normalized = normalizeCandidateMediaUrl(raw, customOrigin);
+    if (normalized) out.push(normalized);
+  };
+
   if (/sibnet\.ru/i.test(embedUrl)) {
     const sib = /player\.src\(\[\{src:\s*["']([^"']+)["']/i.exec(html)?.[1];
-    if (sib) {
-      out.push(sib.startsWith("http") ? sib : `https://video.sibnet.ru${sib}`);
-    }
+    push(sib, "https://video.sibnet.ru");
   }
   if (/sendvid\.com/i.test(embedUrl)) {
-    const srcTag = /<source[^>]+src=["']([^"']+)["']/i.exec(html)?.[1];
-    const varSrc = /var\s+video_source\s*=\s*["']([^"']+)["']/i.exec(html)?.[1];
-    const ogSrc = /<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i.exec(
-      html,
-    )?.[1];
-    for (const c of [srcTag, varSrc, ogSrc]) {
-      if (c && /^https?:\/\//i.test(c)) out.push(c);
-    }
+    push(/<source[^>]+src=["']([^"']+)["']/i.exec(html)?.[1]);
+    push(/var\s+video_source\s*=\s*["']([^"']+)["']/i.exec(html)?.[1]);
+    push(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i.exec(html)?.[1]);
   }
-  if (/vidmoly\./i.test(embedUrl)) {
-    const fileMatch =
-      /sources:\s*\[\s*\{[^}]*file:\s*["']([^"']+)["']/i.exec(html)?.[1] ??
-      /file:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1] ??
-      /<source[^>]+src=["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1];
-    if (fileMatch && /^https?:\/\//i.test(fileMatch)) {
-      out.push(fileMatch);
-    }
+  if (
+    /vidmoly\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\./i.test(embedUrl)
+  ) {
+    push(/sources:\s*\[\s*\{[^}]*file:\s*["']([^"']+)["']/i.exec(html)?.[1]);
+    push(/file:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1]);
+    push(/<source[^>]+src=["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1]);
   }
+  if (/uqload\./i.test(embedUrl)) {
+    push(/sources:\s*\[\s*["']([^"']+\.mp4[^"']*)["']/i.exec(html)?.[1]);
+  }
+  if (/mp4upload\./i.test(embedUrl)) {
+    push(/player\.src\(\s*["']([^"']+\.mp4[^"']*)["']/i.exec(html)?.[1]);
+    push(/src:\s*["']([^"']+\.mp4[^"']*)["']/i.exec(html)?.[1]);
+  }
+  if (/ok\.ru/i.test(embedUrl)) {
+    push(/ondemandHls["']?\s*[:=]\s*["']([^"']+)["']/i.exec(html)?.[1]);
+  }
+  if (/ansembed\.net|iframedream\./i.test(embedUrl)) {
+    push(/file:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1]);
+    push(/<source[^>]+src=["']([^"']+)["']/i.exec(html)?.[1]);
+  }
+
   const genericMatches =
-    html.match(/https?:\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?/gi) ?? [];
-  out.push(...genericMatches);
+    html.match(/(?:https?:)?\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?/gi) ?? [];
+  for (const m of genericMatches) push(m);
+
   return [...new Set(out)];
 }
 
@@ -1535,15 +1576,17 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
     requestedAudio?: "sub" | "dub";
     serverId?: string;
     provider?: string;
+    maxCandidates?: number;
   },
 ): Promise<ExtractedDirectMedia> {
+  const limit = Math.max(1, opts?.maxCandidates ?? 8);
   const candidates = embeds
     .filter((e) =>
-      /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|iframedream\.|mp4upload\.|megaplay\.buzz|vidcore\.io|vidsrc\.su|vidnest\.fun|vidlink\.pro)/i.test(
+      /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|iframedream\.|mp4upload\.|megaplay\.buzz|vidcore\.io|vidsrc\.su|vidnest\.fun|vidlink\.pro|ok\.ru|myvi\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.)/i.test(
         e.url,
       ),
     )
-    .slice(0, 6);
+    .slice(0, limit);
 
   if (candidates.length === 0) return { sources: [], subtitles: [], upstreamUrls: [] };
 
@@ -1587,7 +1630,9 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
           ? "https://video.sibnet.ru/"
           : /sendvid\.com/i.test(fetchUrl)
             ? "https://sendvid.com/"
-            : `${origin}/`;
+            : /mp4upload\.com/i.test(fetchUrl)
+              ? "https://www.mp4upload.com/"
+              : `${origin}/`;
 
         const res = await fetch(fetchUrl, {
           headers: {
@@ -1599,16 +1644,43 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
           signal: AbortSignal.timeout(3500),
         });
         if (!res.ok) return;
-        const body = await res.text();
-        const matches = extractHostSpecificMediaCandidates(fetchUrl, body);
+        let body = await res.text();
+        let activeFetchUrl = fetchUrl;
+        let activeOrigin = origin;
+        let activeReferer = referer;
+        let matches = extractHostSpecificMediaCandidates(activeFetchUrl, body);
 
-        for (const rawUrl of matches.slice(0, 4)) {
-          const clean = rawUrl.replace(/\\u002F/g, "/").replace(/\\\//g, "/");
+        if (matches.length === 0 && /ansembed\.net|iframedream\./i.test(fetchUrl)) {
+          const nestedIframe = /<iframe[^>]+src=["']([^"']+)["']/i.exec(body)?.[1];
+          const nestedUrl = normalizeCandidateMediaUrl(nestedIframe, origin);
+          if (nestedUrl && nestedUrl !== fetchUrl) {
+            const nestedRes = await fetch(nestedUrl, {
+              headers: {
+                "User-Agent": BROWSER_UA,
+                Referer: `${origin}/`,
+                Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+              },
+              redirect: "follow",
+              signal: AbortSignal.timeout(3200),
+            }).catch(() => null);
+            if (nestedRes?.ok) {
+              body = await nestedRes.text();
+              activeFetchUrl = nestedUrl;
+              activeOrigin = new URL(nestedUrl).origin;
+              activeReferer = `${activeOrigin}/`;
+              matches = extractHostSpecificMediaCandidates(activeFetchUrl, body);
+            }
+          }
+        }
+
+        for (const clean of matches.slice(0, 4)) {
           if (seen.has(clean)) continue;
           seen.add(clean);
 
-          const mediaReferer = /sibnet\.ru/i.test(fetchUrl) ? fetchUrl : referer;
-          const verified = await verifyDirectMediaUrl(clean, mediaReferer, origin);
+          const mediaReferer = /sibnet\.ru|uqload\.|mp4upload\./i.test(activeFetchUrl)
+            ? activeFetchUrl
+            : activeReferer;
+          const verified = await verifyDirectMediaUrl(clean, mediaReferer, activeOrigin);
           if (!verified.ok) continue;
 
           const proxiedUrl = signMediaProxyUrl(clean, mediaReferer);
@@ -1635,7 +1707,13 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
 
 export async function extractDirectStreamsFromEmbeds(
   embeds: ProbeableEmbed[],
-  opts?: { langLabel?: string; streamLang?: string; serverId?: string; provider?: string },
+  opts?: {
+    langLabel?: string;
+    streamLang?: string;
+    serverId?: string;
+    provider?: string;
+    maxCandidates?: number;
+  },
 ): Promise<StreamSource[]> {
   const { sources } = await extractDirectStreamsAndSubsFromEmbeds(embeds, opts);
   return sources;

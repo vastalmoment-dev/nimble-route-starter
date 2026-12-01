@@ -2481,6 +2481,20 @@ export default function VideoPlayer({
                       </>
                     )}
                     <div className="my-1.5 h-px bg-foreground/10" />
+                    <MenuItem active={isLandscape} onClick={() => void toggleOrientation()}>
+                      <span className="flex items-center gap-2">
+                        <Smartphone
+                          className={cn(
+                            "size-3.5 transition-transform",
+                            isLandscape && "-rotate-90 text-cerulean",
+                          )}
+                        />
+                        <span>
+                          {isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
+                        </span>
+                      </span>
+                    </MenuItem>
+                    <div className="my-1.5 h-px bg-foreground/10" />
                     <MenuItem
                       active={shortcutsOpen}
                       onClick={() => {
@@ -2500,11 +2514,15 @@ export default function VideoPlayer({
                 testId="player-rotate-toggle"
                 label={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
                 ariaPressed={isLandscape}
+                wide
                 onClick={() => void toggleOrientation()}
               >
                 <Smartphone
                   className={cn("transition-transform", isLandscape && "-rotate-90 text-cerulean")}
                 />
+                <span className="whitespace-nowrap text-[11px] font-semibold leading-none sm:text-xs">
+                  {isLandscape ? t("player.portraitShort") : t("player.landscapeShort")}
+                </span>
               </CtrlButton>
               <CtrlButton
                 testId="player-fullscreen-toggle"
@@ -2529,6 +2547,7 @@ function CtrlButton({
   keyShortcuts,
   testId,
   ariaPressed,
+  wide,
   onClick,
   children,
 }: {
@@ -2537,6 +2556,7 @@ function CtrlButton({
   keyShortcuts?: string;
   testId?: string;
   ariaPressed?: boolean;
+  wide?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -2552,7 +2572,10 @@ function CtrlButton({
         if (e.detail > 0) e.currentTarget.blur();
         onClick();
       }}
-      className="flex min-h-[44px] min-w-[40px] shrink-0 items-center justify-center rounded-full transition hover:bg-foreground/15 [&_svg]:size-4 sm:size-11 sm:min-h-[44px] sm:min-w-[44px] sm:[&_svg]:size-5"
+      className={cn(
+        "flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-full transition hover:bg-foreground/15 [&_svg]:size-4 sm:min-h-[44px] sm:[&_svg]:size-5",
+        wide ? "px-2.5 sm:px-3" : "min-w-[40px] sm:size-11 sm:min-w-[44px]",
+      )}
     >
       {children}
     </button>

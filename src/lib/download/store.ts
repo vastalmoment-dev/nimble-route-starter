@@ -126,23 +126,26 @@ async function runDownload(req: DownloadRequest) {
               }
             : {}),
           ...(pref.subtitles?.length ? { subtitles: pref.subtitles } : {}),
-          sources: [
-            {
-              url: pref.url,
-              type: pref.type,
-              label: req.serverLabel ?? pref.provider ?? "Active Server",
-              ...(pref.headers ? { headers: pref.headers } : {}),
-              ...(pref.downloadUrl
-                ? {
-                    downloadUrl: pref.downloadUrl,
-                    downloadType: pref.downloadType ?? inferStreamType(pref.downloadUrl),
-                  }
-                : {}),
-              ...(pref.subtitles?.length ? { subtitles: pref.subtitles } : {}),
-            },
-          ],
+          sources:
+            pref.sources && pref.sources.length > 0
+              ? pref.sources
+              : [
+                  {
+                    url: pref.url,
+                    type: pref.type,
+                    label: req.serverLabel ?? pref.provider ?? "Active Server",
+                    ...(pref.headers ? { headers: pref.headers } : {}),
+                    ...(pref.downloadUrl
+                      ? {
+                          downloadUrl: pref.downloadUrl,
+                          downloadType: pref.downloadType ?? inferStreamType(pref.downloadUrl),
+                        }
+                      : {}),
+                    ...(pref.subtitles?.length ? { subtitles: pref.subtitles } : {}),
+                  },
+                ],
         }
-      : await resolveStream({ ...req, lang, isAnime });
+      : await resolveStream({ ...req, lang, isAnime, forDownload: true });
 
     if (pref?.url) {
       const backupStream = await resolveStream({
@@ -150,9 +153,12 @@ async function runDownload(req: DownloadRequest) {
         preferredStream: null,
         lang,
         isAnime,
+        forDownload: true,
       }).catch(() => null);
       if (backupStream) {
         const mergedSubs = stream.subtitles?.length ? stream.subtitles : backupStream.subtitles;
+        const existingUrls = new Set((stream.sources ?? []).map((src) => src.url));
+        existingUrls.add(pref.url);
         const extraSources = (
           backupStream.sources ?? [
             {
@@ -169,7 +175,7 @@ async function runDownload(req: DownloadRequest) {
                 : {}),
             },
           ]
-        ).filter((s) => s.url !== pref.url);
+        ).filter((s) => !existingUrls.has(s.url));
         stream = {
           ...stream,
           ...(mergedSubs?.length ? { subtitles: mergedSubs } : {}),
@@ -183,6 +189,21 @@ async function runDownload(req: DownloadRequest) {
     const filename = safeFilename(
       `${req.title}_${filePart}${isAnime ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
     );
+
+    const buildAniLastDirectProxyUrl = (candidateUrl: string): string | null => {
+      if (!/^\/api\/anilast\/(?:hls|stream)\?/i.test(candidateUrl)) return null;
+      try {
+        const parsed = new URL(candidateUrl, "http://localhost");
+        const target = parsed.searchParams.get("url");
+        if (!target || !/^https?:\/\//i.test(target)) return null;
+        const ref = parsed.searchParams.get("ref") ?? parsed.searchParams.get("referer");
+        const qs = new URLSearchParams({ url: target, filename });
+        if (ref && /^https?:\/\//i.test(ref)) qs.set("ref", ref);
+        return `/api/proxy-download?${qs.toString()}`;
+      } catch {
+        return null;
+      }
+    };
 
     const buildCandidates = (s: ResolvedStream, skipUrls?: Set<string>): ResolvedStream[] => {
       const list: ResolvedStream[] = [];
@@ -202,6 +223,17 @@ async function runDownload(req: DownloadRequest) {
           ...(headers ? { headers } : {}),
           ...(subtitles?.length ? { subtitles } : {}),
         });
+        const directProxyFallback = buildAniLastDirectProxyUrl(url);
+        if (directProxyFallback && !seen.has(directProxyFallback)) {
+          seen.add(directProxyFallback);
+          list.push({
+            ...s,
+            url: directProxyFallback,
+            type,
+            ...(headers ? { headers } : {}),
+            ...(subtitles?.length ? { subtitles } : {}),
+          });
+        }
       };
 
       if (s.downloadUrl) {
@@ -213,7 +245,17 @@ async function runDownload(req: DownloadRequest) {
         );
       }
       if (s.sources && s.sources.length > 0) {
-        for (const src of s.sources) {
+        // Keep the primary active server first, then prefer direct MP4 backup servers ahead of HLS backups.
+        const [firstSrc, ...restSrcs] = s.sources;
+        const orderedSrcs = [
+          firstSrc!,
+          ...restSrcs.sort((a, b) => {
+            const aMp4 = a.downloadUrl || a.type === "mp4" ? 1 : 0;
+            const bMp4 = b.downloadUrl || b.type === "mp4" ? 1 : 0;
+            return bMp4 - aMp4;
+          }),
+        ];
+        for (const src of orderedSrcs) {
           const candidateSubs = src.subtitles?.length ? src.subtitles : s.subtitles;
           const candidateHeaders = src.headers ?? s.headers;
           if (src.downloadUrl && src.downloadUrl !== src.url) {
@@ -274,6 +316,7 @@ async function runDownload(req: DownloadRequest) {
           preferredStream: null,
           lang,
           isAnime,
+          forDownload: true,
         });
         const freshCandidates = buildCandidates(freshStream, triedUrls);
         for (const candidate of freshCandidates) {

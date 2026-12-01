@@ -29,19 +29,38 @@ export interface MediaPlaylist {
   mediaSequence?: number;
 }
 
+function getRuntimeOrigin(): string {
+  const loc =
+    typeof globalThis !== "undefined"
+      ? (globalThis as { location?: { origin?: string } }).location
+      : undefined;
+  if (loc?.origin && /^https?:\/\//i.test(loc.origin)) {
+    return loc.origin;
+  }
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return window.location.origin;
+  }
+  return "http://127.0.0.1:3000";
+}
+
+function isLocalProxyPath(uri: string): boolean {
+  return /^\/api\/(?:media|anilast|proxy-download)(?:\/|\?|$)/i.test(uri);
+}
+
 const resolve = (uri: string, base: string) => {
+  const runtimeOrigin = getRuntimeOrigin();
+  if (isLocalProxyPath(uri)) {
+    return `${runtimeOrigin}${uri}`;
+  }
   if (uri.startsWith("/")) {
+    const baseIsLocalProxy = isLocalProxyPath(base);
     const origin =
-      typeof window !== "undefined" && window.location?.origin
-        ? window.location.origin
-        : /^https?:\/\//i.test(base)
-          ? new URL(base).origin
-          : "http://127.0.0.1:3000";
+      !baseIsLocalProxy && /^https?:\/\//i.test(base) ? new URL(base).origin : runtimeOrigin;
     return `${origin}${uri}`;
   }
   const absBase = /^https?:\/\//i.test(base)
     ? base
-    : `${typeof window !== "undefined" && window.location?.origin ? window.location.origin : "http://127.0.0.1:3000"}${base.startsWith("/") ? "" : "/"}${base}`;
+    : `${runtimeOrigin}${base.startsWith("/") ? "" : "/"}${base}`;
   return new URL(uri, absBase).toString();
 };
 
