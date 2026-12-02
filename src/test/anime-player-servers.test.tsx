@@ -275,9 +275,6 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
-      if (url.includes("/api/presence")) {
-        return new Response(JSON.stringify({ ok: true, count: 4 }), { status: 200 });
-      }
       return new Response("Not Found", { status: 404 });
     });
 
@@ -438,9 +435,6 @@ describe("Anime WatchPage Control Bar, Server Dropdown, 4 Language Tabs, and Aut
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
-      }
-      if (url.includes("/api/presence")) {
-        return new Response(JSON.stringify({ ok: true, count: 1 }), { status: 200 });
       }
       return new Response("Not Found", { status: 404 });
     });

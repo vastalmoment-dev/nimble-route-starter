@@ -399,9 +399,6 @@ describe("Mobile-friendly embed players and mobile settings drawer", () => {
           { status: 200 },
         );
       }
-      if (url.includes("/api/presence")) {
-        return new Response(JSON.stringify({ ok: true, count: 1 }), { status: 200 });
-      }
       return new Response(JSON.stringify({ ok: false, streamUrl: null }), { status: 200 });
     });
 

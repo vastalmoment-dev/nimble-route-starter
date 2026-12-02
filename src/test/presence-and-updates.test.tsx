@@ -12,85 +12,8 @@ import { EMBED_FAILOVER_TIMEOUT_MS } from "@/components/player/WatchPage";
 import { clearServerCatalogCache, handleCatalogApiRequest } from "@/lib/catalog/catalog-api";
 import { buildCartoonsCatalog, computeLiveSectionCatalog } from "@/lib/catalog/live-catalog";
 import { clearClientMemoryCache } from "@/lib/cache/client-cache";
-import {
-  clearPresenceStore,
-  getWatcherCount,
-  handlePresenceRequest,
-  leaveWatcher,
-  touchWatcher,
-} from "@/lib/presence/presence-store";
 import { buildAnimeEmbedFallbacks } from "@/lib/stream/anilast.functions";
 import { resolveAnimeStream } from "@/lib/stream/anilast.server";
-
-describe("Server-authoritative live watcher presence (/api/presence)", () => {
-  beforeEach(() => {
-    clearPresenceStore();
-  });
-
-  afterEach(() => {
-    clearPresenceStore();
-  });
-
-  it("tracks active viewers per showKey, deduplicates heartbeats, handles leave, and expires stale sessions", () => {
-    const t0 = 1_000_000;
-    expect(getWatcherCount("cinemeta:movie-tt15239678", t0)).toBe(0);
-
-    expect(touchWatcher("cinemeta:movie-tt15239678", "sess-1", t0)).toBe(1);
-    expect(touchWatcher("cinemeta:movie-tt15239678", "sess-1", t0 + 5_000)).toBe(1);
-    expect(touchWatcher("cinemeta:movie-tt15239678", "sess-2", t0 + 10_000)).toBe(2);
-    expect(touchWatcher("anilist:16498", "sess-3", t0 + 10_000)).toBe(1);
-
-    expect(leaveWatcher("cinemeta:movie-tt15239678", "sess-1", t0 + 11_000)).toBe(1);
-    // sess-2 expires after 45s TTL
-    expect(getWatcherCount("cinemeta:movie-tt15239678", t0 + 60_000)).toBe(0);
-  });
-
-  it("handles POST heartbeat, GET count, and DELETE leave with Cache-Control: no-store", async () => {
-    const postRes = await handlePresenceRequest(
-      new Request("http://localhost:3000/api/presence", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          showKey: "anilist:151807",
-          sessionId: "viewer-abc-1234",
-          action: "heartbeat",
-        }),
-      }),
-    );
-    expect(postRes?.status).toBe(200);
-    expect(postRes?.headers.get("cache-control")).toBe("no-store");
-    expect(await postRes?.json()).toEqual({
-      ok: true,
-      showKey: "anilist:151807",
-      count: 1,
-    });
-
-    const getRes = await handlePresenceRequest(
-      new Request("http://localhost:3000/api/presence?showKey=anilist%3A151807"),
-    );
-    expect(getRes?.status).toBe(200);
-    expect(await getRes?.json()).toEqual({
-      ok: true,
-      showKey: "anilist:151807",
-      count: 1,
-    });
-
-    const delRes = await handlePresenceRequest(
-      new Request(
-        "http://localhost:3000/api/presence?showKey=anilist%3A151807&sessionId=viewer-abc-1234",
-        {
-          method: "DELETE",
-        },
-      ),
-    );
-    expect(delRes?.status).toBe(200);
-    expect(await delRes?.json()).toEqual({
-      ok: true,
-      showKey: "anilist:151807",
-      count: 0,
-    });
-  });
-});
 
 describe("16-second primary server grace timeout", () => {
   beforeEach(() => {
@@ -312,12 +235,12 @@ describe("Miraculous English vs French catalog separation", () => {
   });
 });
 
-describe("WatchPage embed landscape expand + live watchers badge + Movie downloads + Banner/Popup cleanup", () => {
+describe("WatchPage embed landscape expand + Movie downloads + Banner/Popup cleanup", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("renders Expand landscape button on embed players and live viewer badge on WatchPage", async () => {
+  it("renders Expand landscape button on embed players without live viewer badge on WatchPage", async () => {
     const { RouterProvider, createMemoryHistory, createRouter } =
       await import("@tanstack/react-router");
     const { routeTree } = await import("@/routeTree.gen");
@@ -344,12 +267,6 @@ describe("WatchPage embed landscape expand + live watchers badge + Movie downloa
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";
-      if (url.includes("/api/presence")) {
-        return new Response(JSON.stringify({ ok: true, count: 14 }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
       if (url.includes("cinemeta")) {
         return new Response(
           JSON.stringify({
@@ -378,12 +295,9 @@ describe("WatchPage embed landscape expand + live watchers badge + Movie downloa
     await router.load();
     render(<RouterProvider router={router} />);
 
-    // Live watching count badge shows live count returned by server presence
-    const liveBadge = await screen.findByTestId("live-watching-count");
-    expect(liveBadge.textContent).toContain("14 watching now");
-
-    // Embed container exposes Expand landscape fullscreen button + rotates to landscape
+    // Embed container exposes Expand landscape fullscreen button + rotates to landscape, without live viewer badge
     const embedContainer = await screen.findByTestId("embed-player-container");
+    expect(screen.queryByTestId("live-watching-count")).toBeNull();
     const reqFsMock = vi.fn().mockImplementation(async () => {
       fsEl = embedContainer;
       document.dispatchEvent(new Event("fullscreenchange"));

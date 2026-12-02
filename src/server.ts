@@ -4,7 +4,6 @@ import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { handleCatalogApiRequest } from "./lib/catalog/catalog-api";
 import { handleMangaProxyRequest } from "./lib/manga/manga-proxy";
-import { handlePresenceRequest } from "./lib/presence/presence-store";
 import { handleAniLastProxyRequest } from "./lib/stream/anilast-proxy";
 import { handleMediaProxyRequest } from "./lib/stream/media-proxy";
 
@@ -114,8 +113,6 @@ export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     syncRuntimeEnv(env);
     try {
-      const presenceResponse = await handlePresenceRequest(request);
-      if (presenceResponse) return presenceResponse;
       const catalogResponse = await handleCatalogApiRequest(request);
       if (catalogResponse) return catalogResponse;
       const proxiedAnime = await handleAniLastProxyRequest(request);

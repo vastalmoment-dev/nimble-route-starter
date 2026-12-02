@@ -238,9 +238,6 @@ describe("Anime download failover, Web Worker origin resolution, and player Land
             { status: 200, headers: { "content-type": "application/json" } },
           );
         }
-        if (url.includes("/api/presence")) {
-          return new Response(JSON.stringify({ ok: true, count: 3 }), { status: 200 });
-        }
         return new Response("Not Found", { status: 404 });
       });
 

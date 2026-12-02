@@ -6,12 +6,6 @@ import { WatchlistPage } from "@/components/media/WatchlistPage";
 import { downloadStream } from "@/lib/download/downloader";
 import { embedSubtitlesInMp4 } from "@/lib/download/mp4-subs";
 import { downloads } from "@/lib/download/store";
-import {
-  clearPresenceStore,
-  getWatcherCount,
-  leaveWatcher,
-  touchWatcher,
-} from "@/lib/presence/presence-store";
 import { resolveAnimeStream } from "@/lib/stream/anilast.server";
 import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "@/lib/stream/animotvslash";
 import { convertSubtitleToVtt } from "@/lib/stream/media-proxy";
@@ -410,57 +404,25 @@ describe("Minimizable Downloads corner tab + Dedicated /watchlist?tab=downloads 
   });
 });
 
-describe("Per-video accurate live viewers, monotonic seq anti-race, and Dub auto-subtitles in WatchPage", () => {
+describe("Dub auto-subtitles in WatchPage without live viewer counter", () => {
   beforeEach(() => {
-    clearPresenceStore();
     window.localStorage.clear();
   });
 
   afterEach(() => {
-    clearPresenceStore();
     vi.restoreAllMocks();
   });
 
-  it("ignores stale leave beacons with lower monotonic seq after a newer mount heartbeat", () => {
-    const t0 = 10_000;
-    expect(touchWatcher("anilist:97940:ep1", "tab-a", t0, 30_000, 1)).toBe(1);
-    expect(touchWatcher("anilist:97940:ep1", "tab-a", t0 + 10, 30_000, 2)).toBe(1);
-    // Delayed leave from seq=1 must NOT drop seq=2 active viewer
-    expect(leaveWatcher("anilist:97940:ep1", "tab-a", t0 + 20, 1)).toBe(1);
-    expect(getWatcherCount("anilist:97940:ep1", t0 + 30)).toBe(1);
-    // Genuine leave from seq=2 removes the session
-    expect(leaveWatcher("anilist:97940:ep1", "tab-a", t0 + 40, 2)).toBe(0);
-  });
-
-  it("scopes live watcher heartbeats strictly to each anime episode and enables subtitles on Dub", async () => {
+  it("enables subtitles on Dub playback without rendering live watcher badge", async () => {
     const { RouterProvider, createMemoryHistory, createRouter } =
       await import("@tanstack/react-router");
     const { routeTree } = await import("@/routeTree.gen");
 
-    const presenceRoomsJoined: string[] = [];
     vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(() => Promise.resolve());
     vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
 
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = requestUrl(input);
-      if (url.includes("/api/presence")) {
-        const rawBody =
-          typeof init?.body === "string"
-            ? init.body
-            : input instanceof Request
-              ? await input.clone().text()
-              : "";
-        if (rawBody) {
-          const parsed = JSON.parse(rawBody) as { showKey?: string; action?: string };
-          if (parsed.action === "heartbeat" && parsed.showKey) {
-            presenceRoomsJoined.push(parsed.showKey);
-          }
-        }
-        return new Response(JSON.stringify({ ok: true, count: 3 }), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        });
-      }
       if (url.includes("graphql.anilist.co")) {
         return new Response(
           JSON.stringify({
@@ -522,16 +484,11 @@ describe("Per-video accurate live viewers, monotonic seq anti-race, and Dub auto
 
     render(<RouterProvider router={router} />);
 
-    // Live presence room reflects the exact episode, never a whole-series bucket
-    await waitFor(() => {
-      expect(presenceRoomsJoined).toContain("anilist:97940:ep2");
-    });
-    expect(presenceRoomsJoined).not.toContain("anilist:97940");
-
-    // Dub playback renders VideoPlayer with auto-subtitles enabled
+    // Dub playback renders VideoPlayer with auto-subtitles enabled and no live watcher counter
     await waitFor(() => {
       const tracks = document.querySelectorAll("track");
       expect(tracks.length).toBeGreaterThanOrEqual(1);
     });
+    expect(screen.queryByTestId("live-watching-count")).toBeNull();
   });
 });

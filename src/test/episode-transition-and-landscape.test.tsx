@@ -290,9 +290,6 @@ describe("Next episode 0:00 start, compact Auto Next button, persistent Landscap
           { status: 200, headers: { "content-type": "application/json" } },
         );
       }
-      if (url.includes("/api/presence")) {
-        return new Response(JSON.stringify({ ok: true, count: 1 }), { status: 200 });
-      }
       return new Response("Not Found", { status: 404 });
     });
 
@@ -464,9 +461,6 @@ describe("Next episode 0:00 start, compact Auto Next button, persistent Landscap
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = requestUrl(input);
-      if (url.includes("/api/presence")) {
-        return new Response(JSON.stringify({ ok: true, count: 1 }), { status: 200 });
-      }
       if (url.includes("graphql.anilist.co")) {
         return new Response(
           JSON.stringify({

@@ -20,7 +20,6 @@ import {
   Smartphone,
   Square,
   Subtitles,
-  Users,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -51,7 +50,6 @@ import {
   usePersistedLandscape,
 } from "@/lib/player/fullscreen";
 import { playbackProgress, useShowProgress } from "@/lib/player/progress";
-import { useLiveWatchers } from "@/lib/presence/use-live-watchers";
 import {
   buildAnimeEmbedFallbacks,
   getAniLastAnimeStream,
@@ -79,25 +77,6 @@ const LazyVideoPlayer = lazy(() => import("@/components/player/VideoPlayer"));
 export const EMBED_FAILOVER_TIMEOUT_MS = 16_000;
 
 const DISCORD_URL = "https://discord.gg/uKtF6Efs2";
-
-function LiveWatchingBadge({ count }: { count: number | null }) {
-  const { t } = useT();
-  if (!count || count <= 0) return null;
-  const template = count === 1 ? t("watch.watchingNow") : t("watch.watchingNowPlural");
-  const label = template.replace("{count}", String(count));
-  return (
-    <span
-      data-testid="live-watching-count"
-      aria-live="polite"
-      title={t("watch.watchingVideoTooltip")}
-      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-emerald-400/30 bg-scrim/80 px-3 py-1 text-xs font-semibold tabular-nums text-foreground backdrop-blur-md"
-    >
-      <span className="size-2 animate-pulse rounded-full bg-emerald-400" aria-hidden="true" />
-      <Users className="size-3.5 text-emerald-400" aria-hidden="true" />
-      <span>{label}</span>
-    </span>
-  );
-}
 
 function EmbedPlayerFrame({
   src,
@@ -956,52 +935,6 @@ export function WatchPage({
 
   const rawTvmaze = source === "tvmaze" && /^\d{1,10}$/.test(id) ? id : null;
 
-  const videoRoomKey = useMemo(() => {
-    if (offlineId) return null;
-    if (useAnimePipeline && !streamUrl) {
-      if ((source !== "anilist" && bridgedAnilist.isPending) || waitingForSeasonTarget) {
-        return null;
-      }
-      if (targetAnilistId) {
-        return `anilist:${targetAnilistId}:ep${animeEpNumber}`.slice(0, 140);
-      }
-      return `${source}:${id}:ep${ep}`.slice(0, 140);
-    }
-    const waitingMediaType =
-      detail.isLoading &&
-      !effectiveDetailItem &&
-      !rawImdb &&
-      !rawTmdb &&
-      source !== "tvmaze" &&
-      !id.startsWith("movie-") &&
-      !id.startsWith("series-") &&
-      !id.startsWith("tv-");
-    if (waitingMediaType) return null;
-    const base = rawImdb ? `imdb:${rawImdb}` : rawTmdb ? `tmdb:${rawTmdb}` : `${source}:${id}`;
-    return (inferredMediaType === "movie" ? `${base}:movie` : `${base}:s${season}:e${ep}`).slice(
-      0,
-      140,
-    );
-  }, [
-    offlineId,
-    useAnimePipeline,
-    streamUrl,
-    source,
-    id,
-    bridgedAnilist.isPending,
-    waitingForSeasonTarget,
-    targetAnilistId,
-    animeEpNumber,
-    ep,
-    detail.isLoading,
-    effectiveDetailItem,
-    rawImdb,
-    rawTmdb,
-    inferredMediaType,
-    season,
-  ]);
-  const liveWatchers = useLiveWatchers(videoRoomKey);
-
   const mediaStream = useQuery({
     queryKey: [
       "media-stream",
@@ -1354,15 +1287,12 @@ export function WatchPage({
               persistLandscapeScope: "watch",
               preferredAudioLang: lang,
               topRight: (
-                <>
-                  <LiveWatchingBadge count={liveWatchers} />
-                  <DownloadButton
-                    item={directDownloadItem}
-                    season={inferredMediaType === "movie" ? 1 : season}
-                    episode={inferredMediaType === "movie" ? 1 : ep}
-                    className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
-                  />
-                </>
+                <DownloadButton
+                  item={directDownloadItem}
+                  season={inferredMediaType === "movie" ? 1 : season}
+                  episode={inferredMediaType === "movie" ? 1 : ep}
+                  className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
+                />
               ),
             }}
             callbacks={{
@@ -2127,7 +2057,6 @@ export function WatchPage({
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2">
-            <LiveWatchingBadge count={liveWatchers} />
             <LanguageToggle compact />
             <div className="flex shrink-0 items-center gap-1">
               <Button
@@ -2759,7 +2688,6 @@ export function WatchPage({
 
     const mediaControls = (
       <>
-        <LiveWatchingBadge count={liveWatchers} />
         {mediaServerSwitcher}
         <LanguageToggle compact />
         {!isMovie && (
@@ -3156,7 +3084,6 @@ export function WatchPage({
             <p className="text-xs text-muted-foreground">{t("watch.nowPlaying")}</p>
           </div>
         </div>
-        <LiveWatchingBadge count={liveWatchers} />
       </div>
       <div className="flex min-h-[280px] flex-1 items-center justify-center px-2 pb-4 sm:min-h-0 sm:px-4 sm:pb-6">
         {detail.isLoading ? (

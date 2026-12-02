@@ -290,9 +290,6 @@ const EN = {
   "watch.dubPendingNotice":
     "English Dub may not be released for this episode yet — switch to SUB or try another server:",
   "watch.dubEnFrSubs": "DUB EN · FR Subs (VF unavailable)",
-  "watch.watchingNow": "{count} watching now",
-  "watch.watchingNowPlural": "{count} watching now",
-  "watch.watchingVideoTooltip": "Viewers currently watching this exact video (including you)",
   "watch.expandLandscape": "Expand landscape",
   "watch.offlineBadge": "Playing Offline",
   "watch.offlineUnavailable": "This offline copy is no longer stored on this device.",
@@ -797,10 +794,6 @@ const FR: Record<TranslationKey, string> = {
   "watch.dubPendingNotice":
     "La VF n'est peut-être pas encore sortie pour cet épisode — passez en VOSTFR (SUB) ou essayez un autre serveur :",
   "watch.dubEnFrSubs": "DUB EN · ST FR (VF indisponible)",
-  "watch.watchingNow": "{count} spectateur en ligne",
-  "watch.watchingNowPlural": "{count} spectateurs en ligne",
-  "watch.watchingVideoTooltip":
-    "Spectateurs regardant cette vidéo exacte en ce moment (vous inclus)",
   "watch.expandLandscape": "Agrandir en paysage",
   "watch.offlineBadge": "Lecture hors ligne",
   "watch.offlineUnavailable": "Cette copie hors ligne n'est plus stockée sur cet appareil.",
