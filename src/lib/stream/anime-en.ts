@@ -87,6 +87,32 @@ export function buildUniqueTitleQueries(titles: (string | null | undefined)[]): 
   return out;
 }
 
+const EN_TITLE_STOP_WORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "of",
+  "in",
+  "on",
+  "to",
+  "for",
+  "and",
+  "or",
+  "by",
+  "at",
+  "no",
+  "wa",
+  "ga",
+  "ni",
+  "wo",
+  "de",
+  "la",
+  "le",
+  "les",
+  "du",
+  "des",
+]);
+
 function scoreTitleMatch(
   candidateTitles: (string | null | undefined)[],
   queries: string[],
@@ -103,11 +129,15 @@ function scoreTitleMatch(
       if (normCand === normQ) return 1000;
       const qFlat = normQ.replace(/\s+/g, "");
       if (cFlat === qFlat && cFlat.length >= 3) return 950;
-      const qWords = normQ.split(" ").filter((w) => w.length > 1);
-      const cWords = normCand.split(" ").filter((w) => w.length > 1);
-      if (qWords.length === 0 || cWords.length === 0) continue;
+      const rawQWords = normQ.split(" ").filter((w) => w.length > 1);
+      const rawCWords = normCand.split(" ").filter((w) => w.length > 1);
+      if (rawQWords.length === 0 || rawCWords.length === 0) continue;
+      const qMeaningful = rawQWords.filter((w) => !EN_TITLE_STOP_WORDS.has(w));
+      const cMeaningful = rawCWords.filter((w) => !EN_TITLE_STOP_WORDS.has(w));
+      const qWords = qMeaningful.length > 0 ? qMeaningful : rawQWords;
+      const cWords = cMeaningful.length > 0 ? cMeaningful : rawCWords;
       const matches = qWords.filter((w) => cWords.includes(w)).length;
-      const ratio = matches / Math.max(qWords.length, cWords.length);
+      if (matches === 0) continue;
       const flatBonus =
         cFlat.length >= 4 &&
         qFlat.length >= 4 &&
@@ -115,7 +145,12 @@ function scoreTitleMatch(
         Math.min(cFlat.length, qFlat.length) / Math.max(cFlat.length, qFlat.length) >= 0.7
           ? 400
           : 0;
-      const prefixBonus = normCand.startsWith(normQ) || normQ.startsWith(normCand) ? 120 : 0;
+      if (qWords.length >= 2 && cWords.length >= 2 && matches < 2 && flatBonus === 0) {
+        continue;
+      }
+      const ratio = matches / Math.max(qWords.length, cWords.length);
+      const prefixBonus =
+        (normCand.startsWith(normQ) || normQ.startsWith(normCand)) && ratio >= 0.45 ? 120 : 0;
       const spinOffPenalty =
         /\b(chuugakkou|junior high|sd|chibi|recap|special|spin)\b/i.test(normCand) &&
         !/\b(chuugakkou|junior high|sd|chibi)\b/i.test(normQ)

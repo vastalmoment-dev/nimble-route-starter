@@ -19,6 +19,7 @@ import { PlaybackProvider } from "../components/player/PlaybackContext";
 import { WatchNavigationProvider } from "../components/player/WatchNavigation";
 import { Toaster } from "../components/ui/sonner";
 import { LanguageProvider, useT } from "../lib/i18n";
+import { downloads } from "../lib/download/store";
 
 import { ChristmasTheme } from "../components/holiday/ChristmasTheme";
 
@@ -145,6 +146,10 @@ function RootComponent() {
   // The player owns the whole screen; every other page sits inside the app shell.
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const isPlayer = pathname.startsWith("/watch/");
+
+  useEffect(() => {
+    void downloads.hydrate();
+  }, []);
 
   return (
     <QueryClientProvider client={queryClient}>

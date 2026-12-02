@@ -202,6 +202,23 @@ export const playbackProgress = {
     return readLastMapCached();
   },
 
+  getContinueEntry(source: Source | string, id: string): ContinueWatchingEntry | null {
+    const targetKey = showKey(source, id);
+    return readContinueList().find((e) => showKey(e.item.source, e.item.id) === targetKey) ?? null;
+  },
+
+  resetEpisode(source: Source | string, id: string, season = 1, episode = 1) {
+    if (typeof window === "undefined") return;
+    const epKey = episodeProgressKey(source, id, season, episode);
+    const map = readMap<PlaybackProgressEntry>(PROGRESS_KEY);
+    if (epKey in map) {
+      delete map[epKey];
+      writeMap(PROGRESS_KEY, map);
+      progressCacheRaw = null;
+      emit();
+    }
+  },
+
   get(source: Source | string, id: string, season = 1, episode = 1): PlaybackProgressEntry | null {
     const map = readMap<PlaybackProgressEntry>(PROGRESS_KEY);
     const entry = map[episodeProgressKey(source, id, season, episode)];
@@ -220,6 +237,7 @@ export const playbackProgress = {
     duration?: number | undefined;
     audio?: AudioOption | undefined;
     item?: MediaItem | undefined;
+    suppressLastWatched?: boolean | undefined;
   }) {
     const season = params.season ?? 1;
     const episode = params.episode ?? 1;
@@ -251,40 +269,42 @@ export const playbackProgress = {
     writeMap(PROGRESS_KEY, map);
     progressCacheRaw = null;
 
-    const lastMap = readMap<LastWatchedEntry>(LAST_WATCHED_KEY);
-    lastMap[showKey(params.source, params.id)] = {
-      season,
-      episode,
-      ...(params.audio ? { audio: params.audio } : {}),
-      updatedAt: now,
-    };
-    writeMap(LAST_WATCHED_KEY, lastMap);
-    lastCacheRaw = null;
+    if (!params.suppressLastWatched) {
+      const lastMap = readMap<LastWatchedEntry>(LAST_WATCHED_KEY);
+      lastMap[showKey(params.source, params.id)] = {
+        season,
+        episode,
+        ...(params.audio ? { audio: params.audio } : {}),
+        updatedAt: now,
+      };
+      writeMap(LAST_WATCHED_KEY, lastMap);
+      lastCacheRaw = null;
 
-    if (params.item?.id && params.item.source && params.item.title) {
-      const targetKey = showKey(params.source, params.id);
-      const currentList = readContinueList().filter(
-        (e) => showKey(e.item.source, e.item.id) !== targetKey,
-      );
-      const isFinishedMovie =
-        params.item.mediaType === "movie" &&
-        effectiveDuration > 30 &&
-        effectiveTime / effectiveDuration >= 0.97;
-      if (!isFinishedMovie) {
-        currentList.unshift({
-          item: {
-            ...params.item,
-            key: params.item.key || targetKey,
-          },
-          season,
-          episode,
-          currentTime: effectiveTime,
-          duration: effectiveDuration,
-          ...(params.audio ? { audio: params.audio } : {}),
-          updatedAt: now,
-        });
+      if (params.item?.id && params.item.source && params.item.title) {
+        const targetKey = showKey(params.source, params.id);
+        const currentList = readContinueList().filter(
+          (e) => showKey(e.item.source, e.item.id) !== targetKey,
+        );
+        const isFinishedMovie =
+          params.item.mediaType === "movie" &&
+          effectiveDuration > 30 &&
+          effectiveTime / effectiveDuration >= 0.97;
+        if (!isFinishedMovie) {
+          currentList.unshift({
+            item: {
+              ...params.item,
+              key: params.item.key || targetKey,
+            },
+            season,
+            episode,
+            currentTime: effectiveTime,
+            duration: effectiveDuration,
+            ...(params.audio ? { audio: params.audio } : {}),
+            updatedAt: now,
+          });
+        }
+        writeContinueList(currentList);
       }
-      writeContinueList(currentList);
     }
 
     emit();

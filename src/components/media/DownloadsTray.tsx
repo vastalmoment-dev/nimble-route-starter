@@ -8,6 +8,7 @@ import {
   HardDrive,
   Loader2,
   Minus,
+  RefreshCw,
   X,
   XCircle,
 } from "lucide-react";
@@ -176,6 +177,17 @@ export function DownloadsTray() {
                     {job.status === "error" && job.error}
                   </p>
                 </div>
+                {(job.status === "error" || job.status === "cancelled") && (
+                  <button
+                    type="button"
+                    aria-label={t("watchlist.downloadsRetry")}
+                    title={t("watchlist.downloadsRetry")}
+                    className="rounded-full p-1 text-cerulean hover:bg-accent"
+                    onClick={() => downloads.retry(job.id)}
+                  >
+                    <RefreshCw className="size-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   aria-label={active ? t("downloads.cancelAria") : t("downloads.dismissAria")}

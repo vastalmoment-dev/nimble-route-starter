@@ -106,7 +106,14 @@ export function inferSectionFromMeta(m: CinemetaMeta): SectionId {
 
   if (genres.includes("animation")) {
     const isJapaneseOnly =
-      country === "japan" || (country.includes("japan") && !country.includes("united states"));
+      country === "japan" ||
+      (country.includes("japan") && !country.includes("united states")) ||
+      ((lang === "ja" ||
+        lang === "jp" ||
+        lang === "jpn" ||
+        lang.includes("japanese") ||
+        lang.includes("japonais")) &&
+        !country.includes("united states"));
     if (
       isJapaneseOnly &&
       !/ninja turtles|boss baby|bad guys|spider-man|transformers/i.test(m.name)

@@ -310,12 +310,20 @@ export async function resolveAnimoTvSlashOrgMirrors(params: {
     for (const h of hits) {
       const url = h[1]!;
       const normTitle = normalizeTitle(h[2] ?? "");
-      let score =
-        normTitle === normQuery
-          ? 100
-          : normTitle.includes(normQuery) || normQuery.includes(normTitle)
-            ? 60
-            : 10;
+      if (!normTitle) continue;
+      let score = 0;
+      if (normTitle === normQuery) {
+        score = 100;
+      } else if (normQuery.length >= 4 && normTitle.includes(normQuery)) {
+        score = 70;
+      } else if (
+        normTitle.length >= 4 &&
+        normQuery.includes(normTitle) &&
+        normTitle.length / normQuery.length >= 0.55
+      ) {
+        score = 60;
+      }
+      if (score < 50) continue;
       const isMovieHit = /\b(movie|film)\b/i.test(`${h[2] ?? ""} ${url}`);
       if (params.isMovie && isMovieHit) score += 25;
       if (!params.isMovie && isMovieHit) score -= 40;
@@ -324,7 +332,7 @@ export async function resolveAnimoTvSlashOrgMirrors(params: {
         bestUrl = url.replace(/\/+$/, "");
       }
     }
-    if (!bestUrl) return [];
+    if (!bestUrl || bestScore < 50) return [];
 
     const slug = bestUrl.split("/anime/")[1]?.replace(/\/+$/, "");
     if (!slug) return [];

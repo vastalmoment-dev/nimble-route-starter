@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 
 export type FullscreenDocument = Document & {
   webkitFullscreenElement?: Element | null;
@@ -125,15 +132,140 @@ function detectCurrentlyLandscape(): boolean {
   return window.innerWidth >= window.innerHeight;
 }
 
+export interface PersistedLandscapeState {
+  manualOrientation: PlayerOrientationMode;
+  pseudoFullscreen: boolean;
+  cssLandscapeForced: boolean;
+}
+
+const DEFAULT_PERSISTED_LANDSCAPE: PersistedLandscapeState = Object.freeze({
+  manualOrientation: "auto",
+  pseudoFullscreen: false,
+  cssLandscapeForced: false,
+});
+
+const persistedLandscapeStore = new Map<string, PersistedLandscapeState>();
+const persistedLandscapeListeners = new Set<() => void>();
+
+function notifyPersistedLandscapeListeners(): void {
+  for (const listener of persistedLandscapeListeners) {
+    listener();
+  }
+}
+
+export function getPersistedLandscapeState(scope?: string | null): PersistedLandscapeState {
+  if (!scope) return DEFAULT_PERSISTED_LANDSCAPE;
+  return persistedLandscapeStore.get(scope) ?? DEFAULT_PERSISTED_LANDSCAPE;
+}
+
+export function setPersistedLandscapeState(
+  scope: string | null | undefined,
+  next: PersistedLandscapeState,
+): void {
+  if (!scope) return;
+  const prev = persistedLandscapeStore.get(scope);
+  if (
+    prev &&
+    prev.manualOrientation === next.manualOrientation &&
+    prev.pseudoFullscreen === next.pseudoFullscreen &&
+    prev.cssLandscapeForced === next.cssLandscapeForced
+  ) {
+    return;
+  }
+  if (next.manualOrientation === "auto" && !next.pseudoFullscreen && !next.cssLandscapeForced) {
+    persistedLandscapeStore.delete(scope);
+  } else {
+    persistedLandscapeStore.set(scope, { ...next });
+  }
+  notifyPersistedLandscapeListeners();
+}
+
+export function clearPersistedLandscape(scope?: string | null): void {
+  if (!scope) return;
+  if (!persistedLandscapeStore.has(scope)) return;
+  persistedLandscapeStore.delete(scope);
+  notifyPersistedLandscapeListeners();
+}
+
+export function usePersistedLandscape(scope?: string | null): PersistedLandscapeState {
+  const subscribe = useCallback((listener: () => void) => {
+    persistedLandscapeListeners.add(listener);
+    return () => {
+      persistedLandscapeListeners.delete(listener);
+    };
+  }, []);
+
+  return useSyncExternalStore(
+    subscribe,
+    () => getPersistedLandscapeState(scope),
+    () => DEFAULT_PERSISTED_LANDSCAPE,
+  );
+}
+
 export function useLandscapeFullscreen(
   containerRef: RefObject<HTMLElement | null>,
   videoRef?: RefObject<HTMLVideoElement | null>,
+  options?: { persistScope?: string | null | undefined },
 ) {
+  const persistScope = options?.persistScope ?? null;
+  const initialPersisted = getPersistedLandscapeState(persistScope);
+
   const [nativeFullscreen, setNativeFullscreen] = useState(false);
-  const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
-  const [manualOrientation, setManualOrientation] = useState<PlayerOrientationMode>("auto");
-  const [cssLandscapeForced, setCssLandscapeForced] = useState(false);
-  const [isScreenLandscape, setIsScreenLandscape] = useState<boolean>(detectCurrentlyLandscape);
+  const [pseudoFullscreen, setPseudoFullscreen] = useState<boolean>(
+    initialPersisted.pseudoFullscreen,
+  );
+  const [manualOrientation, setManualOrientation] = useState<PlayerOrientationMode>(
+    initialPersisted.manualOrientation,
+  );
+  const [cssLandscapeForced, setCssLandscapeForced] = useState<boolean>(
+    initialPersisted.cssLandscapeForced,
+  );
+  const [isScreenLandscape, setIsScreenLandscape] = useState<boolean>(
+    () => initialPersisted.manualOrientation === "landscape" || detectCurrentlyLandscape(),
+  );
+
+  const unmountingRef = useRef(false);
+  const manualOrientationRef = useRef(manualOrientation);
+  manualOrientationRef.current = manualOrientation;
+  const pseudoFullscreenRef = useRef(pseudoFullscreen);
+  pseudoFullscreenRef.current = pseudoFullscreen;
+  const cssLandscapeForcedRef = useRef(cssLandscapeForced);
+  cssLandscapeForcedRef.current = cssLandscapeForced;
+
+  useEffect(() => {
+    unmountingRef.current = false;
+    return () => {
+      unmountingRef.current = true;
+    };
+  }, []);
+
+  // Re-apply persisted landscape lock/layout whenever a new player mounts inside the same watch scope.
+  useEffect(() => {
+    if (!persistScope) return;
+    const saved = getPersistedLandscapeState(persistScope);
+    if (saved.manualOrientation === "landscape") {
+      setManualOrientation("landscape");
+      const currentlyWide = detectCurrentlyLandscape();
+      if (saved.pseudoFullscreen) {
+        setPseudoFullscreen(true);
+      }
+      if (saved.cssLandscapeForced && !currentlyWide) {
+        setCssLandscapeForced(true);
+      } else if (!saved.pseudoFullscreen && !getFullscreenElement()) {
+        setPseudoFullscreen(true);
+      }
+      void lockScreenOrientation("landscape").then((locked) => {
+        if (!unmountingRef.current && !locked && !detectCurrentlyLandscape()) {
+          setCssLandscapeForced(true);
+          setPersistedLandscapeState(persistScope, {
+            manualOrientation: "landscape",
+            pseudoFullscreen: true,
+            cssLandscapeForced: true,
+          });
+        }
+      });
+    }
+  }, [persistScope]);
 
   const fullscreen = nativeFullscreen || pseudoFullscreen;
   const mobileViewport = isMobileDeviceViewport();
@@ -146,11 +278,20 @@ export function useLandscapeFullscreen(
       ? manualOrientation !== "portrait" && isScreenLandscape
       : fullscreen);
 
+  const syncPersisted = useCallback(
+    (next: PersistedLandscapeState) => {
+      if (!persistScope) return;
+      setPersistedLandscapeState(persistScope, next);
+    },
+    [persistScope],
+  );
+
   const toggleFullscreen = useCallback(async () => {
     if (getFullscreenElement()) {
       setPseudoFullscreen(false);
       setCssLandscapeForced(false);
       setManualOrientation("auto");
+      syncPersisted(DEFAULT_PERSISTED_LANDSCAPE);
       await exitLandscapeFullscreen();
       return;
     }
@@ -158,6 +299,7 @@ export function useLandscapeFullscreen(
       setPseudoFullscreen(false);
       setCssLandscapeForced(false);
       setManualOrientation("auto");
+      syncPersisted(DEFAULT_PERSISTED_LANDSCAPE);
       unlockScreenOrientation();
       return;
     }
@@ -166,30 +308,43 @@ export function useLandscapeFullscreen(
       setPseudoFullscreen(true);
       await lockLandscapeScreenOrientation();
     }
-  }, [containerRef, pseudoFullscreen, videoRef]);
+    setManualOrientation("landscape");
+    syncPersisted({
+      manualOrientation: "landscape",
+      pseudoFullscreen: !entered,
+      cssLandscapeForced: false,
+    });
+  }, [containerRef, pseudoFullscreen, syncPersisted, videoRef]);
 
   const toggleOrientation = useCallback(async (): Promise<"landscape" | "portrait"> => {
     const nextTarget: "landscape" | "portrait" = effectiveLandscape ? "portrait" : "landscape";
     setManualOrientation(nextTarget);
 
     if (nextTarget === "landscape") {
+      let nextPseudo = pseudoFullscreen;
       // Request fullscreen on container if not active so native orientation.lock can succeed on mobile browsers.
       if (!getFullscreenElement() && !pseudoFullscreen && containerRef.current) {
         const entered = await enterLandscapeFullscreen(containerRef.current, videoRef?.current);
-        if (!entered) setPseudoFullscreen(true);
+        if (!entered) {
+          nextPseudo = true;
+          setPseudoFullscreen(true);
+        }
       }
       const locked = await lockScreenOrientation("landscape");
-      if (!locked && !detectCurrentlyLandscape()) {
-        setCssLandscapeForced(true);
-      } else {
-        setCssLandscapeForced(false);
-      }
+      const nextCssForced = !locked && !detectCurrentlyLandscape();
+      setCssLandscapeForced(nextCssForced);
       setIsScreenLandscape(detectCurrentlyLandscape() || locked);
+      syncPersisted({
+        manualOrientation: "landscape",
+        pseudoFullscreen: nextPseudo || !getFullscreenElement(),
+        cssLandscapeForced: nextCssForced,
+      });
       return "landscape";
     }
 
     setCssLandscapeForced(false);
     setPseudoFullscreen(false);
+    syncPersisted(DEFAULT_PERSISTED_LANDSCAPE);
     const lockedPortrait = await lockScreenOrientation("portrait");
     if (!lockedPortrait) {
       unlockScreenOrientation();
@@ -199,7 +354,7 @@ export function useLandscapeFullscreen(
     }
     setIsScreenLandscape(false);
     return "portrait";
-  }, [containerRef, effectiveLandscape, pseudoFullscreen, videoRef]);
+  }, [containerRef, effectiveLandscape, pseudoFullscreen, syncPersisted, videoRef]);
 
   useEffect(() => {
     if (!pseudoFullscreen && !cssLandscapeForced) return;
@@ -208,12 +363,13 @@ export function useLandscapeFullscreen(
         setPseudoFullscreen(false);
         setCssLandscapeForced(false);
         setManualOrientation("auto");
+        syncPersisted(DEFAULT_PERSISTED_LANDSCAPE);
         unlockScreenOrientation();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [pseudoFullscreen, cssLandscapeForced]);
+  }, [pseudoFullscreen, cssLandscapeForced, syncPersisted]);
 
   useEffect(() => {
     const onResizeOrOrient = () => {
@@ -221,6 +377,13 @@ export function useLandscapeFullscreen(
       setIsScreenLandscape(next);
       if (next && cssLandscapeForced) {
         setCssLandscapeForced(false);
+        if (manualOrientationRef.current === "landscape") {
+          syncPersisted({
+            manualOrientation: "landscape",
+            pseudoFullscreen: pseudoFullscreenRef.current,
+            cssLandscapeForced: false,
+          });
+        }
       }
     };
     window.addEventListener("resize", onResizeOrOrient);
@@ -236,10 +399,25 @@ export function useLandscapeFullscreen(
       setNativeFullscreen(fs);
       if (fs) {
         setPseudoFullscreen(false);
+        setManualOrientation("landscape");
+        syncPersisted({
+          manualOrientation: "landscape",
+          pseudoFullscreen: false,
+          cssLandscapeForced: false,
+        });
         void lockLandscapeScreenOrientation();
       } else {
+        // When unmounting during an episode switch in watch scope, preserve persisted landscape intent.
+        if (
+          persistScope &&
+          unmountingRef.current &&
+          getPersistedLandscapeState(persistScope).manualOrientation === "landscape"
+        ) {
+          return;
+        }
         setCssLandscapeForced(false);
         setManualOrientation("auto");
+        syncPersisted(DEFAULT_PERSISTED_LANDSCAPE);
         unlockScreenOrientation();
       }
     };
@@ -250,8 +428,16 @@ export function useLandscapeFullscreen(
     };
     const onWebkitEnd = () => {
       setNativeFullscreen(false);
+      if (
+        persistScope &&
+        unmountingRef.current &&
+        getPersistedLandscapeState(persistScope).manualOrientation === "landscape"
+      ) {
+        return;
+      }
       setCssLandscapeForced(false);
       setManualOrientation("auto");
+      syncPersisted(DEFAULT_PERSISTED_LANDSCAPE);
       unlockScreenOrientation();
     };
     document.addEventListener("fullscreenchange", onFs);
@@ -266,9 +452,14 @@ export function useLandscapeFullscreen(
       document.removeEventListener("webkitfullscreenchange", onFs);
       v?.removeEventListener("webkitbeginfullscreen", onWebkitBegin);
       v?.removeEventListener("webkitendfullscreen", onWebkitEnd);
-      unlockScreenOrientation();
+      if (
+        !persistScope ||
+        getPersistedLandscapeState(persistScope).manualOrientation !== "landscape"
+      ) {
+        unlockScreenOrientation();
+      }
     };
-  }, [videoRef, cssLandscapeForced]);
+  }, [videoRef, cssLandscapeForced, persistScope, syncPersisted]);
 
   return {
     fullscreen,

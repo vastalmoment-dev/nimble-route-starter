@@ -1,5 +1,5 @@
 import { Transmuxer } from "mux.js/lib/mp4/transmuxer";
-import { parseVtt } from "@/lib/player/subtitles";
+import { convertSubtitleToVtt, parseVtt } from "@/lib/player/subtitles";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("ascii");
@@ -243,18 +243,35 @@ interface TimelineSample {
 }
 
 function buildTx3gSamples(vttText: string): { samples: TimelineSample[]; totalMs: number } {
-  const cues = parseVtt(vttText);
-  if (cues.length === 0) return { samples: [], totalMs: 0 };
+  const normalized = convertSubtitleToVtt(vttText);
+  const rawCues = parseVtt(normalized);
+  if (rawCues.length === 0) return { samples: [], totalMs: 0 };
+
+  // Merge simultaneous or near-simultaneous cues so tx3g sequential samples never drop a speaker line.
+  const mergedCues: { startMs: number; endMs: number; text: string }[] = [];
+  for (const cue of rawCues) {
+    const startMs = Math.max(0, Math.round(cue.start * 1000));
+    const endMs = Math.max(startMs + 50, Math.round(cue.end * 1000));
+    const prev = mergedCues[mergedCues.length - 1];
+    if (prev && startMs <= prev.startMs + 80) {
+      if (!prev.text.split("\n").includes(cue.text)) {
+        prev.text = `${prev.text}\n${cue.text}`;
+      }
+      prev.endMs = Math.max(prev.endMs, endMs);
+    } else {
+      mergedCues.push({ startMs, endMs, text: cue.text });
+    }
+  }
 
   const samples: TimelineSample[] = [];
   let cursorMs = 0;
 
-  for (let i = 0; i < cues.length; i++) {
-    const cue = cues[i]!;
-    const startMs = Math.max(cursorMs, Math.round(cue.start * 1000));
+  for (let i = 0; i < mergedCues.length; i++) {
+    const cue = mergedCues[i]!;
+    const startMs = Math.max(cursorMs, cue.startMs);
     const nextCueStartMs =
-      i + 1 < cues.length ? Math.round(cues[i + 1]!.start * 1000) : Number.POSITIVE_INFINITY;
-    const endMs = Math.min(Math.max(startMs + 50, Math.round(cue.end * 1000)), nextCueStartMs);
+      i + 1 < mergedCues.length ? mergedCues[i + 1]!.startMs : Number.POSITIVE_INFINITY;
+    const endMs = Math.min(Math.max(startMs + 50, cue.endMs), nextCueStartMs);
     if (endMs <= startMs) continue;
 
     if (startMs > cursorMs) {

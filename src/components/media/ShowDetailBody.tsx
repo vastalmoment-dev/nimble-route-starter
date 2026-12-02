@@ -30,7 +30,7 @@ import {
   useProgressMap,
   type LastWatchedEntry,
 } from "@/lib/player/progress";
-import { resolvePreferredAnimeAudio, useUserSettings } from "@/lib/settings/store";
+import { resolvePreferredAnimeAudio, userSettings, useUserSettings } from "@/lib/settings/store";
 import { preconnectMediaOriginsForItem, prefetchPlayIntentMetadata } from "@/lib/stream/preconnect";
 import type { AudioOption } from "@/lib/stream/resolver";
 import { cn } from "@/lib/utils";
@@ -319,7 +319,12 @@ export function ShowDetailBody({
                 </div>
                 <button
                   type="button"
-                  onClick={() => setIncludeSubtitles((s) => !s)}
+                  data-testid="detail-download-subs-toggle"
+                  onClick={() => {
+                    const next = !includeSubtitles;
+                    setIncludeSubtitles(next);
+                    userSettings.update({ downloadIncludeSubtitles: next });
+                  }}
                   title={t("detail.subsToggleHint")}
                   className={cn(
                     "inline-flex h-12 items-center gap-2 rounded-full border px-4 text-xs font-semibold backdrop-blur-md transition",

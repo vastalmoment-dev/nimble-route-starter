@@ -83,6 +83,7 @@ export const playbackBufferMonitor = {
   },
 
   isStreamingStarved(minSeconds = DOWNLOAD_BUFFER_MIN_SECONDS): boolean {
+    if (typeof document !== "undefined" && document.hidden) return false;
     if (!state.active || !state.playing) return false;
     return state.waiting || state.bufferAheadSeconds < minSeconds;
   },

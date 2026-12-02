@@ -90,6 +90,8 @@ export interface VideoPlayerProps {
   preload?: "none" | "metadata" | "auto" | undefined;
   /** Compact mode strips full overlay controls when docked in MiniPlayerBar. */
   compact?: boolean | undefined;
+  /** Optional scope key for preserving landscape orientation across episode transitions. */
+  persistLandscapeScope?: string | null | undefined;
   /** Optional ref callback to expose underlying HTMLVideoElement for mini-player controls & PiP. */
   videoElementRef?: ((el: HTMLVideoElement | null) => void) | undefined;
 }
@@ -268,6 +270,7 @@ export default function VideoPlayer({
   active = true,
   preload,
   compact = false,
+  persistLandscapeScope,
   videoElementRef,
 }: VideoPlayerProps) {
   const { lang, t } = useT();
@@ -355,7 +358,7 @@ export default function VideoPlayer({
     cssLandscapeForced,
     toggleFullscreen: runLandscapeFullscreen,
     toggleOrientation: runToggleOrientation,
-  } = useLandscapeFullscreen(containerRef, videoRef);
+  } = useLandscapeFullscreen(containerRef, videoRef, { persistScope: persistLandscapeScope });
   const [controlsVisible, setControlsVisible] = useState(true);
   const [menu, setMenu] = useState<null | "settings" | "servers">(null);
   const menuRef = useRef(menu);
@@ -457,19 +460,39 @@ export default function VideoPlayer({
   );
 
   const streamResetKey = `${stream.url}::${sourcesSignature}`;
+  const resetIdentityRef = useRef({
+    title,
+    subtitle: subtitle ?? "",
+    initialTime,
+  });
 
   useEffect(() => {
     const v = videoRef.current;
-    const preservedTime = v && v.currentTime > 1 ? v.currentTime : null;
+    const prev = resetIdentityRef.current;
+    const sameEpisodeIdentity = prev.title === title && prev.subtitle === (subtitle ?? "");
+    const resetToStart = !sameEpisodeIdentity || (initialTime === 0 && prev.initialTime > 0);
+    resetIdentityRef.current = { title, subtitle: subtitle ?? "", initialTime };
+    const preservedTime = !resetToStart && v && v.currentTime > 1 ? v.currentTime : null;
     setReloadNonce(0);
     setSwitchingMessage(null);
     resumeOverrideRef.current = preservedTime;
+    if (resetToStart) {
+      const startAt = initialTime > 0 ? initialTime : 0;
+      setCurrent(startAt);
+      if (v) {
+        try {
+          v.currentTime = startAt;
+        } catch {
+          /* ignore */
+        }
+      }
+    }
     setIntroDismissed(false);
     setOutroDismissed(false);
     setUpNextIn(null);
     setEndedManual(false);
     appliedSeekUrlRef.current = null;
-  }, [streamResetKey]);
+  }, [streamResetKey, title, subtitle, initialTime]);
 
   const lookupMalId = skipLookup?.malId ?? null;
   const lookupEpisode = skipLookup?.episode ?? null;
@@ -1999,17 +2022,17 @@ export default function VideoPlayer({
       {!compact && onNext && (upNextIn !== null || endedManual) && (
         <div
           onClick={(e) => e.stopPropagation()}
-          className="absolute bottom-24 right-4 z-20 w-72 rounded-2xl border border-foreground/15 bg-popover/95 p-4 shadow-card backdrop-blur-xl sm:bottom-28 sm:right-6"
+          className="absolute bottom-14 right-3 z-20 w-56 rounded-xl border border-foreground/15 bg-popover/95 p-3 shadow-card backdrop-blur-xl sm:bottom-20 sm:right-5 sm:w-64 sm:p-3.5 [@media(max-height:500px)]:bottom-14 [@media(max-height:500px)]:right-3 [@media(max-height:500px)]:w-56 [@media(max-height:500px)]:p-2.5"
         >
           <p className="text-[11px] font-bold uppercase tracking-wider text-cerulean">
             {upNextIn !== null
               ? `${t("player.upNextIn")} ${upNextIn}s`
               : t("player.episodeFinished")}
           </p>
-          <p className="mt-1 truncate font-display text-sm font-semibold">
+          <p className="mt-1 truncate font-display text-xs font-semibold sm:text-sm">
             {nextLabel || t("player.nextEpisode")}
           </p>
-          <div className="mt-3 flex items-center gap-2">
+          <div className="mt-2.5 flex items-center gap-1.5 sm:mt-3 sm:gap-2">
             <button
               type="button"
               onClick={() => {
@@ -2017,7 +2040,7 @@ export default function VideoPlayer({
                 setEndedManual(false);
                 onNext();
               }}
-              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-full bg-brand-gradient px-3 py-1.5 text-xs font-semibold text-primary-foreground transition hover:brightness-110"
+              className="inline-flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-full bg-brand-gradient px-3 py-1 text-xs font-semibold text-primary-foreground transition hover:brightness-110 sm:min-h-[40px]"
             >
               <SkipForward className="size-3.5" />
               <span>{t("player.playNext")}</span>
@@ -2028,7 +2051,7 @@ export default function VideoPlayer({
                 setUpNextIn(null);
                 setEndedManual(false);
               }}
-              className="min-h-[44px] rounded-full border border-foreground/15 px-3 py-1.5 text-xs font-medium text-foreground/80 transition hover:bg-foreground/10 hover:text-foreground"
+              className="min-h-[36px] rounded-full border border-foreground/15 px-3 py-1 text-xs font-medium text-foreground/80 transition hover:bg-foreground/10 hover:text-foreground sm:min-h-[40px]"
             >
               {t("player.stay")}
             </button>
@@ -2252,7 +2275,7 @@ export default function VideoPlayer({
                   aria-pressed={autoNext}
                   title={t("player.autoNextTitle")}
                   className={cn(
-                    "hidden min-h-[36px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition md:inline-flex",
+                    "hidden h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 text-[11px] font-semibold leading-none transition [@media(max-height:500px)]:h-6 [@media(max-height:500px)]:px-2 [@media(max-height:500px)]:text-[10px] md:inline-flex",
                     autoNext
                       ? "border-cerulean/50 bg-cerulean/20 text-foreground"
                       : "border-foreground/15 bg-foreground/5 text-muted-foreground hover:text-foreground",

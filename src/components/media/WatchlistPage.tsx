@@ -559,7 +559,9 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
                         {entry.title}
                       </p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {epLabel} · {audioLabel} · {formatBytes(entry.byteSize)}
+                        {epLabel} · {audioLabel} ·{" "}
+                        {entry.includeSubtitles ? t("watch.plusSubs") : t("watch.noSubs")} ·{" "}
+                        {formatBytes(entry.byteSize)}
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-2">

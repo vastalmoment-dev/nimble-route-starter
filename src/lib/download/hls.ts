@@ -128,6 +128,57 @@ export function pickAudioRendition(
   return pool.find((t) => t.isDefault) ?? pool[0]!;
 }
 
+export interface SubtitleRendition {
+  groupId: string;
+  language?: string;
+  name?: string;
+  uri: string;
+  isDefault: boolean;
+}
+
+export function parseSubtitleTracks(text: string, baseUrl: string): SubtitleRendition[] {
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const tracks: SubtitleRendition[] = [];
+  for (const line of lines) {
+    if (!line.startsWith("#EXT-X-MEDIA:")) continue;
+    const type = /TYPE=([A-Z0-9_-]+)/i.exec(line)?.[1]?.toUpperCase();
+    if (type !== "SUBTITLES") continue;
+    const uri = /URI="([^"]+)"/.exec(line)?.[1];
+    if (!uri) continue;
+    const groupId = /GROUP-ID="([^"]+)"/.exec(line)?.[1] ?? "default";
+    const language = /LANGUAGE="([^"]+)"/.exec(line)?.[1];
+    const name = /NAME="([^"]+)"/.exec(line)?.[1];
+    const isDefault = /DEFAULT=YES/i.test(line);
+    tracks.push({
+      groupId,
+      uri: resolve(uri, baseUrl),
+      isDefault,
+      ...(language ? { language } : {}),
+      ...(name ? { name } : {}),
+    });
+  }
+  return tracks;
+}
+
+export function pickSubtitleRendition(
+  tracks: SubtitleRendition[],
+  lang?: "en" | "fr" | undefined,
+): SubtitleRendition | null {
+  if (!tracks.length) return null;
+  const matches = (t: SubtitleRendition, codes: string[]) => {
+    const l = (t.language ?? "").trim().toLowerCase();
+    const n = (t.name ?? "").trim().toLowerCase();
+    return codes.some((c) => l === c || l.startsWith(`${c}-`) || n.includes(c));
+  };
+  if (lang === "fr") {
+    const fr = tracks.find((t) => matches(t, ["fr", "fre", "fra", "french", "français"]));
+    if (fr) return fr;
+  }
+  const en = tracks.find((t) => matches(t, ["en", "eng", "english"]));
+  if (en) return en;
+  return tracks.find((t) => t.isDefault) ?? tracks[0]!;
+}
+
 export function parseMasterPlaylist(text: string, baseUrl: string): Variant[] {
   const lines = text.split(/\r?\n/).map((l) => l.trim());
   const variants: Variant[] = [];

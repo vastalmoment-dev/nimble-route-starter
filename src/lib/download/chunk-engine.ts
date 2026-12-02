@@ -1,10 +1,13 @@
+import { convertSubtitleToVtt, isThumbnailSubtitleTrack, parseVtt } from "@/lib/player/subtitles";
 import type { ResolvedStream } from "@/lib/stream/resolver";
 import {
   isMasterPlaylist,
   parseAudioTracks,
   parseMasterPlaylist,
   parseMediaPlaylist,
+  parseSubtitleTracks,
   pickAudioRendition,
+  pickSubtitleRendition,
   pickVariant,
   type MediaPlaylist,
 } from "./hls";
@@ -13,7 +16,7 @@ import { chunkStorage, hasIndexedDb } from "./offline-db";
 import { muxMpegTsVideoAndAudio } from "./ts-mux";
 
 const CHUNK_FLUSH_BYTES = 512 * 1024;
-export const MAX_DOWNLOAD_RETRIES = 2;
+export const MAX_DOWNLOAD_RETRIES = 6;
 
 function isHlsStreamUrl(url: string): boolean {
   return (
@@ -21,6 +24,18 @@ function isHlsStreamUrl(url: string): boolean {
     /\/api\/(?:media|anilast)\/hls(?:\?|#|$)/i.test(url) ||
     /master\.txt(\?|#|$)/i.test(url)
   );
+}
+
+function isSameOriginProxyOrRelative(url: string): boolean {
+  if (!/^https?:\/\//i.test(url)) return true;
+  if (typeof window !== "undefined" && window.location?.origin) {
+    try {
+      return new URL(url).origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export class PermanentDownloadError extends Error {
@@ -187,6 +202,43 @@ export async function waitAbortable(ms: number, signal?: AbortSignal): Promise<v
   });
 }
 
+async function waitUntilOnline(signal?: AbortSignal, maxWaitMs = 15_000): Promise<void> {
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  if (typeof navigator === "undefined" || navigator.onLine !== false) return;
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") {
+    await waitAbortable(Math.min(2000, maxWaitMs), signal);
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("online", onOnline);
+      signal?.removeEventListener("abort", onAbort);
+      clearTimeout(timer);
+    };
+    const onOnline = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    }, maxWaitMs);
+    window.addEventListener("online", onOnline, { once: true });
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 async function readBlobBytes(blob: Blob): Promise<Uint8Array<ArrayBuffer>> {
   if (typeof blob.arrayBuffer === "function") {
     return new Uint8Array(await blob.arrayBuffer());
@@ -211,6 +263,7 @@ async function fetchWithRetry(
   let lastError: unknown;
   for (let i = 0; i < attempts; i++) {
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    await waitUntilOnline(signal);
     if (waitIfThrottled) await waitIfThrottled(signal);
     if (cooldown && cooldown.until > Date.now()) {
       await waitAbortable(cooldown.until - Date.now(), signal);
@@ -222,7 +275,12 @@ async function fetchWithRetry(
       } catch (fetchErr) {
         if (signal?.aborted) throw fetchErr;
         if (fetchErr instanceof TypeError) {
-          throw new PermanentDownloadError("Download blocked by CORS or network restriction.");
+          const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+          if (!offline && !isSameOriginProxyOrRelative(url)) {
+            throw new PermanentDownloadError("Download blocked by CORS or network restriction.");
+          }
+          // Same-origin / background tab suspension / offline TypeError is recoverable.
+          throw new Error(fetchErr.message || "Network connection interrupted");
         }
         throw fetchErr;
       }
@@ -250,7 +308,8 @@ async function fetchWithRetry(
     if (i + 1 < attempts) {
       const errObj = lastError instanceof Error ? lastError : new Error("Download retry");
       onRetry?.(i + 1, errObj);
-      await waitAbortable(500 * 2 ** i, signal);
+      const backoffMs = Math.min(8000, 500 * 2 ** i);
+      await waitAbortable(backoffMs, signal);
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Download failed");
@@ -309,6 +368,9 @@ function concatBytes(
 async function fetchMediaSegmentsSequential(
   playlist: MediaPlaylist,
   opts: {
+    jobId?: string | undefined;
+    trackKind: "v" | "a";
+    useCheckpoint: boolean;
     signal?: AbortSignal | undefined;
     cooldown: RateCooldown;
     streamHeaders?: Record<string, string> | undefined;
@@ -342,8 +404,24 @@ async function fetchMediaSegmentsSequential(
   const parts: ArrayBuffer[] = new Array(urls.length);
   const seqBase = playlist.mediaSequence ?? 0;
 
-  // Fetch one HLS segment at a time (concurrency = 1) and yield before each segment if active video buffer < 10s.
+  const savedSegments =
+    opts.useCheckpoint && opts.jobId
+      ? await chunkStorage.getHlsSegments(opts.jobId, opts.trackKind)
+      : new Map<number, Blob>();
+
+  // Restore previously checkpointed segments immediately so progress resumes seamlessly
   for (let index = 0; index < urls.length; index++) {
+    const saved = savedSegments.get(index);
+    if (saved && saved.size > 0) {
+      const u8 = await readBlobBytes(saved);
+      parts[index] = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+      opts.onSegmentDone();
+    }
+  }
+
+  // Fetch missing HLS segments one at a time (concurrency = 1) and persist each segment to IndexedDB
+  for (let index = 0; index < urls.length; index++) {
+    if (parts[index]) continue;
     if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
     if (opts.waitIfThrottled) await opts.waitIfThrottled(opts.signal);
 
@@ -362,6 +440,14 @@ async function fetchMediaSegmentsSequential(
       buf = await globalThis.crypto.subtle.decrypt({ name: "AES-CBC", iv }, cryptoKey, buf);
     }
     parts[index] = buf;
+    if (opts.useCheckpoint && opts.jobId && buf.byteLength > 0) {
+      await chunkStorage.putHlsSegment(
+        opts.jobId,
+        opts.trackKind,
+        index,
+        new Blob([buf], { type: "application/octet-stream" }),
+      );
+    }
     opts.onSegmentDone();
   }
 
@@ -398,16 +484,69 @@ function extractUpstreamBaseUrl(maybeProxiedUrl: string): string {
   return maybeProxiedUrl;
 }
 
+async function fetchHlsSubtitleFallbackVtt(
+  masterText: string,
+  masterBaseUrl: string,
+  opts: ChunkEngineOptions,
+  streamHeaders?: Record<string, string>,
+): Promise<string | null> {
+  if (!opts.includeSubtitles) return null;
+  const subTracks = parseSubtitleTracks(masterText, masterBaseUrl);
+  const picked = pickSubtitleRendition(subTracks, opts.lang);
+  if (!picked) return null;
+
+  try {
+    const subPlaylistUrl = resolveDownloadUrl(picked.uri, streamHeaders);
+    const subBaseUrl = extractUpstreamBaseUrl(subPlaylistUrl);
+    const body = await fetchText(subPlaylistUrl, opts.signal);
+    if (!body.includes("#EXTM3U")) {
+      const vtt = convertSubtitleToVtt(body);
+      return parseVtt(vtt).length > 0 ? vtt : null;
+    }
+    const parsedSub = parseMediaPlaylist(body, subBaseUrl);
+    if (!parsedSub.segments.length) return null;
+    const cueChunks: string[] = [];
+    for (const segUri of parsedSub.segments) {
+      if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      const segRes = await fetchWithRetry(
+        resolveDownloadUrl(segUri, streamHeaders),
+        opts.signal,
+        2,
+      );
+      const segText = await segRes.text();
+      if (segText.trim()) cueChunks.push(segText);
+    }
+    if (!cueChunks.length) return null;
+    const mergedCues = parseVtt(convertSubtitleToVtt(cueChunks.join("\n\n")));
+    if (!mergedCues.length) return null;
+    const formatTs = (sec: number) => {
+      const totalMs = Math.max(0, Math.round(sec * 1000));
+      const h = String(Math.floor(totalMs / 3_600_000)).padStart(2, "0");
+      const m = String(Math.floor((totalMs % 3_600_000) / 60_000)).padStart(2, "0");
+      const s = String(Math.floor((totalMs % 60_000) / 1000)).padStart(2, "0");
+      const ms = String(totalMs % 1000).padStart(3, "0");
+      return `${h}:${m}:${s}.${ms}`;
+    };
+    return `WEBVTT\n\n${mergedCues
+      .map((c) => `${formatTs(c.start)} --> ${formatTs(c.end)}\n${c.text}`)
+      .join("\n\n")}\n`;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchHlsChunked(
   stream: ResolvedStream,
   opts: ChunkEngineOptions,
-  subtitleVtt: string | null,
-): Promise<{ blob: Blob; ext: string; mimeType: string }> {
+  initialSubtitleVtt: string | null,
+): Promise<{ blob: Blob; ext: string; mimeType: string; subtitleVtt: string | null }> {
+  let subtitleVtt = initialSubtitleVtt;
   const playlistUrl = resolveDownloadUrl(stream.url, stream.headers);
   const baseUrl = extractUpstreamBaseUrl(playlistUrl);
   const text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
   let playlist: MediaPlaylist | null = null;
   let audioPlaylist: MediaPlaylist | null = null;
+  let chosenVariantUri = baseUrl;
 
   if (isMasterPlaylist(text)) {
     const masterText = text;
@@ -441,6 +580,7 @@ async function fetchHlsChunked(
           continue;
         }
         playlist = parsed;
+        chosenVariantUri = variant.uri;
 
         const chosenAudio = pickAudioRendition(audioTracks, {
           groupId: variant.audioGroup,
@@ -476,6 +616,15 @@ async function fetchHlsChunked(
         ? lastVariantErr
         : new Error("No downloadable video rendition was found.");
     }
+
+    if (opts.includeSubtitles && !subtitleVtt) {
+      subtitleVtt = await fetchHlsSubtitleFallbackVtt(
+        masterText,
+        masterBaseUrl,
+        opts,
+        stream.headers,
+      );
+    }
   } else {
     playlist = parseMediaPlaylist(text, baseUrl);
     if (playlist.encrypted) {
@@ -490,10 +639,35 @@ async function fetchHlsChunked(
     Boolean(playlist.initSegment) || /\.(m4s|mp4)(\?|$)/i.test(playlist.segments[0] ?? "");
   const effectiveAudioPlaylist = !isFmp4 ? audioPlaylist : null;
 
-  const totalUnits =
-    (playlist.initSegment ? 1 : 0) +
-    playlist.segments.length +
-    (effectiveAudioPlaylist ? effectiveAudioPlaylist.segments.length : 0);
+  const videoCount = (playlist.initSegment ? 1 : 0) + playlist.segments.length;
+  const audioCount = effectiveAudioPlaylist ? effectiveAudioPlaylist.segments.length : 0;
+  const totalUnits = videoCount + audioCount;
+
+  const useCheckpoint = Boolean(opts.jobId && hasIndexedDb());
+  if (useCheckpoint && opts.jobId) {
+    const existingMeta = await chunkStorage.getJobMeta(opts.jobId);
+    if (
+      existingMeta &&
+      (existingMeta.kind !== "hls" ||
+        existingMeta.videoCount !== videoCount ||
+        existingMeta.isFmp4 !== isFmp4)
+    ) {
+      await chunkStorage.clearJobChunks(opts.jobId);
+    }
+    if (!subtitleVtt && existingMeta?.subtitleVtt && opts.includeSubtitles) {
+      subtitleVtt = existingMeta.subtitleVtt;
+    }
+    await chunkStorage.putJobMeta(opts.jobId, {
+      kind: "hls",
+      videoCount,
+      audioCount,
+      isFmp4,
+      variantUri: chosenVariantUri,
+      ...(subtitleVtt ? { subtitleVtt } : {}),
+      updatedAt: Date.now(),
+    });
+  }
+
   const cooldown: RateCooldown = { until: 0 };
   let done = 0;
   const onSegmentDone = () => {
@@ -501,98 +675,129 @@ async function fetchHlsChunked(
     opts.onProgress?.(Math.min(1, done / Math.max(1, totalUnits)));
   };
 
-  // Strict concurrency = 1: finish video segments sequentially, then optional audio segments sequentially.
-  const videoParts = await fetchMediaSegmentsSequential(playlist, {
-    signal: opts.signal,
-    cooldown,
-    streamHeaders: stream.headers,
-    onSegmentDone,
-    onRetry: opts.onRetry,
-    waitIfThrottled: opts.waitIfThrottled,
-  });
-  const audioParts = effectiveAudioPlaylist
-    ? await fetchMediaSegmentsSequential(effectiveAudioPlaylist, {
-        signal: opts.signal,
-        cooldown,
-        streamHeaders: stream.headers,
-        onSegmentDone,
-        onRetry: opts.onRetry,
-        waitIfThrottled: opts.waitIfThrottled,
-      })
-    : [];
+  try {
+    // Strict concurrency = 1: finish video segments sequentially, then optional audio segments sequentially.
+    const videoParts = await fetchMediaSegmentsSequential(playlist, {
+      jobId: opts.jobId,
+      trackKind: "v",
+      useCheckpoint,
+      signal: opts.signal,
+      cooldown,
+      streamHeaders: stream.headers,
+      onSegmentDone,
+      onRetry: opts.onRetry,
+      waitIfThrottled: opts.waitIfThrottled,
+    });
+    const audioParts = effectiveAudioPlaylist
+      ? await fetchMediaSegmentsSequential(effectiveAudioPlaylist, {
+          jobId: opts.jobId,
+          trackKind: "a",
+          useCheckpoint,
+          signal: opts.signal,
+          cooldown,
+          streamHeaders: stream.headers,
+          onSegmentDone,
+          onRetry: opts.onRetry,
+          waitIfThrottled: opts.waitIfThrottled,
+        })
+      : [];
 
-  let rawParts: BlobPart[] = videoParts;
-  if (audioParts.length > 0) {
-    try {
-      rawParts = muxMpegTsVideoAndAudio(videoParts, audioParts);
-    } catch {
-      rawParts = videoParts;
+    let rawParts: BlobPart[] = videoParts;
+    if (audioParts.length > 0) {
+      try {
+        rawParts = muxMpegTsVideoAndAudio(videoParts, audioParts);
+      } catch {
+        rawParts = videoParts;
+      }
     }
-  }
 
-  const safeEmbedSubs = (mp4Bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => {
-    if (!opts.includeSubtitles || !subtitleVtt) return mp4Bytes;
-    try {
-      return embedSubtitlesInMp4(
-        mp4Bytes,
-        subtitleVtt,
-        opts.lang ?? "en",
-      ) as Uint8Array<ArrayBuffer>;
-    } catch {
-      return mp4Bytes;
-    }
-  };
-
-  if (isFmp4 && !(opts.includeSubtitles && subtitleVtt)) {
-    const outBlob = new Blob(rawParts, { type: "video/mp4" });
-    if (outBlob.size === 0) {
-      throw new PermanentDownloadError("Downloaded stream returned empty data.");
-    }
-    return {
-      blob: outBlob,
-      ext: "mp4",
-      mimeType: "video/mp4",
+    const safeEmbedSubs = (mp4Bytes: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> => {
+      if (!opts.includeSubtitles || !subtitleVtt) return mp4Bytes;
+      try {
+        return embedSubtitlesInMp4(
+          mp4Bytes,
+          subtitleVtt,
+          opts.lang ?? "en",
+        ) as Uint8Array<ArrayBuffer>;
+      } catch {
+        return mp4Bytes;
+      }
     };
-  }
 
-  const bytes = concatBytes(rawParts);
-  if (bytes.byteLength === 0) {
-    throw new PermanentDownloadError("Downloaded stream returned empty data.");
-  }
-  if (!isFmp4) {
-    const remuxed = transmuxTsToMp4(bytes);
-    if (remuxed) {
-      const finalBytes = safeEmbedSubs(remuxed as Uint8Array<ArrayBuffer>);
+    if (isFmp4 && !(opts.includeSubtitles && subtitleVtt)) {
+      const outBlob = new Blob(rawParts, { type: "video/mp4" });
+      if (outBlob.size === 0) {
+        throw new PermanentDownloadError("Downloaded stream returned empty data.");
+      }
+      if (useCheckpoint && opts.jobId) {
+        await chunkStorage.clearJobChunks(opts.jobId);
+      }
       return {
-        blob: new Blob([finalBytes as BlobPart], { type: "video/mp4" }),
+        blob: outBlob,
         ext: "mp4",
         mimeType: "video/mp4",
+        subtitleVtt,
       };
     }
-    return {
-      blob: new Blob([bytes as BlobPart], { type: "video/mp2t" }),
-      ext: "ts",
-      mimeType: "video/mp2t",
-    };
-  }
 
-  const finalBytes = safeEmbedSubs(bytes);
-  return {
-    blob: new Blob([finalBytes as BlobPart], { type: "video/mp4" }),
-    ext: "mp4",
-    mimeType: "video/mp4",
-  };
+    const bytes = concatBytes(rawParts);
+    if (bytes.byteLength === 0) {
+      throw new PermanentDownloadError("Downloaded stream returned empty data.");
+    }
+    if (!isFmp4) {
+      const remuxed = transmuxTsToMp4(bytes);
+      if (remuxed) {
+        const finalBytes = safeEmbedSubs(remuxed as Uint8Array<ArrayBuffer>);
+        if (useCheckpoint && opts.jobId) {
+          await chunkStorage.clearJobChunks(opts.jobId);
+        }
+        return {
+          blob: new Blob([finalBytes as BlobPart], { type: "video/mp4" }),
+          ext: "mp4",
+          mimeType: "video/mp4",
+          subtitleVtt,
+        };
+      }
+      if (useCheckpoint && opts.jobId) {
+        await chunkStorage.clearJobChunks(opts.jobId);
+      }
+      return {
+        blob: new Blob([bytes as BlobPart], { type: "video/mp2t" }),
+        ext: "ts",
+        mimeType: "video/mp2t",
+        subtitleVtt,
+      };
+    }
+
+    const finalBytes = safeEmbedSubs(bytes);
+    if (useCheckpoint && opts.jobId) {
+      await chunkStorage.clearJobChunks(opts.jobId);
+    }
+    return {
+      blob: new Blob([finalBytes as BlobPart], { type: "video/mp4" }),
+      ext: "mp4",
+      mimeType: "video/mp4",
+      subtitleVtt,
+    };
+  } catch (err) {
+    // Only discard partial downloaded segments if the user explicitly cancelled!
+    if (opts.signal?.aborted && useCheckpoint && opts.jobId) {
+      await chunkStorage.clearJobChunks(opts.jobId);
+    }
+    throw err;
+  }
 }
 
 async function fetchFileChunked(
   stream: ResolvedStream,
   opts: ChunkEngineOptions,
   subtitleVtt: string | null,
-): Promise<{ blob: Blob; ext: string; mimeType: string }> {
+): Promise<{ blob: Blob; ext: string; mimeType: string; subtitleVtt: string | null }> {
   const mimeType = "video/mp4";
   const jobId =
     opts.jobId ?? `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const useIdb = hasIndexedDb();
+  const persistAcrossReloads = Boolean(useIdb && opts.jobId);
   const needsSubtitleEmbed = Boolean(opts.includeSubtitles && subtitleVtt);
 
   let received = 0;
@@ -603,6 +808,25 @@ async function fetchFileChunked(
   const memBlobs: Blob[] = [];
   let pendingParts: Uint8Array[] = [];
   let pendingBytes = 0;
+
+  if (persistAcrossReloads) {
+    const [savedInfo, savedMeta] = await Promise.all([
+      chunkStorage.inspectJobChunks(jobId),
+      chunkStorage.getJobMeta(jobId),
+    ]);
+    if (savedMeta?.kind === "hls") {
+      await chunkStorage.clearJobChunks(jobId);
+    } else if (savedInfo.totalBytes > 0) {
+      received = savedInfo.totalBytes;
+      chunkIndex = savedInfo.count;
+      storedInIdbCount = savedInfo.count;
+      supportsRanges = true;
+      if (savedMeta?.totalExpected && savedMeta.totalExpected > 0) {
+        totalExpected = savedMeta.totalExpected;
+        opts.onProgress?.(Math.min(0.99, received / totalExpected));
+      }
+    }
+  }
 
   const flushPending = async () => {
     if (!pendingBytes) return;
@@ -626,9 +850,10 @@ async function fetchFileChunked(
   try {
     for (let attempt = 0; attempt < 1 + MAX_DOWNLOAD_RETRIES; attempt++) {
       if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+      await waitUntilOnline(opts.signal);
       if (opts.waitIfThrottled) await opts.waitIfThrottled(opts.signal);
 
-      const useRangeResume = attempt > 0 && received > 0 && supportsRanges;
+      const useRangeResume = received > 0 && supportsRanges;
       const init: RequestInit = {};
       if (opts.signal) init.signal = opts.signal;
       if (useRangeResume) {
@@ -652,19 +877,44 @@ async function fetchFileChunked(
         } catch (fetchErr) {
           if (opts.signal?.aborted) throw fetchErr;
           if (fetchErr instanceof TypeError) {
-            throw new PermanentDownloadError("Download blocked by CORS or network restriction.");
+            const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+            if (!offline && !isSameOriginProxyOrRelative(targetUrl)) {
+              throw new PermanentDownloadError("Download blocked by CORS or network restriction.");
+            }
+            throw new Error(fetchErr.message || "Network connection interrupted");
           }
           throw fetchErr;
         }
         if (!res.ok) {
+          if (
+            res.status === 416 &&
+            useRangeResume &&
+            totalExpected > 0 &&
+            received >= totalExpected
+          ) {
+            break;
+          }
           throw await classifyFailedResponse(res);
         }
 
         const contentType = (res.headers.get("content-type") ?? "").toLowerCase();
         if (/mpegurl|m3u8/i.test(contentType)) {
           await res.body?.cancel().catch(() => {});
+          if (useIdb) await chunkStorage.clearJobChunks(jobId);
           hlsRedirectStream = { ...stream, type: "hls", url: targetUrl };
           break;
+        }
+
+        // If we asked for a Range resume and the upstream returned 200 (full file from byte 0),
+        // reset stored chunks so we don't duplicate bytes.
+        if (useRangeResume && res.status !== 206) {
+          received = 0;
+          chunkIndex = 0;
+          storedInIdbCount = 0;
+          memBlobs.length = 0;
+          pendingParts = [];
+          pendingBytes = 0;
+          if (useIdb) await chunkStorage.clearJobChunks(jobId);
         }
 
         const acceptRanges = (res.headers.get("accept-ranges") ?? "").toLowerCase();
@@ -675,17 +925,27 @@ async function fetchFileChunked(
         if (contentRange) {
           const totalMatch = contentRange.match(/\/(\d+)$/);
           if (totalMatch?.[1]) totalExpected = Number(totalMatch[1]);
-        } else if (!useRangeResume) {
+        } else if (!useRangeResume || res.status !== 206) {
           const len = Number(res.headers.get("content-length") ?? 0);
           if (len > 0) totalExpected = len;
+        }
+
+        if (persistAcrossReloads && totalExpected > 0) {
+          await chunkStorage.putJobMeta(jobId, {
+            kind: "file",
+            totalExpected,
+            ...(subtitleVtt ? { subtitleVtt } : {}),
+            updatedAt: Date.now(),
+          });
         }
 
         if (!res.body) {
           const buf = await res.arrayBuffer();
           const slice = new Uint8Array(buf);
-          if (attempt === 0 && received === 0) {
+          if (received === 0) {
             const prefix = inspectChunkPrefix(slice);
             if (prefix === "hls") {
+              if (useIdb) await chunkStorage.clearJobChunks(jobId);
               hlsRedirectStream = { ...stream, type: "hls", url: targetUrl };
               break;
             }
@@ -717,10 +977,11 @@ async function fetchFileChunked(
           if (done) break;
           if (!value?.byteLength) continue;
 
-          if (attempt === 0 && received === 0) {
+          if (received === 0) {
             const prefix = inspectChunkPrefix(value);
             if (prefix === "hls") {
               await reader.cancel().catch(() => {});
+              if (useIdb) await chunkStorage.clearJobChunks(jobId);
               hlsRedirectStream = { ...stream, type: "hls", url: targetUrl };
               break;
             }
@@ -755,6 +1016,8 @@ async function fetchFileChunked(
         opts.onProgress?.(1);
         break;
       } catch (err) {
+        // Flush any buffered bytes before retrying so Range resume never loses partial progress!
+        await flushPending().catch(() => {});
         if (reader) {
           try {
             await reader.cancel();
@@ -768,7 +1031,8 @@ async function fetchFileChunked(
         }
         const errObj = err instanceof Error ? err : new Error("Network connection lost");
         opts.onRetry?.(attempt + 1, errObj);
-        await waitAbortable(500 * 2 ** attempt, opts.signal);
+        const backoffMs = Math.min(8000, 500 * 2 ** attempt);
+        await waitAbortable(backoffMs, opts.signal);
       }
     }
 
@@ -801,11 +1065,18 @@ async function fetchFileChunked(
       }
     }
 
-    return { blob: finalBlob, ext: "mp4", mimeType };
-  } finally {
     if (useIdb) {
       await chunkStorage.clearJobChunks(jobId);
     }
+
+    return { blob: finalBlob, ext: "mp4", mimeType, subtitleVtt };
+  } catch (err) {
+    // Preserve downloaded bytes in IndexedDB across crashes/reloads/network interruptions;
+    // ONLY clear saved chunks if explicitly aborted by user cancellation!
+    if (opts.signal?.aborted && useIdb) {
+      await chunkStorage.clearJobChunks(jobId);
+    }
+    throw err;
   }
 }
 
@@ -814,21 +1085,37 @@ async function fetchBestSubtitleVtt(
   opts: ChunkEngineOptions,
 ): Promise<string | null> {
   if (!opts.includeSubtitles || !stream.subtitles?.length) return null;
+  const usable = stream.subtitles.filter((s) => Boolean(s.url) && !isThumbnailSubtitleTrack(s));
+  if (!usable.length) return null;
+
   const targetLang = opts.lang ?? "en";
   const matchesTarget = (s: { lang: string; label: string }) =>
     targetLang === "fr"
       ? s.lang.toLowerCase().startsWith("fr") || /french|fran[cç]ais/i.test(s.label)
       : s.lang.toLowerCase().startsWith("en") || /english/i.test(s.label);
+  const isFullDialogue = (s: { label: string }) => !/sign|song/i.test(s.label);
+
   const ordered = [
-    ...stream.subtitles.filter(matchesTarget),
-    ...stream.subtitles.filter((s) => !matchesTarget(s)),
+    ...usable.filter((s) => matchesTarget(s) && isFullDialogue(s)),
+    ...usable.filter((s) => matchesTarget(s) && !isFullDialogue(s)),
+    ...usable.filter((s) => !matchesTarget(s) && isFullDialogue(s)),
+    ...usable.filter((s) => !matchesTarget(s) && !isFullDialogue(s)),
   ];
+
   for (const candidate of ordered) {
     try {
       const subUrl = resolveDownloadUrl(candidate.url, stream.headers);
       const res = await fetchWithRetry(subUrl, opts.signal, 2);
-      const vtt = await res.text();
-      if (!vtt.trim() || /^\s*(<!doctype|<html\b)/i.test(vtt)) continue;
+      const rawText = await res.text();
+      if (
+        !rawText.trim() ||
+        /^\s*(<!doctype|<html\b|\{)/i.test(rawText) ||
+        /#xywh=\d+,\d+,\d+,\d+/i.test(rawText)
+      ) {
+        continue;
+      }
+      const vtt = convertSubtitleToVtt(rawText);
+      if (parseVtt(vtt).length === 0) continue;
       return vtt;
     } catch {
       /* try next subtitle candidate */
@@ -841,7 +1128,7 @@ export async function runChunkedDownload(
   stream: ResolvedStream,
   opts: ChunkEngineOptions,
 ): Promise<ChunkEngineResult> {
-  const subtitleVtt = await fetchBestSubtitleVtt(stream, opts);
+  const subtitleVtt = opts.includeSubtitles ? await fetchBestSubtitleVtt(stream, opts) : null;
   const resolvedType = stream.type === "hls" || isHlsStreamUrl(stream.url) ? "hls" : "mp4";
 
   if (resolvedType === "mp4" && /^https?:\/\//i.test(stream.url)) {
@@ -878,6 +1165,6 @@ export async function runChunkedDownload(
     blob: video.blob,
     ext: video.ext,
     mimeType: video.mimeType,
-    subtitleVtt,
+    subtitleVtt: opts.includeSubtitles ? (video.subtitleVtt ?? subtitleVtt) : null,
   };
 }

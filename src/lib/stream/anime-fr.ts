@@ -214,6 +214,32 @@ export function detectAnimeSeasonFromTitles(titles: (string | null | undefined)[
   return 1;
 }
 
+const FR_TITLE_STOP_WORDS = new Set([
+  "the",
+  "of",
+  "in",
+  "on",
+  "to",
+  "for",
+  "and",
+  "or",
+  "by",
+  "at",
+  "no",
+  "wa",
+  "ga",
+  "ni",
+  "wo",
+  "de",
+  "la",
+  "le",
+  "les",
+  "du",
+  "des",
+  "un",
+  "une",
+]);
+
 function scoreCatalogMatch(candidateTitle: string, queries: string[]): number {
   const normCand = normalizeTitle(candidateTitle);
   if (!normCand) return 0;
@@ -225,11 +251,15 @@ function scoreCatalogMatch(candidateTitle: string, queries: string[]): number {
     if (normCand === normQ) return 1000;
     const qFlat = normQ.replace(/\s+/g, "");
     if (cFlat === qFlat && cFlat.length >= 3) return 950;
-    const qWords = normQ.split(" ").filter((w) => w.length > 1);
-    const cWords = normCand.split(" ").filter((w) => w.length > 1);
-    if (qWords.length === 0 || cWords.length === 0) continue;
+    const rawQWords = normQ.split(" ").filter((w) => w.length > 1);
+    const rawCWords = normCand.split(" ").filter((w) => w.length > 1);
+    if (rawQWords.length === 0 || rawCWords.length === 0) continue;
+    const qMeaningful = rawQWords.filter((w) => !FR_TITLE_STOP_WORDS.has(w));
+    const cMeaningful = rawCWords.filter((w) => !FR_TITLE_STOP_WORDS.has(w));
+    const qWords = qMeaningful.length > 0 ? qMeaningful : rawQWords;
+    const cWords = cMeaningful.length > 0 ? cMeaningful : rawCWords;
     const matches = qWords.filter((w) => cWords.includes(w)).length;
-    const ratio = matches / Math.max(qWords.length, cWords.length);
+    if (matches === 0) continue;
     const flatBonus =
       cFlat.length >= 4 &&
       qFlat.length >= 4 &&
@@ -237,7 +267,12 @@ function scoreCatalogMatch(candidateTitle: string, queries: string[]): number {
       Math.min(cFlat.length, qFlat.length) / Math.max(cFlat.length, qFlat.length) >= 0.7
         ? 400
         : 0;
-    const prefixBonus = normCand.startsWith(normQ) || normQ.startsWith(normCand) ? 120 : 0;
+    if (qWords.length >= 2 && cWords.length >= 2 && matches < 2 && flatBonus === 0) {
+      continue;
+    }
+    const ratio = matches / Math.max(qWords.length, cWords.length);
+    const prefixBonus =
+      (normCand.startsWith(normQ) || normQ.startsWith(normCand)) && ratio >= 0.45 ? 120 : 0;
     const spinOffPenalty =
       /\b(chuugakkou|junior high|sd|chibi|ova|special|recap|spin)\b/i.test(normCand) &&
       !/\b(chuugakkou|junior high|sd|chibi)\b/i.test(normQ)
@@ -336,7 +371,7 @@ async function searchAnimeSamaCatalog(queries: string[]): Promise<SearchHit | nu
     .map((h) => ({ hit: h, score: scoreCatalogMatch(h.title, searchTerms) }))
     .sort((a, b) => b.score - a.score);
 
-  return scored[0] && scored[0].score >= 150 ? scored[0].hit : null;
+  return scored[0] && scored[0].score >= 260 ? scored[0].hit : null;
 }
 
 const HOST_PRIORITY_PATTERNS: RegExp[] = [
@@ -700,7 +735,9 @@ export async function resolveVostfreeEmbeds(params: {
       if (params.variant === "vostfr" && isVf) continue;
 
       const cleanCandTitle = hit.title.replace(/\b(vf|vostfr|french)\b/gi, "").trim();
-      let score = scoreCatalogMatch(cleanCandTitle, searchTerms);
+      const baseScore = scoreCatalogMatch(cleanCandTitle, searchTerms);
+      if (baseScore < 260) continue;
+      let score = baseScore;
       if (seasonHint > 1) {
         if (new RegExp(`\\b(?:saison|season)\\s*0*${seasonHint}\\b`, "i").test(hay)) {
           score += 140;
@@ -717,7 +754,7 @@ export async function resolveVostfreeEmbeds(params: {
     }
 
     candidates.sort((a, b) => b.score - a.score);
-    const top = candidates.find((c) => c.score >= 150);
+    const top = candidates.find((c) => c.score >= 260);
     if (!top) return [];
 
     const topOrigin = new URL(top.url).origin;
@@ -859,7 +896,9 @@ export async function resolveVoiranimeEmbeds(params: {
       if (params.variant === "vostfr" && isVf && !isExplicitVostfr) continue;
 
       const cleanTitle = hit.title.replace(/\b(vf|vostfr|french)\b/gi, "").trim();
-      let score = scoreCatalogMatch(cleanTitle, searchTerms);
+      const baseScore = scoreCatalogMatch(cleanTitle, searchTerms);
+      if (baseScore < 260) continue;
+      let score = baseScore;
       if (params.variant === "vf" && isVf) score += 100;
       if (params.variant === "vostfr" && isExplicitVostfr) score += 100;
       if (seasonHint > 1) {
@@ -879,7 +918,7 @@ export async function resolveVoiranimeEmbeds(params: {
     }
 
     candidates.sort((a, b) => b.score - a.score);
-    const top = candidates.find((c) => c.score >= 150);
+    const top = candidates.find((c) => c.score >= 260);
     if (!top) return [];
 
     const topOrigin = new URL(top.url).origin;
@@ -1037,7 +1076,9 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
       if (params.variant === "vostfr" && isVf && !isVostfr) continue;
 
       const cleanTitle = hit.title.replace(/\b(vf|vostfr|french)\b/gi, "").trim();
-      let score = scoreCatalogMatch(cleanTitle, searchTerms);
+      const baseScore = scoreCatalogMatch(cleanTitle, searchTerms);
+      if (baseScore < 260) continue;
+      let score = baseScore;
       if (params.variant === "vf" && isVf) score += 100;
       if (params.variant === "vostfr" && isVostfr) score += 100;
       if (seasonHint > 1) {
@@ -1052,7 +1093,7 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
     }
 
     candidates.sort((a, b) => b.score - a.score);
-    const top = candidates.find((c) => c.score >= 150);
+    const top = candidates.find((c) => c.score >= 260);
     if (!top) return [];
 
     const topOrigin = new URL(top.url).origin;

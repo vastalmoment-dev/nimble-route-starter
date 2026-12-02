@@ -82,11 +82,26 @@ export function DownloadButton({
     episode,
     audio: trackAudio,
     lang,
+    includeSubtitles: includeSubs,
+  });
+  const legacyOfflineEntryId = offlineLibrary.buildId({
+    source: item.source,
+    id: item.id,
+    season: seasonNum,
+    episode,
+    audio: trackAudio,
+    lang,
   });
   const job = jobs.find((j) => j.id === jobId);
   const busy =
     job?.status === "queued" || job?.status === "resolving" || job?.status === "downloading";
-  const savedOffline = !serverId && offlineEntries.some((entry) => entry.id === offlineEntryId);
+  const savedOffline =
+    !serverId &&
+    offlineEntries.some(
+      (entry) =>
+        entry.id === offlineEntryId ||
+        (entry.id === legacyOfflineEntryId && Boolean(entry.includeSubtitles) === includeSubs),
+    );
   const done = job?.status === "done" || savedOffline;
   const isAnime = Boolean(isAnimeItem(item) || anilistId);
   const isMovie = item.mediaType === "movie";

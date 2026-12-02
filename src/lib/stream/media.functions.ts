@@ -232,7 +232,100 @@ export function prioritizeEmbedsForLanguage<T extends { label: string; url: stri
   return embeds.filter((e) => !/frembed\./i.test(e.url));
 }
 
-async function resolveImdbByTitle(
+const MEDIA_TITLE_STOP_WORDS = new Set([
+  "the",
+  "a",
+  "an",
+  "of",
+  "in",
+  "on",
+  "to",
+  "for",
+  "and",
+  "or",
+  "by",
+  "at",
+  "is",
+  "it",
+  "no",
+  "wa",
+  "ga",
+  "ni",
+  "wo",
+  "de",
+  "la",
+  "le",
+  "les",
+  "du",
+  "des",
+  "un",
+  "une",
+]);
+
+function normalizeMediaTitle(raw: string): string {
+  return raw
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function isPlausibleMediaTitleMatch(
+  candidateTitle: string | null | undefined,
+  queries: string[],
+): boolean {
+  if (!candidateTitle) return false;
+  const normCand = normalizeMediaTitle(candidateTitle);
+  if (!normCand) return false;
+  const cFlat = normCand.replace(/\s+/g, "");
+  const rawCWords = normCand.split(" ").filter((w) => w.length > 1);
+  const cMeaningful = rawCWords.filter((w) => !MEDIA_TITLE_STOP_WORDS.has(w));
+  const cSet = cMeaningful.length > 0 ? cMeaningful : rawCWords;
+  if (cSet.length === 0) return false;
+
+  for (const q of queries) {
+    const normQ = normalizeMediaTitle(q);
+    if (!normQ) continue;
+    if (normCand === normQ) return true;
+    const qFlat = normQ.replace(/\s+/g, "");
+    if (cFlat === qFlat && cFlat.length >= 3) return true;
+
+    const rawQWords = normQ.split(" ").filter((w) => w.length > 1);
+    const qMeaningful = rawQWords.filter((w) => !MEDIA_TITLE_STOP_WORDS.has(w));
+    const qSet = qMeaningful.length > 0 ? qMeaningful : rawQWords;
+    if (qSet.length === 0) continue;
+
+    // Only allow glued-substring shortcut when both sides have >= 2 meaningful words (or both have 1),
+    // preventing single-word titles like "Reincarnation" from matching "Noble Reincarnation".
+    const bothMultiOrBothSingle =
+      (qSet.length >= 2 && cSet.length >= 2) || (qSet.length === 1 && cSet.length === 1);
+    if (
+      bothMultiOrBothSingle &&
+      cFlat.length >= 6 &&
+      qFlat.length >= 6 &&
+      (cFlat.includes(qFlat) || qFlat.includes(cFlat)) &&
+      Math.min(cFlat.length, qFlat.length) / Math.max(cFlat.length, qFlat.length) >= 0.72
+    ) {
+      return true;
+    }
+
+    const matches = qSet.filter((w) => cSet.includes(w)).length;
+    if (matches === 0) continue;
+
+    const minLen = Math.min(qSet.length, cSet.length);
+    const ratio = matches / Math.max(qSet.length, cSet.length);
+    if (qSet.length === 1) {
+      if (matches === 1 && cSet.length === 1) return true;
+    } else if ((matches >= 2 && ratio >= 0.5) || (matches === minLen && minLen >= 2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function resolveImdbByTitle(
   title: string,
   mediaType: "movie" | "tv",
   year?: number | null,
@@ -256,7 +349,9 @@ async function resolveImdbByTitle(
         const json = (await cmRes.json()) as {
           metas?: { id?: string; name?: string; releaseInfo?: string; year?: string | number }[];
         };
-        const metas = (json.metas ?? []).filter((m) => m.id && /^tt\d{5,10}$/.test(m.id));
+        const metas = (json.metas ?? []).filter(
+          (m) => m.id && /^tt\d{5,10}$/.test(m.id) && isPlausibleMediaTitleMatch(m.name, variants),
+        );
         if (metas.length > 0) {
           if (year) {
             const yearMatch = metas.find((m) =>
@@ -282,13 +377,16 @@ async function resolveImdbByTitle(
       );
       if (!res.ok) continue;
       const json = (await res.json()) as {
-        d?: { id?: string; qid?: string; y?: number }[];
+        d?: { id?: string; l?: string; qid?: string; y?: number }[];
       };
       const allowed =
         mediaType === "movie" ? new Set(["movie"]) : new Set(["tvSeries", "tvMiniSeries"]);
       const candidates = (json.d ?? []).filter(
         (entry) =>
-          entry.id && /^tt\d{5,10}$/.test(entry.id) && (!entry.qid || allowed.has(entry.qid)),
+          entry.id &&
+          /^tt\d{5,10}$/.test(entry.id) &&
+          (!entry.qid || allowed.has(entry.qid)) &&
+          isPlausibleMediaTitleMatch(entry.l, variants),
       );
       if (year) {
         const exact = candidates.find((c) => c.y === year);
@@ -309,12 +407,21 @@ async function resolveImdbByTitle(
         );
         if (!res.ok) continue;
         const hits = (await res.json()) as {
-          show?: { premiered?: string | null; externals?: { imdb?: string | null } | null };
+          show?: {
+            name?: string;
+            premiered?: string | null;
+            externals?: { imdb?: string | null } | null;
+          };
         }[];
         const withImdb = hits
           .map((h) => h.show)
-          .filter((s): s is { premiered?: string | null; externals: { imdb: string } } =>
-            Boolean(s?.externals?.imdb && /^tt\d{5,10}$/.test(s.externals.imdb)),
+          .filter(
+            (s): s is { name?: string; premiered?: string | null; externals: { imdb: string } } =>
+              Boolean(
+                s?.externals?.imdb &&
+                /^tt\d{5,10}$/.test(s.externals.imdb) &&
+                isPlausibleMediaTitleMatch(s.name, variants),
+              ),
           );
         if (year) {
           const yearHit = withImdb.find((s) => s.premiered?.startsWith(String(year)));

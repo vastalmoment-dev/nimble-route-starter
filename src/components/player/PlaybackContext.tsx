@@ -60,6 +60,7 @@ export interface PlaybackSessionInput {
   hideTopBar?: boolean | undefined;
   topRight?: ReactNode | undefined;
   pausedOverlay?: ReactNode | undefined;
+  persistLandscapeScope?: string | null | undefined;
 }
 
 export interface PlaybackContextValue {
@@ -149,14 +150,15 @@ function isSameSessionMetadata(a: PlaybackSessionInput | null, b: PlaybackSessio
       (b.stream.skipSegments?.outro?.start ?? null) &&
     (a.stream.skipSegments?.outro?.end ?? null) === (b.stream.skipSegments?.outro?.end ?? null) &&
     a.topRight === b.topRight &&
-    a.pausedOverlay === b.pausedOverlay
+    a.pausedOverlay === b.pausedOverlay &&
+    (a.persistLandscapeScope ?? null) === (b.persistLandscapeScope ?? null)
   );
 }
 
 interface PersistentPlayerContentProps {
   session: PlaybackSessionInput;
   compact: boolean;
-  onTimeProgress: (t: number, d: number) => void;
+  onSessionTimeProgress: (sessionKey: string, t: number, d: number) => void;
   onBack: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -172,7 +174,7 @@ interface PersistentPlayerContentProps {
 const PersistentPlayerContent = memo(function PersistentPlayerContent({
   session,
   compact,
-  onTimeProgress,
+  onSessionTimeProgress,
   onBack,
   onPrev,
   onNext,
@@ -184,13 +186,21 @@ const PersistentPlayerContent = memo(function PersistentPlayerContent({
   onPlaybackState,
   videoElementRef,
 }: PersistentPlayerContentProps) {
+  const sessionKey = session.sessionKey;
+  const scopedOnTimeProgress = useCallback(
+    (t: number, d: number) => {
+      onSessionTimeProgress(sessionKey, t, d);
+    },
+    [onSessionTimeProgress, sessionKey],
+  );
+
   const playerProps: VideoPlayerProps = {
     stream: session.stream,
     title: session.title,
     subtitle: session.subtitle,
     poster: session.poster,
     initialTime: session.initialTime,
-    onTimeProgress,
+    onTimeProgress: scopedOnTimeProgress,
     onPlaybackState,
     onBack,
     onPrev: hasPrev ? onPrev : null,
@@ -206,6 +216,7 @@ const PersistentPlayerContent = memo(function PersistentPlayerContent({
     hideTopBar: session.hideTopBar,
     topRight: session.topRight,
     pausedOverlay: session.pausedOverlay,
+    persistLandscapeScope: session.persistLandscapeScope,
     active: true,
     preload: "auto",
     compact,
@@ -251,6 +262,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   const callbacksRef = useRef<PlaybackCallbacks>({
     onBack: () => {},
   });
+  const callbacksMapRef = useRef<Map<string, PlaybackCallbacks>>(new Map());
   const watchSlotRef = useRef<HTMLElement | null>(null);
   const miniSlotRef = useRef<HTMLElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
@@ -337,6 +349,13 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
   const activateSession = useCallback(
     (next: PlaybackSessionInput, callbacks: PlaybackCallbacks) => {
       callbacksRef.current = callbacks;
+      callbacksMapRef.current.set(next.sessionKey, callbacks);
+      if (callbacksMapRef.current.size > 8) {
+        const oldestKey = callbacksMapRef.current.keys().next().value;
+        if (oldestKey && oldestKey !== next.sessionKey) {
+          callbacksMapRef.current.delete(oldestKey);
+        }
+      }
       const nextPresence = {
         hasPrev: Boolean(callbacks.onPrev),
         hasNext: Boolean(callbacks.onNext),
@@ -429,8 +448,9 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
     liveListenersRef.current.forEach((fn) => fn());
   }, []);
 
-  const handleTimeProgress = useCallback((t: number, d: number) => {
-    callbacksRef.current.onTimeProgress?.(t, d);
+  const handleSessionTimeProgress = useCallback((sessionKey: string, t: number, d: number) => {
+    const target = callbacksMapRef.current.get(sessionKey) ?? callbacksRef.current;
+    target.onTimeProgress?.(t, d);
   }, []);
 
   const handleBack = useCallback(() => {
@@ -497,7 +517,7 @@ export function PlaybackProvider({ children }: { children: ReactNode }) {
           <PersistentPlayerContent
             session={session}
             compact={!isWatchDocked}
-            onTimeProgress={handleTimeProgress}
+            onSessionTimeProgress={handleSessionTimeProgress}
             onBack={handleBack}
             onPrev={handlePrev}
             onNext={handleNext}

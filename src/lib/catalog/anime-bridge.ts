@@ -25,10 +25,14 @@ export function isAnimeItem(
   if (item.section === "anime") return true;
   const genres = (item.genres ?? []).map((g) => g.toLowerCase());
   if (genres.includes("anime")) return true;
-  if (
-    item.language?.toLowerCase().includes("japanese") &&
-    genres.some((g) => g.includes("animation"))
-  ) {
+  const langLower = (item.language ?? "").trim().toLowerCase();
+  const isJapanese =
+    langLower === "ja" ||
+    langLower === "jp" ||
+    langLower === "jpn" ||
+    langLower.includes("japanese") ||
+    langLower.includes("japonais");
+  if (isJapanese && genres.some((g) => g.includes("animation"))) {
     return true;
   }
   return false;

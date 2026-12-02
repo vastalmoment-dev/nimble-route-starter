@@ -732,7 +732,8 @@ export async function resolveAnimeStream(
         episode: data.episode,
         season: data.season,
         variant: "vf",
-        isMovie: Boolean(data.isMovie || ext.isMovie),
+        isMovie:
+          data.isMovie === true ? true : data.isMovie === false ? false : Boolean(ext.isMovie),
       });
 
       const vfMaxCandidates = data.forDownload ? 10 : 8;
@@ -853,7 +854,12 @@ export async function resolveAnimeStream(
               episode: data.episode,
               season: data.season,
               variant: "vostfr",
-              isMovie: Boolean(data.isMovie || ext?.isMovie),
+              isMovie:
+                data.isMovie === true
+                  ? true
+                  : data.isMovie === false
+                    ? false
+                    : Boolean(ext?.isMovie),
             }),
           )
         : Promise.resolve({
@@ -865,7 +871,7 @@ export async function resolveAnimeStream(
           });
 
     const enBackupsPromise =
-      data.lang === "en"
+      data.lang === "en" || (data.lang === "fr" && (data.audio === "sub" || dubFallbackToEnglish))
         ? extPromise.then(async (ext) => {
             const {
               resolveAnimePaheServer,
@@ -1244,7 +1250,8 @@ export async function resolveAnimeStream(
       });
     }
 
-    const isMovieEntry = Boolean(data.isMovie || ext?.isMovie);
+    const isMovieEntry =
+      data.isMovie === true ? true : data.isMovie === false ? false : Boolean(ext?.isMovie);
     const effectiveLookupEpisode = isMovieEntry ? 1 : data.episode;
 
     // Extract direct streams from Server 1 embeds and AnimoTVSlash mirrors so both playback and multi-server downloads stay stocked.
@@ -1414,7 +1421,12 @@ export async function resolveAnimeStream(
     addEnBackupSource(enBackups.onyxBackup, 2);
 
     // Movie & download cross-provider fallback (e.g. Dandadan: First Encounter or anime series missing from anime endpoints).
-    if ((isMovieEntry || (data.forDownload && data.audio !== "dub")) && rawSources.length === 0) {
+    // Never fall back to an unverified title-only movie/TV lookup for non-movie TV anime episodes lacking explicit external IDs.
+    if (
+      (isMovieEntry ||
+        (data.forDownload && data.audio !== "dub" && Boolean(ext?.imdbId || ext?.tmdbId))) &&
+      rawSources.length === 0
+    ) {
       const movieTitle =
         data.title ??
         ext?.enTitle ??
@@ -1771,6 +1783,7 @@ export async function resolveAnimeStream(
               voirDirect,
               frenchAnimeDirect,
               frMirrorDirect,
+              onyxFr: enBackups.onyxBackup,
               spareEmbeds: resolvedDefaultEmbeds.filter((e) => e.available !== false),
             })
           : buildEnglishServers({
@@ -1919,36 +1932,53 @@ export async function resolveAnimeStream(
     const server1Primary = server1Sources[0] ?? null;
     const server1HasWorkingEmbed = resolvedDefaultEmbeds.some((e) => e.available !== false);
 
+    const frBackupDirectStreams = [
+      ...frMirrorDirect,
+      ...(data.lang === "fr"
+        ? ([
+            enBackups.animePahe?.source,
+            enBackups.hianimeAllAnime?.source,
+            enBackups.animeKai?.source,
+            enBackups.auroraBackup?.source,
+          ].filter((s): s is StreamSource => Boolean(s?.url)) ?? [])
+        : []),
+    ];
+    const effectiveServer1Primary =
+      server1Primary ?? (data.lang === "fr" ? (frBackupDirectStreams[0] ?? null) : null);
+
     const servers: AnimeServerOption[] = (
       data.lang === "fr"
         ? buildFrenchServersList({
             server1: {
               id: "server-1",
               label: "Serveur 1 (Par défaut)",
-              provider: server1Primary?.provider || "SHADOW Server 1",
-              kind: server1Primary ? "stream" : "embed",
-              streamUrl: server1Primary?.url ?? null,
-              ...(server1Primary ? { streamType: server1Primary.type } : {}),
-              subtitles: server1Primary?.subtitles ?? subtitles,
+              provider: effectiveServer1Primary?.provider || "SHADOW Server 1",
+              kind: effectiveServer1Primary ? "stream" : "embed",
+              streamUrl: effectiveServer1Primary?.url ?? null,
+              ...(effectiveServer1Primary ? { streamType: effectiveServer1Primary.type } : {}),
+              subtitles: effectiveServer1Primary?.subtitles ?? subtitles,
               embedUrl: resolvedDefaultEmbeds[0]?.url ?? null,
               embedFallbacks: resolvedDefaultEmbeds,
-              downloadUrl: server1Primary?.downloadUrl ?? server1Primary?.url ?? null,
-              downloadType: server1Primary?.downloadType ?? server1Primary?.type ?? "hls",
+              downloadUrl:
+                effectiveServer1Primary?.downloadUrl ?? effectiveServer1Primary?.url ?? null,
+              downloadType:
+                effectiveServer1Primary?.downloadType ?? effectiveServer1Primary?.type ?? "hls",
               // In French VOSTFR, Server 1 counts as matching only when French subtitles or EN-dub fallback apply,
               // OR if none of the dedicated French VOSTFR providers have a match.
               available:
                 data.audio === "sub"
-                  ? (Boolean(server1Primary) &&
+                  ? (Boolean(effectiveServer1Primary) &&
                       (hasFrenchSubtitles || vostfrEmbeds.length === 0)) ||
                     (vostfrEmbeds.length === 0 && server1HasWorkingEmbed)
-                  : Boolean(server1Primary) || server1HasWorkingEmbed,
+                  : Boolean(effectiveServer1Primary) || server1HasWorkingEmbed,
             },
             frProviders,
             samaDirect,
             vostDirect,
             voirDirect,
             frenchAnimeDirect,
-            frMirrorDirect,
+            frMirrorDirect: frBackupDirectStreams,
+            onyxFr: enBackups.onyxBackup,
             ...(data.audio === "sub" && (hasFrenchSubtitles || vostfrEmbeds.length === 0)
               ? { spareEmbeds: resolvedDefaultEmbeds.filter((e) => e.available !== false) }
               : {}),
