@@ -311,15 +311,24 @@ export async function resolveAnimoTvSlashOrgMirrors(params: {
       const url = h[1]!;
       const normTitle = normalizeTitle(h[2] ?? "");
       if (!normTitle) continue;
+      const qWords = normQuery.split(" ").filter((w) => w.length > 1);
+      const tWords = normTitle.split(" ").filter((w) => w.length > 1);
       let score = 0;
       if (normTitle === normQuery) {
         score = 100;
-      } else if (normQuery.length >= 4 && normTitle.includes(normQuery)) {
+      } else if (
+        normQuery.length >= 4 &&
+        (normTitle.startsWith(`${normQuery} `) ||
+          normTitle === normQuery ||
+          (qWords.length >= 2 && qWords.every((w) => tWords.includes(w))))
+      ) {
         score = 70;
       } else if (
         normTitle.length >= 4 &&
+        tWords.length >= Math.min(2, qWords.length) &&
         normQuery.includes(normTitle) &&
-        normTitle.length / normQuery.length >= 0.55
+        normTitle.length / normQuery.length >= 0.65 &&
+        tWords.every((w) => qWords.includes(w))
       ) {
         score = 60;
       }

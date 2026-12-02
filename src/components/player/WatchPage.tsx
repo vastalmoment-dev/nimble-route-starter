@@ -282,7 +282,6 @@ function NativePlayerSlot({
           preferredAudioLang={session.preferredAudioLang}
           hideTopBar={session.hideTopBar}
           topRight={session.topRight}
-          pausedOverlay={session.pausedOverlay}
           persistLandscapeScope={session.persistLandscapeScope}
           active
           preload="auto"
@@ -403,13 +402,24 @@ export function WatchPage({
   const effectiveDetailItem = resolvedDetailData ?? savedContinueEntry?.item;
 
   const isAnime = source === "anilist" || isAnimeItem(effectiveDetailItem);
+  const waitingDetailClassification =
+    !offlineId &&
+    source !== "anilist" &&
+    !isAnime &&
+    !resolvedDetailData &&
+    detail.isLoading &&
+    ((effectiveDetailItem?.genres?.length ?? 0) === 0 ||
+      !effectiveDetailItem?.language ||
+      effectiveDetailItem?.section === "cartoons");
   const bridgedAnilist = useQuery({
     queryKey: [
       "anime-bridge",
       source,
       id,
       effectiveDetailItem?.imdbId ?? null,
+      effectiveDetailItem?.tmdbId ?? null,
       effectiveDetailItem?.title ?? null,
+      effectiveDetailItem?.romajiTitle ?? null,
     ],
     queryFn: () =>
       resolveAniListIdForItem({
@@ -417,13 +427,19 @@ export function WatchPage({
         id,
         title: effectiveDetailItem?.title,
         englishTitle: effectiveDetailItem?.englishTitle,
+        romajiTitle: effectiveDetailItem?.romajiTitle,
         imdbId: effectiveDetailItem?.imdbId,
+        tmdbId:
+          effectiveDetailItem?.tmdbId ??
+          (source === "tmdb" ? id.replace(/^(movie|tv)-/, "") : null),
       }),
     enabled:
       !offlineId &&
       isAnime &&
       source !== "anilist" &&
-      Boolean(effectiveDetailItem?.imdbId || effectiveDetailItem?.title),
+      Boolean(
+        effectiveDetailItem?.imdbId || effectiveDetailItem?.tmdbId || effectiveDetailItem?.title,
+      ),
     staleTime: 1000 * 60 * 60,
   });
   const canonicalAnilistId = source === "anilist" ? id : (bridgedAnilist.data ?? null);
@@ -839,6 +855,7 @@ export function WatchPage({
     enabled:
       !offlineId &&
       useAnimePipeline &&
+      !(source !== "anilist" && bridgedAnilist.isPending) &&
       !waitingForSeasonTarget &&
       !(detail.isLoading && !effectiveDetailItem) &&
       !streamUrl &&
@@ -1019,6 +1036,7 @@ export function WatchPage({
     enabled:
       !offlineId &&
       !useAnimePipeline &&
+      !waitingDetailClassification &&
       !(detail.isLoading && !effectiveDetailItem) &&
       !streamUrl &&
       Boolean(rawImdb || rawTmdb || rawTvmaze || effectiveDetailItem?.title),
@@ -2686,57 +2704,58 @@ export function WatchPage({
       pool: embedFallbacks,
     };
 
-    const mediaServerSwitcher = (canUseNative || embedFallbacks.length > 0) && (
-      <div
-        role="group"
-        aria-label={t("player.streamServers")}
-        className="inline-flex min-h-[44px] items-center rounded-lg border border-foreground/15 bg-scrim/75 p-0.5 backdrop-blur-md sm:min-h-9"
-      >
-        {canUseNative &&
-          (mediaSources.length > 0
-            ? mediaSources.slice(0, 2)
-            : [
-                {
-                  url: mediaStream.data!.streamUrl!,
-                  type: mediaStream.data!.type,
-                  label: t("watch.server1"),
-                },
-              ]
-          ).map((_, idx) => (
+    const mediaServerSwitcher = !waitingDetailClassification &&
+      (canUseNative || embedFallbacks.length > 0) && (
+        <div
+          role="group"
+          aria-label={t("player.streamServers")}
+          className="inline-flex min-h-[44px] items-center rounded-lg border border-foreground/15 bg-scrim/75 p-0.5 backdrop-blur-md sm:min-h-9"
+        >
+          {canUseNative &&
+            (mediaSources.length > 0
+              ? mediaSources.slice(0, 2)
+              : [
+                  {
+                    url: mediaStream.data!.streamUrl!,
+                    type: mediaStream.data!.type,
+                    label: t("watch.server1"),
+                  },
+                ]
+            ).map((_, idx) => (
+              <button
+                key={`media-srv-${idx}`}
+                type="button"
+                onClick={() => {
+                  setSelectedSourceIndex(idx);
+                  setPlayerMode("native");
+                }}
+                className={cn(
+                  "min-h-[38px] whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:min-h-0",
+                  showNative && selectedSourceIndex === idx
+                    ? "bg-brand-gradient text-primary-foreground shadow-sm"
+                    : "text-foreground/75 hover:text-foreground",
+                )}
+              >
+                {idx === 0 ? t("watch.server1") : t("watch.server2")}
+              </button>
+            ))}
+          {embedFallbacks.length > 0 && (
             <button
-              key={`media-srv-${idx}`}
               type="button"
-              onClick={() => {
-                setSelectedSourceIndex(idx);
-                setPlayerMode("native");
-              }}
+              onClick={() => setPlayerMode("embed")}
               className={cn(
-                "min-h-[38px] whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:min-h-0",
-                showNative && selectedSourceIndex === idx
+                "inline-flex min-h-[38px] items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:min-h-0",
+                !showNative && (playerMode === "embed" || (!canUseNative && !mediaStream.isPending))
                   ? "bg-brand-gradient text-primary-foreground shadow-sm"
                   : "text-foreground/75 hover:text-foreground",
               )}
             >
-              {idx === 0 ? t("watch.server1") : t("watch.server2")}
+              <MonitorPlay className="size-3.5" />
+              <span>{t("watch.server3Embed")}</span>
             </button>
-          ))}
-        {embedFallbacks.length > 0 && (
-          <button
-            type="button"
-            onClick={() => setPlayerMode("embed")}
-            className={cn(
-              "inline-flex min-h-[38px] items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:min-h-0",
-              !showNative && (playerMode === "embed" || (!canUseNative && !mediaStream.isPending))
-                ? "bg-brand-gradient text-primary-foreground shadow-sm"
-                : "text-foreground/75 hover:text-foreground",
-            )}
-          >
-            <MonitorPlay className="size-3.5" />
-            <span>{t("watch.server3Embed")}</span>
-          </button>
-        )}
-      </div>
-    );
+          )}
+        </div>
+      );
 
     const mediaControls = (
       <>
@@ -2990,7 +3009,8 @@ export function WatchPage({
             {mediaControls}
           </div>
         </div>
-        {!(detail.isLoading && !effectiveDetailItem) &&
+        {!waitingDetailClassification &&
+          !(detail.isLoading && !effectiveDetailItem) &&
           !(!mediaEmbedUrl && mediaStream.isPending) &&
           !(playerMode === "native" && mediaStream.isPending) &&
           embedFallbacks.length > 0 && (
@@ -3038,7 +3058,8 @@ export function WatchPage({
             </div>
           )}
         <div className="flex min-h-[280px] flex-1 items-stretch justify-center p-1.5 sm:min-h-0 sm:p-4">
-          {(detail.isLoading && !effectiveDetailItem) ||
+          {waitingDetailClassification ||
+          (detail.isLoading && !effectiveDetailItem) ||
           (!mediaEmbedUrl && mediaStream.isPending) ||
           (playerMode === "native" && mediaStream.isPending) ? (
             <div

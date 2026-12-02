@@ -59,7 +59,6 @@ export interface PlaybackSessionInput {
   nextLabel?: string | null | undefined;
   hideTopBar?: boolean | undefined;
   topRight?: ReactNode | undefined;
-  pausedOverlay?: ReactNode | undefined;
   persistLandscapeScope?: string | null | undefined;
 }
 
@@ -150,7 +149,6 @@ function isSameSessionMetadata(a: PlaybackSessionInput | null, b: PlaybackSessio
       (b.stream.skipSegments?.outro?.start ?? null) &&
     (a.stream.skipSegments?.outro?.end ?? null) === (b.stream.skipSegments?.outro?.end ?? null) &&
     a.topRight === b.topRight &&
-    a.pausedOverlay === b.pausedOverlay &&
     (a.persistLandscapeScope ?? null) === (b.persistLandscapeScope ?? null)
   );
 }
@@ -215,7 +213,6 @@ const PersistentPlayerContent = memo(function PersistentPlayerContent({
     preferredAudioLang: session.preferredAudioLang,
     hideTopBar: session.hideTopBar,
     topRight: session.topRight,
-    pausedOverlay: session.pausedOverlay,
     persistLandscapeScope: session.persistLandscapeScope,
     active: true,
     preload: "auto",

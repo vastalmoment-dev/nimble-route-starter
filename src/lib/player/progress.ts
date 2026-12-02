@@ -282,18 +282,37 @@ export const playbackProgress = {
 
       if (params.item?.id && params.item.source && params.item.title) {
         const targetKey = showKey(params.source, params.id);
-        const currentList = readContinueList().filter(
-          (e) => showKey(e.item.source, e.item.id) !== targetKey,
-        );
+        const list = readContinueList();
+        const prevEntry = list.find((e) => showKey(e.item.source, e.item.id) === targetKey);
+        const currentList = list.filter((e) => showKey(e.item.source, e.item.id) !== targetKey);
+        const incomingItem = params.item;
+        const mergedItem: MediaItem =
+          prevEntry &&
+          (incomingItem.genres?.length ?? 0) === 0 &&
+          !incomingItem.language &&
+          ((prevEntry.item.genres?.length ?? 0) > 0 || Boolean(prevEntry.item.language))
+            ? {
+                ...incomingItem,
+                section: prevEntry.item.section,
+                genres: prevEntry.item.genres,
+                language: prevEntry.item.language ?? incomingItem.language ?? null,
+                ...(prevEntry.item.imdbId && !incomingItem.imdbId
+                  ? { imdbId: prevEntry.item.imdbId }
+                  : {}),
+                ...(prevEntry.item.tmdbId && !incomingItem.tmdbId
+                  ? { tmdbId: prevEntry.item.tmdbId }
+                  : {}),
+              }
+            : incomingItem;
         const isFinishedMovie =
-          params.item.mediaType === "movie" &&
+          mergedItem.mediaType === "movie" &&
           effectiveDuration > 30 &&
           effectiveTime / effectiveDuration >= 0.97;
         if (!isFinishedMovie) {
           currentList.unshift({
             item: {
-              ...params.item,
-              key: params.item.key || targetKey,
+              ...mergedItem,
+              key: mergedItem.key || targetKey,
             },
             season,
             episode,

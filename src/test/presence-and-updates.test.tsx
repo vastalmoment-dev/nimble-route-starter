@@ -1,7 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PromoBanner } from "@/components/ads/PromoBanner";
 import { MediaCard } from "@/components/media/MediaCard";
 import { MediaModalProvider } from "@/components/media/MediaModalContext";
 import VideoPlayer, {
@@ -13,7 +12,6 @@ import { EMBED_FAILOVER_TIMEOUT_MS } from "@/components/player/WatchPage";
 import { clearServerCatalogCache, handleCatalogApiRequest } from "@/lib/catalog/catalog-api";
 import { buildCartoonsCatalog, computeLiveSectionCatalog } from "@/lib/catalog/live-catalog";
 import { clearClientMemoryCache } from "@/lib/cache/client-cache";
-import { PROMO_BANNERS } from "@/lib/promo/banners";
 import {
   clearPresenceStore,
   getWatcherCount,
@@ -404,7 +402,7 @@ describe("WatchPage embed landscape expand + live watchers badge + Movie downloa
     });
   });
 
-  it("renders quick Download Movie button on movie MediaCard and modernizes PromoBanner without PromoPopup", async () => {
+  it("renders quick Download Movie button on movie MediaCard without ad/promo overlays", async () => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } =
       await import("@tanstack/react-router");
@@ -417,17 +415,18 @@ describe("WatchPage embed landscape expand + live watchers badge + Movie downloa
     });
     await router.load();
 
-    // Verify root layout renders without PromoPopup modal dialog
+    // Verify root layout renders without promo popup or ad banners
     render(
       <QueryClientProvider client={queryClient}>
         <RouterProvider router={router} />
       </QueryClientProvider>,
     );
     expect(screen.queryByRole("dialog", { name: /partner offer/i })).toBeNull();
+    expect(screen.queryByRole("complementary", { name: /sponsored|advertisement/i })).toBeNull();
 
     cleanup();
 
-    // Render MediaCard + PromoBanner inside a real minimal router context
+    // Render MediaCard inside a real minimal router context
     const testRoot = createRootRoute();
     const testIndex = createRoute({
       getParentRoute: () => testRoot,
@@ -449,7 +448,6 @@ describe("WatchPage embed landscape expand + live watchers badge + Movie downloa
                 imdbId: "tt15239678",
               }}
             />
-            <PromoBanner banner={PROMO_BANNERS[0]!} />
           </MediaModalProvider>
         </QueryClientProvider>
       ),
@@ -465,7 +463,6 @@ describe("WatchPage embed landscape expand + live watchers badge + Movie downloa
     expect(
       await screen.findByRole("button", { name: /Download Movie — Dune: Part Two/i }),
     ).toBeTruthy();
-    expect(screen.getByRole("complementary", { name: /Sponsored: 1xBet/i })).toBeTruthy();
   });
 });
 

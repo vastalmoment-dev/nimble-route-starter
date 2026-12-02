@@ -2,8 +2,6 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CalendarClock, RefreshCw, Settings, Trash2 } from "lucide-react";
 import { Fragment, useMemo, useState, type ReactNode } from "react";
-import { AdSlot } from "@/components/ads/AdSlot";
-import { PromoBanner } from "@/components/ads/PromoBanner";
 import { Button } from "@/components/ui/button";
 import { filterByGenres, sectionQuery, type GenreChipId } from "@/lib/catalog";
 import { SECTION_META, type SectionId } from "@/lib/catalog/types";
@@ -164,20 +162,7 @@ export function SectionPage({
           shelves.map((shelf, i) => (
             <Fragment key={shelf.id}>
               <Shelf title={shelf.title} items={shelf.items} />
-              {i === 0 && <PromoBanner />}
-              {i === 1 && (
-                <>
-                  <div className="px-4 sm:px-8 lg:px-12">
-                    <AdSlot slot="leaderboard" />
-                  </div>
-                  {renderMidShelves?.(genres)}
-                </>
-              )}
-              {i === 4 && shelves.length > 4 && (
-                <div className="px-4 sm:px-8 lg:px-12">
-                  <AdSlot slot="direct-link" compact />
-                </div>
-              )}
+              {i === 1 && renderMidShelves?.(genres)}
             </Fragment>
           ))
         )}

@@ -162,7 +162,12 @@ export function prefetchPlayIntentMetadata(opts: {
             .catch(() => {
               prefetchedMetadataKeys.delete(streamKey);
             });
-        } else if (!isAnime) {
+        } else if (
+          !isAnime &&
+          item.section !== "cartoons" &&
+          (item.genres?.length ?? 0) > 0 &&
+          Boolean(item.language)
+        ) {
           const mediaType = item.mediaType ?? (item.source === "tvmaze" ? "tv" : "movie");
           const rawImdb = item.imdbId ?? item.id.match(/(tt\d{5,10})/)?.[1] ?? null;
           const rawTmdb =

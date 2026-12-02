@@ -147,7 +147,7 @@ export async function tmdbFetch(path: string, key: string, lang: TmdbLang = "en"
 function mapRow(
   r: TmdbRow,
   type: "tv" | "movie",
-  section: TmdbSection,
+  section: MediaItem["section"],
   lang: TmdbLang = "en",
 ): MediaItem {
   const id = `${type}-${r.id}`;
@@ -266,8 +266,10 @@ export async function fetchTmdbDetailWithKey(
       Boolean(r.origin_country?.includes("NG")) ||
       Boolean(r.production_countries?.some((c) => c.iso_3166_1 === "NG")) ||
       ["yo", "ig", "ha"].includes(origLang);
-    const section: TmdbSection = r.genres?.some((g) => g.id === 16)
-      ? "cartoons"
+    const section: MediaItem["section"] = r.genres?.some((g) => g.id === 16)
+      ? origLang === "ja"
+        ? "anime"
+        : "cartoons"
       : isNigeria
         ? "nollywood"
         : origLang === "ko"

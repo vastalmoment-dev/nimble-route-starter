@@ -10,7 +10,6 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AdSlot } from "@/components/ads/AdSlot";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -609,9 +608,6 @@ export function MangaPage() {
                 </article>
               ))}
             </div>
-            <aside className="hidden shrink-0 pt-1 xl:block">
-              <AdSlot slot="skyscraper" />
-            </aside>
           </div>
 
           <div className="mt-10 flex items-center justify-center gap-3">
@@ -631,10 +627,6 @@ export function MangaPage() {
             >
               {t("manga.nextPage")}
             </Button>
-          </div>
-          <div className="mt-8 space-y-4">
-            <AdSlot slot="leaderboard" />
-            <AdSlot slot="direct-link" compact />
           </div>
         </>
       )}

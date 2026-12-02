@@ -154,7 +154,9 @@ export const aniLastResolver: StreamResolver = {
         id: req.id,
         title: req.title,
         englishTitle: req.englishTitle,
+        romajiTitle: req.romajiTitle,
         imdbId: req.imdbId,
+        tmdbId: req.tmdbId,
       });
     }
     const validAnilistId =

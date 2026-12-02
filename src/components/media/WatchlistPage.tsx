@@ -17,7 +17,6 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import { AdSlot } from "@/components/ads/AdSlot";
 import { MediaCard } from "@/components/media/MediaCard";
 import { MediaImage } from "@/components/media/MediaImage";
 import { Button } from "@/components/ui/button";
@@ -646,14 +645,6 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
           {filtered.map((item) => (
             <MediaCard key={item.key} item={item} />
           ))}
-        </div>
-      )}
-      {(entries.length > 0 ||
-        historyEntries.length > 0 ||
-        downloadJobs.length > 0 ||
-        offlineEntries.length > 0) && (
-        <div className="mt-10">
-          <AdSlot slot="leaderboard" />
         </div>
       )}
     </div>

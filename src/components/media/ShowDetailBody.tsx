@@ -15,7 +15,6 @@ import {
   Users,
 } from "lucide-react";
 import { useContext, useEffect, useMemo, useState } from "react";
-import { AdSlot } from "@/components/ads/AdSlot";
 import { Button } from "@/components/ui/button";
 import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { detailQuery } from "@/lib/catalog";
@@ -116,16 +115,26 @@ export function ShowDetailBody({
   const d: MediaItem | MediaDetail = data ?? item;
   const isAnime = isAnimeItem(d);
   const bridgedAnilist = useQuery({
-    queryKey: ["anime-bridge", item.source, item.id, d.imdbId ?? null, d.title],
+    queryKey: [
+      "anime-bridge",
+      item.source,
+      item.id,
+      d.imdbId ?? null,
+      d.tmdbId ?? null,
+      d.title,
+      d.romajiTitle ?? null,
+    ],
     queryFn: () =>
       resolveAniListIdForItem({
         source: item.source,
         id: item.id,
         title: d.title,
         englishTitle: d.englishTitle,
+        romajiTitle: d.romajiTitle,
         imdbId: d.imdbId,
+        tmdbId: d.tmdbId ?? (item.source === "tmdb" ? item.id.replace(/^(movie|tv)-/, "") : null),
       }),
-    enabled: isAnime && item.source !== "anilist" && Boolean(d.imdbId || d.title),
+    enabled: isAnime && item.source !== "anilist" && Boolean(d.imdbId || d.tmdbId || d.title),
     staleTime: 1000 * 60 * 60,
   });
   const resolvedAnilistId = item.source === "anilist" ? item.id : (bridgedAnilist.data ?? null);
@@ -683,8 +692,6 @@ export function ShowDetailBody({
             </div>
           )}
 
-          <AdSlot slot="compact-banner" compact />
-
           {relations.length > 0 && (
             <div>
               <h2 className="mb-3 flex items-center gap-2 font-display text-sm font-semibold">
@@ -814,10 +821,6 @@ export function ShowDetailBody({
               </div>
             </div>
           )}
-
-          <div className="flex justify-center pt-2 md:hidden">
-            <AdSlot slot="mobile-banner" compact className="w-full" />
-          </div>
         </div>
         <div className="hidden md:block">
           <div className="sticky top-20 space-y-4">
@@ -829,9 +832,6 @@ export function ShowDetailBody({
               imdbId={d.imdbId ?? item.imdbId}
               className="w-full rounded-xl shadow-card"
             />
-          </div>
-          <div className="mt-6 flex justify-center">
-            <AdSlot slot="skyscraper" />
           </div>
         </div>
       </div>

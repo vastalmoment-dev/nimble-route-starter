@@ -76,8 +76,6 @@ export interface VideoPlayerProps {
   skipLookup?: { malId?: number | null; episode?: number | null } | undefined;
   /** Optional controls rendered on the right side of the top player bar. */
   topRight?: ReactNode | undefined;
-  /** Shown over the video while paused (e.g. companion ad slot). */
-  pausedOverlay?: ReactNode | undefined;
   /** Whether to auto-enable preferred subtitles initially (defaults true). */
   preferSubtitles?: boolean | undefined;
   /** Preferred spoken audio track language inside multi-audio HLS/video streams. */
@@ -263,7 +261,6 @@ export default function VideoPlayer({
   skipIntroSeconds = 85,
   skipLookup,
   topRight,
-  pausedOverlay,
   preferSubtitles = true,
   preferredAudioLang,
   hideTopBar = false,
@@ -1908,14 +1905,6 @@ export default function VideoPlayer({
           </div>
         </div>
       )}
-
-      {!compact &&
-        !playing &&
-        !waiting &&
-        !error &&
-        upNextIn === null &&
-        !endedManual &&
-        pausedOverlay}
 
       {(showSkipOutro || showSkipIntro) && (
         <button

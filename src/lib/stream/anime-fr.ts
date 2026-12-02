@@ -267,7 +267,7 @@ function scoreCatalogMatch(candidateTitle: string, queries: string[]): number {
       Math.min(cFlat.length, qFlat.length) / Math.max(cFlat.length, qFlat.length) >= 0.7
         ? 400
         : 0;
-    if (qWords.length >= 2 && cWords.length >= 2 && matches < 2 && flatBonus === 0) {
+    if (qWords.length >= 2 && (cWords.length < 2 || matches < 2) && flatBonus === 0) {
       continue;
     }
     const ratio = matches / Math.max(qWords.length, cWords.length);

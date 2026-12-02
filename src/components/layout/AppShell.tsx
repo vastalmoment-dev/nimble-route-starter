@@ -1,7 +1,6 @@
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
 import { ArrowLeft, Menu, PanelLeftClose, PanelLeftOpen, Search, X } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AdSlot } from "@/components/ads/AdSlot";
 import { ShadowMark, ShadowWordmark } from "@/components/branding/ShadowLogo";
 import { LanguageToggle } from "@/components/media/LanguageToggle";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
@@ -83,11 +82,6 @@ function Sidebar({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => 
       </div>
       <div className={cn("flex-1 overflow-y-auto", collapsed ? "px-3" : "px-3")}>
         <NavLinks collapsed={collapsed} />
-        {!collapsed && (
-          <div className="mt-8 flex justify-center">
-            <AdSlot slot="sidebar" />
-          </div>
-        )}
       </div>
       <button
         type="button"
@@ -326,9 +320,6 @@ function Footer() {
   const { t } = useT();
   return (
     <footer className="mt-16 border-t border-foreground/5 px-4 py-10 text-xs text-muted-foreground sm:px-8 lg:px-12">
-      <div className="mb-8">
-        <AdSlot slot="leaderboard" compact />
-      </div>
       <div className="flex flex-col gap-6 sm:flex-row sm:items-center sm:justify-between">
         <ShadowWordmark />
         <p className="max-w-lg">{t("shell.footerTagline")}</p>
@@ -366,14 +357,6 @@ function Footer() {
           >
             {t("shell.policy")}
           </Link>
-          <a
-            href="https://araplhn.org/4/c0a50b3a01303c9abdbac30503937aa6"
-            target="_blank"
-            rel="sponsored noopener noreferrer"
-            className="inline-flex min-h-[44px] items-center whitespace-nowrap text-cerulean transition hover:underline sm:min-h-0"
-          >
-            Support SHADOW
-          </a>
           <a
             href={DISCORD_URL}
             target="_blank"
