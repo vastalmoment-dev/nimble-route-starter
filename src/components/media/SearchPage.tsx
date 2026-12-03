@@ -44,6 +44,7 @@ export function SearchPage({ q: rawQ, genres: rawGenresProp }: SearchPageProps) 
             (i.title ?? "").toLowerCase().includes(lower) ||
             i.englishTitle?.toLowerCase().includes(lower) ||
             i.romajiTitle?.toLowerCase().includes(lower) ||
+            (i.synonyms ?? []).some((s) => s.toLowerCase().includes(lower)) ||
             (i.genres ?? []).some((g) => g.toLowerCase().includes(lower)),
         )
       : homeItems;

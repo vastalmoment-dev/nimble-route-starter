@@ -1,13 +1,14 @@
 import { createServerFn } from "@tanstack/react-start";
 import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
-import { fetchFrenchOpenSubtitles } from "./anime-fr";
+import { extractDirectStreamsFromEmbeds, fetchFrenchOpenSubtitles } from "./anime-fr";
 import { filterAndRankEmbeds } from "./embed-probe";
 import { signMediaProxyUrl } from "./media-proxy";
 import type { StreamSource, StreamType, SubtitleTrack } from "./resolver";
 
 const STREAM_ORIGIN = "https://vidsrc.buzz";
 const FREMBED_ORIGIN = "https://frembed.one";
+const FREMBED_REST_ORIGIN = "https://frembed.rest";
 const FREMBED_COM_ORIGIN = "https://frembed.com";
 const FREMBED_PICS_ORIGIN = "https://frembed.pics";
 const FSAPI_ORIGIN = "https://fsapi.xyz";
@@ -1159,6 +1160,184 @@ export async function extractDirectMediaFromEmbeds(
   }));
 }
 
+interface FrembedRestResolution {
+  tmdbId: string | null;
+  embeds: EmbedFallback[];
+  directSources: StreamSource[];
+}
+
+async function resolveFrembedRestSources(params: {
+  mediaType: "movie" | "tv";
+  imdbId?: string | null;
+  tmdbId?: string | null;
+  season: number;
+  episode: number;
+}): Promise<FrembedRestResolution> {
+  const idType = params.tmdbId ? "tmdb" : params.imdbId ? "imdb" : null;
+  const idVal = params.tmdbId || params.imdbId || null;
+  if (!idType || !idVal) {
+    return { tmdbId: null, embeds: [], directSources: [] };
+  }
+
+  const endpoint = params.mediaType === "movie" ? "films" : "series";
+  const pageReferer =
+    params.mediaType === "movie"
+      ? `${FREMBED_REST_ORIGIN}/films?id=${encodeURIComponent(idVal)}`
+      : `${FREMBED_REST_ORIGIN}/series?id=${encodeURIComponent(idVal)}`;
+  const apiUrl =
+    params.mediaType === "movie"
+      ? `${FREMBED_REST_ORIGIN}/api/films?id=${encodeURIComponent(idVal)}&idType=${idType}`
+      : `${FREMBED_REST_ORIGIN}/api/series?id=${encodeURIComponent(idVal)}&idType=${idType}&sa=${params.season}&epi=${params.episode}`;
+
+  try {
+    const res = await fetch(apiUrl, {
+      headers: {
+        "User-Agent": STREAM_HEADERS["User-Agent"],
+        Accept: "application/json",
+        Referer: pageReferer,
+        Origin: FREMBED_REST_ORIGIN,
+      },
+      signal: AbortSignal.timeout(3500),
+    });
+    if (!res.ok) return { tmdbId: null, embeds: [], directSources: [] };
+
+    const ct = (res.headers.get("content-type") ?? "").toLowerCase();
+    let json: Record<string, unknown> | null = null;
+    if (ct && !ct.includes("json") && !ct.includes("javascript")) {
+      const text = await res.text();
+      if (!text.trim().startsWith("{")) {
+        return { tmdbId: null, embeds: [], directSources: [] };
+      }
+      json = JSON.parse(text) as Record<string, unknown>;
+    } else {
+      json = (await res.json()) as Record<string, unknown>;
+    }
+    if (!json || typeof json !== "object") {
+      return { tmdbId: null, embeds: [], directSources: [] };
+    }
+
+    const tmdbVal = json["tmdb"];
+    const tmdbStr = tmdbVal != null && /^\d{1,10}$/.test(String(tmdbVal)) ? String(tmdbVal) : null;
+
+    const linkEntries: { rel: string; variant: "VF" | "VOSTFR" }[] = [];
+    const seenRel = new Set<string>();
+    const addRel = (raw: unknown, variant: "VF" | "VOSTFR") => {
+      if (typeof raw !== "string") return;
+      const trimmed = raw.trim();
+      if (!trimmed || seenRel.has(trimmed)) return;
+      if (!trimmed.startsWith("/api/stream") && !/^https?:\/\//i.test(trimmed)) return;
+      seenRel.add(trimmed);
+      linkEntries.push({ rel: trimmed, variant });
+    };
+
+    for (const k of ["link1", "link2", "link3", "link4", "link5", "link6", "link7"]) {
+      addRel(json[k], "VF");
+    }
+    const extraLinks = json["links"];
+    if (Array.isArray(extraLinks)) {
+      for (const l of extraLinks) addRel(l, "VF");
+    }
+    for (const k of [
+      "link1vostfr",
+      "link2vostfr",
+      "link3vostfr",
+      "link4vostfr",
+      "link5vostfr",
+      "link6vostfr",
+      "link7vostfr",
+    ]) {
+      addRel(json[k], "VOSTFR");
+    }
+
+    if (!linkEntries.length) {
+      return { tmdbId: tmdbStr, embeds: [], directSources: [] };
+    }
+
+    const resolvedEmbedsRaw = await Promise.all(
+      linkEntries.slice(0, 6).map(async (entry): Promise<EmbedFallback | null> => {
+        if (/^https?:\/\//i.test(entry.rel)) {
+          return {
+            label: `frembed.rest · ${entry.variant}`,
+            url: entry.rel,
+            available: true,
+          };
+        }
+        try {
+          const streamRedirectUrl = `${FREMBED_REST_ORIGIN}${entry.rel}`;
+          const r = await fetch(streamRedirectUrl, {
+            method: "GET",
+            redirect: "manual",
+            headers: {
+              "User-Agent": STREAM_HEADERS["User-Agent"],
+              Referer: tmdbStr ? `${FREMBED_REST_ORIGIN}/${endpoint}?id=${tmdbStr}` : pageReferer,
+            },
+            signal: AbortSignal.timeout(2500),
+          });
+          const loc = r.headers.get("location");
+          if (loc && /^https?:\/\//i.test(loc) && !/\.frembed\.|netu\./i.test(loc)) {
+            let host = "frembed.rest";
+            try {
+              host = new URL(loc).hostname.replace(/^www\./i, "");
+            } catch {
+              /* keep fallback host label */
+            }
+            return {
+              label: `${host} · ${entry.variant}`,
+              url: loc,
+              available: true,
+            };
+          }
+          if (loc && /^https?:\/\//i.test(loc)) {
+            return {
+              label: `frembed.rest · ${entry.variant}`,
+              url: loc,
+              available: true,
+            };
+          }
+          return null;
+        } catch {
+          return null;
+        }
+      }),
+    );
+
+    const seenUrls = new Set<string>();
+    const embeds: EmbedFallback[] = [];
+    for (const emb of resolvedEmbedsRaw) {
+      if (!emb || seenUrls.has(emb.url)) continue;
+      seenUrls.add(emb.url);
+      embeds.push(emb);
+    }
+
+    const vfEmbeds = embeds.filter((e) => e.label.includes("VF") && !e.label.includes("VOSTFR"));
+    const vostEmbeds = embeds.filter((e) => e.label.includes("VOSTFR"));
+    const [vfDirect, vostDirect] = await Promise.all([
+      vfEmbeds.length > 0
+        ? extractDirectStreamsFromEmbeds(vfEmbeds, {
+            langLabel: "VF",
+            streamLang: "fr",
+            maxCandidates: 4,
+          }).catch(() => [])
+        : Promise.resolve([]),
+      vostEmbeds.length > 0
+        ? extractDirectStreamsFromEmbeds(vostEmbeds, {
+            langLabel: "VOSTFR",
+            streamLang: "multi",
+            maxCandidates: 3,
+          }).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    return {
+      tmdbId: tmdbStr,
+      embeds,
+      directSources: [...vfDirect, ...vostDirect],
+    };
+  } catch {
+    return { tmdbId: null, embeds: [], directSources: [] };
+  }
+}
+
 export async function resolveMediaStream(
   rawData: z.input<typeof MediaStreamInputSchema>,
 ): Promise<MediaStreamResult> {
@@ -1181,9 +1360,25 @@ export async function resolveMediaStream(
   if (!resolvedImdb && !data.tmdbId && lookupTitle) {
     resolvedImdb = await resolveImdbByTitle(lookupTitle, data.mediaType, lookupYear);
   }
+
   let resolvedTmdb = data.tmdbId ?? null;
+  const frembedRestPromise: Promise<FrembedRestResolution> =
+    data.lang === "fr" && (resolvedTmdb || resolvedImdb)
+      ? resolveFrembedRestSources({
+          mediaType: data.mediaType,
+          imdbId: resolvedImdb,
+          tmdbId: resolvedTmdb,
+          season: data.season,
+          episode: data.episode,
+        })
+      : Promise.resolve({ tmdbId: null, embeds: [], directSources: [] });
+
   if (!resolvedTmdb && resolvedImdb) {
-    resolvedTmdb = await resolveTmdbIdFromImdb(resolvedImdb, data.mediaType);
+    const [tmdbFromImdb, frRestEarly] = await Promise.all([
+      resolveTmdbIdFromImdb(resolvedImdb, data.mediaType),
+      frembedRestPromise,
+    ]);
+    resolvedTmdb = tmdbFromImdb ?? frRestEarly.tmdbId;
   }
 
   const rawEmbedFallbacks = prioritizeEmbedsForLanguage(
@@ -1229,13 +1424,34 @@ export async function resolveMediaStream(
   })();
 
   try {
-    const [embedFallbacks, initialNativeHit] = await Promise.all([
+    const [probedEmbedFallbacks, initialNativeHit, frembedRest] = await Promise.all([
       embedProbePromise,
       nativePromise,
+      frembedRestPromise,
     ]);
+
+    const mergedEmbedList: EmbedFallback[] = [...probedEmbedFallbacks];
+    const seenEmbedUrls = new Set(mergedEmbedList.map((e) => e.url));
+    for (const frEmb of frembedRest.embeds) {
+      if (!seenEmbedUrls.has(frEmb.url)) {
+        seenEmbedUrls.add(frEmb.url);
+        mergedEmbedList.push(frEmb);
+      }
+    }
+    const embedFallbacks = prioritizeEmbedsForLanguage(mergedEmbedList, data.lang);
     const embedUrl = embedFallbacks[0]?.url ?? null;
 
     let nativeHit = initialNativeHit;
+    if (frembedRest.directSources.length > 0) {
+      const existingUrls = new Set((nativeHit?.sources ?? []).map((s) => s.url));
+      const newFrSources = frembedRest.directSources.filter((s) => !existingUrls.has(s.url));
+      if (newFrSources.length > 0) {
+        nativeHit = {
+          sources: [...newFrSources, ...(nativeHit?.sources ?? [])],
+          subtitles: nativeHit?.subtitles ?? [],
+        };
+      }
+    }
     if (!nativeHit && embedFallbacks.length > 0) {
       const directFromEmbeds = await extractDirectMediaFromEmbeds(
         embedFallbacks,

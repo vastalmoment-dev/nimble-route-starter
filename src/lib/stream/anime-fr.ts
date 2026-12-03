@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { probeSingleEmbed, type ProbeableEmbed } from "./embed-probe";
+import { classifyEmbedProbe, type ProbeableEmbed } from "./embed-probe";
 import { signMediaProxyUrl, signSubtitleProxyUrl } from "./media-proxy";
 import { inferStreamType, type StreamSource, type SubtitleTrack } from "./resolver";
 import { normalizeSkipInterval, type SkipSegments } from "./skip-times";
@@ -287,11 +287,81 @@ function scoreCatalogMatch(candidateTitle: string, queries: string[]): number {
 interface SearchHit {
   url: string;
   title: string;
+  aliases?: string[];
 }
 
 interface PanelSelection {
   path: string;
   localEpisode: number;
+}
+
+const KNOWN_WORKING_EMBED_HOSTS_RE =
+  /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|ok\.ru|vk\.com|iframedream\.|mp4upload\.|oneupload\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\.|lpayer\.|embed4me\.|smoothpre\.|movearnpre\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|voe\.|dood\.)/i;
+
+async function verifyEmbedCandidates(
+  urls: string[],
+  maxVerify = 8,
+): Promise<{ urls: string[]; workingSet: Set<string> }> {
+  const slice = urls.slice(0, maxVerify);
+  const classified = await Promise.all(
+    slice.map(async (u) => ({
+      url: u,
+      status: await classifyEmbedProbe(u, 2500),
+    })),
+  );
+  const nonDead = classified.filter((c) => c.status !== "unavailable");
+  const liveSet = new Set(
+    nonDead.filter((c) => c.status === "ok" || c.status === "cf_reachable").map((c) => c.url),
+  );
+  // If Cloudflare/datacenter timeouts blocked probing on known streaming hosts, keep them usable in browser iframes.
+  if (liveSet.size === 0) {
+    for (const c of nonDead) {
+      if (KNOWN_WORKING_EMBED_HOSTS_RE.test(c.url)) {
+        liveSet.add(c.url);
+      }
+    }
+  }
+  const ordered = [
+    ...nonDead.filter((c) => liveSet.has(c.url)).map((c) => c.url),
+    ...nonDead.filter((c) => !liveSet.has(c.url)).map((c) => c.url),
+  ];
+  return {
+    urls: ordered,
+    workingSet: liveSet,
+  };
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&#0*39;|&apos;/gi, "'")
+    .replace(/&quot;/gi, '"')
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCharCode(Number.parseInt(h, 16)));
+}
+
+function hasSpinOffMarker(title: string, searchTerms: string[]): boolean {
+  const normTitle = normalizeTitle(title);
+  if (!/\b(chuugakkou|junior high|sd|chibi|ova|special|recap|spin)\b/i.test(normTitle)) {
+    return false;
+  }
+  return !searchTerms.some((q) => /\b(chuugakkou|junior high|sd|chibi)\b/i.test(normalizeTitle(q)));
+}
+
+function scoreSearchHit(hit: SearchHit, searchTerms: string[]): number {
+  let best = scoreCatalogMatch(hit.title, searchTerms);
+  const mainIsSpinOff = hasSpinOffMarker(hit.title, searchTerms);
+  for (const alias of hit.aliases ?? []) {
+    let s = scoreCatalogMatch(alias, searchTerms);
+    if (mainIsSpinOff && s > 0 && !hasSpinOffMarker(alias, searchTerms)) {
+      s -= 250;
+    }
+    if (s > best) best = s;
+  }
+  return best;
 }
 
 export function buildFrenchSearchTerms(queries: (string | null | undefined)[]): string[] {
@@ -339,12 +409,26 @@ async function searchAnimeSamaOrigin(origin: string, searchTerms: string[]): Pro
       const html = await res.text();
       return [
         ...html.matchAll(
-          /href="(https:\/\/anime-sama\.(?:to|org)\/catalogue\/[^"]+)"[^>]*>[\s\S]*?<h3[^>]*>([\s\S]*?)<\/h3>/g,
+          /href="(https:\/\/anime-sama\.(?:to|org)\/catalogue\/[^"]+)"[^>]*>([\s\S]*?)<\/a>/g,
         ),
-      ].map((m) => ({
-        url: m[1]!.replace(/\/+$/, ""),
-        title: m[2]!.replace(/<[^>]+>/g, "").trim(),
-      }));
+      ]
+        .map((m) => {
+          const url = m[1]!.replace(/\/+$/, "");
+          const inner = m[2] ?? "";
+          const titleRaw = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(inner)?.[1] ?? "";
+          const subtitleRaw =
+            /<p[^>]*class=["'][^"']*subtitle[^"']*["'][^>]*>([\s\S]*?)<\/p>/i.exec(inner)?.[1] ??
+            "";
+          const title = decodeHtmlEntities(titleRaw.replace(/<[^>]+>/g, ""))
+            .replace(/\s+/g, " ")
+            .trim();
+          const aliases = decodeHtmlEntities(subtitleRaw.replace(/<[^>]+>/g, ""))
+            .split(",")
+            .map((a) => a.replace(/\s+/g, " ").trim())
+            .filter((a) => a.length >= 2);
+          return { url, title, aliases };
+        })
+        .filter((h) => h.title.length > 0 || (h.aliases?.length ?? 0) > 0);
     }),
   );
   for (const s of settled) {
@@ -365,10 +449,15 @@ async function searchAnimeSamaCatalog(queries: string[]): Promise<SearchHit | nu
 
   const dedup = new Map<string, SearchHit>();
   for (const h of hits) {
-    if (!dedup.has(h.url)) dedup.set(h.url, h);
+    const prev = dedup.get(h.url);
+    if (!prev) {
+      dedup.set(h.url, h);
+    } else if ((h.aliases?.length ?? 0) > (prev.aliases?.length ?? 0)) {
+      dedup.set(h.url, h);
+    }
   }
   const scored = [...dedup.values()]
-    .map((h) => ({ hit: h, score: scoreCatalogMatch(h.title, searchTerms) }))
+    .map((h) => ({ hit: h, score: scoreSearchHit(h, searchTerms) }))
     .sort((a, b) => b.score - a.score);
 
   return scored[0] && scored[0].score >= 260 ? scored[0].hit : null;
@@ -381,8 +470,13 @@ const HOST_PRIORITY_PATTERNS: RegExp[] = [
   /vidmoly\./i,
   /ok\.ru/i,
   /uqload\./i,
+  /vk\.com/i,
+  /dingtezuni\./i,
+  /caseyseemavoid\./i,
+  /loritrainingstate\./i,
   /iframedream\./i,
   /mp4upload\./i,
+  /oneupload\./i,
   /myvi\./i,
 ];
 
@@ -391,6 +485,16 @@ function scoreEmbedHost(url: string): number {
     if (HOST_PRIORITY_PATTERNS[i]!.test(url)) return HOST_PRIORITY_PATTERNS.length - i;
   }
   return 0;
+}
+
+function expandPanelVariantPaths(rawPath: string, variant: "vf" | "vostfr"): string[] {
+  const cleaned = rawPath.replace(/^\/+|\/+$/g, "");
+  const stem = cleaned.replace(/\/(vostfr|vf)\d*$/i, "");
+  const base = stem || cleaned;
+  if (variant === "vf") {
+    return [`${base}/vf`, `${base}/vf1`, `${base}/vf2`];
+  }
+  return [`${base}/vostfr`, `${base}/vostfr1`];
 }
 
 function listCandidatePanels(
@@ -406,17 +510,15 @@ function listCandidatePanels(
 
   if (panels.length === 0) return [];
 
-  const withVariant = (rawPath: string) =>
-    rawPath.replace(/\/(vostfr|vf)\/?$/i, `/${variant}`).replace(/^\/+|\/+$/g, "");
-
   const ordered: PanelSelection[] = [];
   const seen = new Set<string>();
   const push = (path: string, localEpisode: number) => {
-    const clean = withVariant(path);
-    const k = `${clean}:${localEpisode}`;
-    if (!seen.has(k)) {
-      seen.add(k);
-      ordered.push({ path: clean, localEpisode });
+    for (const variantPath of expandPanelVariantPaths(path, variant)) {
+      const k = `${variantPath}:${localEpisode}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        ordered.push({ path: variantPath, localEpisode });
+      }
     }
   };
 
@@ -594,8 +696,29 @@ export async function resolveAnimeSamaEmbeds(params: {
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
     let fallbackUrls: string[] = [];
 
-    for (const panel of panels.slice(0, 3)) {
-      const uniqueUrls = await resolveAnimeSamaPanelUrls(hit.url, panel);
+    // Group variant paths (e.g. saison1/vf, saison1/vf1, saison1/vf2) by base stem and probe each batch in parallel.
+    const stemGroups: { stem: string; items: PanelSelection[] }[] = [];
+    const stemIndexMap = new Map<string, number>();
+    for (const p of panels) {
+      const stem = `${p.path.replace(/\/(vostfr|vf)\d*$/i, "")}:${p.localEpisode}`;
+      const existingIdx = stemIndexMap.get(stem);
+      if (existingIdx !== undefined) {
+        stemGroups[existingIdx]!.items.push(p);
+      } else {
+        stemIndexMap.set(stem, stemGroups.length);
+        stemGroups.push({ stem, items: [p] });
+      }
+    }
+
+    for (const group of stemGroups.slice(0, 3)) {
+      const settled = await Promise.allSettled(
+        group.items.map((panel) => resolveAnimeSamaPanelUrls(hit.url, panel)),
+      );
+      const uniqueUrls = [
+        ...new Set(
+          settled.flatMap((s) => (s.status === "fulfilled" ? s.value : [])).filter(Boolean),
+        ),
+      ];
       if (uniqueUrls.length === 0) continue;
       if (fallbackUrls.length === 0) fallbackUrls = uniqueUrls;
 
@@ -603,13 +726,8 @@ export async function resolveAnimeSamaEmbeds(params: {
         (a, b) => scoreEmbedHost(b) - scoreEmbedHost(a),
       );
 
-      const verified = await Promise.all(
-        sortedCandidates.map(async (u) => ({
-          url: u,
-          ok: await probeSingleEmbed(u, 2500),
-        })),
-      );
-      const workingUrls = verified.filter((v) => v.ok).map((v) => v.url);
+      const verified = await verifyEmbedCandidates(sortedCandidates, 8);
+      const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
       if (workingUrls.length > 0) {
         return workingUrls.map((u, idx) => ({
           label: `${prefix} · Lecteur ${idx + 1}`,
@@ -617,12 +735,15 @@ export async function resolveAnimeSamaEmbeds(params: {
           available: true,
         }));
       }
+      if (verified.urls.length > 0) {
+        fallbackUrls = verified.urls;
+      }
     }
 
     return fallbackUrls.map((u, idx) => ({
       label: `${prefix} · Lecteur ${idx + 1}`,
       url: u,
-      available: false,
+      available: KNOWN_WORKING_EMBED_HOSTS_RE.test(u),
     }));
   } catch {
     return [];
@@ -810,20 +931,20 @@ export async function resolveVostfreeEmbeds(params: {
     const uniqueUrls = [...new Set(rawUrls)].sort((a, b) => scoreEmbedHost(b) - scoreEmbedHost(a));
     if (uniqueUrls.length === 0) return [];
 
-    const verified = await Promise.all(
-      uniqueUrls.slice(0, 8).map(async (u) => ({
-        url: u,
-        ok: await probeSingleEmbed(u, 2500),
-      })),
-    );
-    const workingUrls = verified.filter((v) => v.ok).map((v) => v.url);
-    const finalUrls = workingUrls.length > 0 ? workingUrls : uniqueUrls.slice(0, 4);
+    const verified = await verifyEmbedCandidates(uniqueUrls, 8);
+    const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
+    const finalUrls =
+      workingUrls.length > 0
+        ? workingUrls
+        : verified.urls.length > 0
+          ? verified.urls.slice(0, 4)
+          : uniqueUrls.slice(0, 4);
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
 
     return finalUrls.map((u, idx) => ({
       label: `${prefix} · Vostfree ${idx + 1}`,
       url: u,
-      available: workingUrls.includes(u),
+      available: verified.workingSet.has(u) || workingUrls.length === 0,
     }));
   } catch {
     return [];
@@ -985,20 +1106,20 @@ export async function resolveVoiranimeEmbeds(params: {
     );
     if (uniqueUrls.length === 0) return [];
 
-    const verified = await Promise.all(
-      uniqueUrls.slice(0, 6).map(async (u) => ({
-        url: u,
-        ok: await probeSingleEmbed(u, 2500),
-      })),
-    );
-    const workingUrls = verified.filter((v) => v.ok).map((v) => v.url);
-    const finalUrls = workingUrls.length > 0 ? workingUrls : uniqueUrls.slice(0, 4);
+    const verified = await verifyEmbedCandidates(uniqueUrls, 6);
+    const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
+    const finalUrls =
+      workingUrls.length > 0
+        ? workingUrls
+        : verified.urls.length > 0
+          ? verified.urls.slice(0, 4)
+          : uniqueUrls.slice(0, 4);
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
 
     return finalUrls.map((u, idx) => ({
       label: `${prefix} · Voiranime ${idx + 1}`,
       url: u,
-      available: workingUrls.includes(u),
+      available: verified.workingSet.has(u) || workingUrls.length === 0,
     }));
   } catch {
     return [];
@@ -1142,20 +1263,20 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
     );
     if (uniqueUrls.length === 0) return [];
 
-    const verified = await Promise.all(
-      uniqueUrls.slice(0, 6).map(async (u) => ({
-        url: u,
-        ok: await probeSingleEmbed(u, 2500),
-      })),
-    );
-    const workingUrls = verified.filter((v) => v.ok).map((v) => v.url);
-    const finalUrls = workingUrls.length > 0 ? workingUrls : uniqueUrls.slice(0, 4);
+    const verified = await verifyEmbedCandidates(uniqueUrls, 6);
+    const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
+    const finalUrls =
+      workingUrls.length > 0
+        ? workingUrls
+        : verified.urls.length > 0
+          ? verified.urls.slice(0, 4)
+          : uniqueUrls.slice(0, 4);
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
 
     return finalUrls.map((u, idx) => ({
       label: `${prefix} · French-Anime ${idx + 1}`,
       url: u,
-      available: workingUrls.includes(u),
+      available: verified.workingSet.has(u) || workingUrls.length === 0,
     }));
   } catch {
     return [];
@@ -1558,6 +1679,36 @@ function normalizeCandidateMediaUrl(raw: string | undefined, baseOrigin?: string
   return /^https?:\/\//i.test(clean) ? clean : null;
 }
 
+function unpackDeanEdwards(html: string): string[] {
+  const unpacked: string[] = [];
+  const re =
+    /eval\(function\(p,a,c,k,e,[dr]\)\{[\s\S]*?\}\('([\s\S]*?)',\s*(\d+),\s*(\d+),\s*'([^']*)'\.split\('\|'\)/g;
+  for (const m of html.matchAll(re)) {
+    try {
+      const p = m[1]!.replace(/\\'/g, "'").replace(/\\\\/g, "\\");
+      const radix = Number(m[2]);
+      let count = Number(m[3]);
+      if (!Number.isFinite(radix) || radix < 2 || !Number.isFinite(count) || count > 20000)
+        continue;
+      const symtab = m[4]!.split("|");
+      const encode = (num: number): string => {
+        const prefix = num < radix ? "" : encode(Math.floor(num / radix));
+        const rem = num % radix;
+        return prefix + (rem > 35 ? String.fromCharCode(rem + 29) : rem.toString(36));
+      };
+      const dict: Record<string, string> = {};
+      while (count-- > 0) {
+        const token = encode(count);
+        dict[token] = symtab[count] || token;
+      }
+      unpacked.push(p.replace(/\b\w+\b/g, (word) => dict[word] ?? word));
+    } catch {
+      /* ignore malformed packed script */
+    }
+  }
+  return unpacked;
+}
+
 function extractHostSpecificMediaCandidates(embedUrl: string, html: string): string[] {
   const out: string[] = [];
   let origin = "";
@@ -1571,39 +1722,47 @@ function extractHostSpecificMediaCandidates(embedUrl: string, html: string): str
     if (normalized) out.push(normalized);
   };
 
+  const unpackedBlocks = unpackDeanEdwards(html);
+  const scanTarget = unpackedBlocks.length > 0 ? `${html}\n${unpackedBlocks.join("\n")}` : html;
+
   if (/sibnet\.ru/i.test(embedUrl)) {
-    const sib = /player\.src\(\[\{src:\s*["']([^"']+)["']/i.exec(html)?.[1];
+    const sib = /player\.src\(\[\{src:\s*["']([^"']+)["']/i.exec(scanTarget)?.[1];
     push(sib, "https://video.sibnet.ru");
   }
   if (/sendvid\.com/i.test(embedUrl)) {
-    push(/<source[^>]+src=["']([^"']+)["']/i.exec(html)?.[1]);
-    push(/var\s+video_source\s*=\s*["']([^"']+)["']/i.exec(html)?.[1]);
-    push(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i.exec(html)?.[1]);
+    push(/<source[^>]+src=["']([^"']+)["']/i.exec(scanTarget)?.[1]);
+    push(/var\s+video_source\s*=\s*["']([^"']+)["']/i.exec(scanTarget)?.[1]);
+    push(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i.exec(scanTarget)?.[1]);
   }
   if (
-    /vidmoly\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\./i.test(embedUrl)
+    /vidmoly\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\./i.test(
+      embedUrl,
+    )
   ) {
-    push(/sources:\s*\[\s*\{[^}]*file:\s*["']([^"']+)["']/i.exec(html)?.[1]);
-    push(/file:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1]);
-    push(/<source[^>]+src=["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1]);
+    push(/sources:\s*\[\s*\{[^}]*file:\s*["']([^"']+)["']/i.exec(scanTarget)?.[1]);
+    push(/file:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(scanTarget)?.[1]);
+    push(/<source[^>]+src=["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(scanTarget)?.[1]);
   }
   if (/uqload\./i.test(embedUrl)) {
-    push(/sources:\s*\[\s*["']([^"']+\.mp4[^"']*)["']/i.exec(html)?.[1]);
+    push(/sources:\s*\[\s*["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/i.exec(scanTarget)?.[1]);
+    push(
+      /sources:\s*\[\s*\{\s*file:\s*["']([^"']+\.(?:mp4|m3u8)[^"']*)["']/i.exec(scanTarget)?.[1],
+    );
   }
   if (/mp4upload\./i.test(embedUrl)) {
-    push(/player\.src\(\s*["']([^"']+\.mp4[^"']*)["']/i.exec(html)?.[1]);
-    push(/src:\s*["']([^"']+\.mp4[^"']*)["']/i.exec(html)?.[1]);
+    push(/player\.src\(\s*["']([^"']+\.mp4[^"']*)["']/i.exec(scanTarget)?.[1]);
+    push(/src:\s*["']([^"']+\.mp4[^"']*)["']/i.exec(scanTarget)?.[1]);
   }
   if (/ok\.ru/i.test(embedUrl)) {
-    push(/ondemandHls["']?\s*[:=]\s*["']([^"']+)["']/i.exec(html)?.[1]);
+    push(/ondemandHls["']?\s*[:=]\s*["']([^"']+)["']/i.exec(scanTarget)?.[1]);
   }
   if (/ansembed\.net|iframedream\./i.test(embedUrl)) {
-    push(/file:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(html)?.[1]);
-    push(/<source[^>]+src=["']([^"']+)["']/i.exec(html)?.[1]);
+    push(/file:\s*["']([^"']+\.(?:m3u8|mp4)[^"']*)["']/i.exec(scanTarget)?.[1]);
+    push(/<source[^>]+src=["']([^"']+)["']/i.exec(scanTarget)?.[1]);
   }
 
   const genericMatches =
-    html.match(/(?:https?:)?\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?/gi) ?? [];
+    scanTarget.match(/(?:https?:)?\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?/gi) ?? [];
   for (const m of genericMatches) push(m);
 
   return [...new Set(out)];
@@ -1623,7 +1782,7 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
   const limit = Math.max(1, opts?.maxCandidates ?? 8);
   const candidates = embeds
     .filter((e) =>
-      /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|iframedream\.|mp4upload\.|megaplay\.buzz|vidcore\.io|vidsrc\.su|vidnest\.fun|vidlink\.pro|ok\.ru|myvi\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.)/i.test(
+      /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|iframedream\.|mp4upload\.|megaplay\.buzz|vidcore\.io|vidsrc\.su|vidnest\.fun|vidlink\.pro|ok\.ru|myvi\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\.)/i.test(
         e.url,
       ),
     )
@@ -1691,14 +1850,22 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
         let activeReferer = referer;
         let matches = extractHostSpecificMediaCandidates(activeFetchUrl, body);
 
-        if (matches.length === 0 && /ansembed\.net|iframedream\./i.test(fetchUrl)) {
+        if (matches.length === 0) {
           const nestedIframe = /<iframe[^>]+src=["']([^"']+)["']/i.exec(body)?.[1];
-          const nestedUrl = normalizeCandidateMediaUrl(nestedIframe, origin);
+          const jsRedirect = /(?:window\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']/i.exec(
+            body,
+          )?.[1];
+          const followCandidate = /ansembed\.net|iframedream\./i.test(fetchUrl)
+            ? nestedIframe
+            : jsRedirect && /^https?:\/\//i.test(jsRedirect)
+              ? jsRedirect
+              : undefined;
+          const nestedUrl = normalizeCandidateMediaUrl(followCandidate, origin);
           if (nestedUrl && nestedUrl !== fetchUrl) {
             const nestedRes = await fetch(nestedUrl, {
               headers: {
                 "User-Agent": BROWSER_UA,
-                Referer: `${origin}/`,
+                Referer: fetchUrl,
                 Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
               },
               redirect: "follow",

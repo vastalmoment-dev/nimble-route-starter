@@ -90,16 +90,86 @@ const CURATED_HOLLYWOOD_ENGLISH: CuratedEntry[] = [
 
 const CURATED_FRENCH_MOVIES: CuratedEntry[] = [
   { type: "movie", imdbId: "tt1675434" }, // Intouchables
-  { type: "movie", imdbId: "tt17009710" }, // Anatomy of a Fall
-  { type: "movie", imdbId: "tt26446278" }, // The Count of Monte Cristo (2024)
-  { type: "movie", imdbId: "tt13964390" }, // Under Paris (Sous la Seine)
+  { type: "movie", imdbId: "tt30795948" }, // Un p'tit truc en plus
+  { type: "movie", imdbId: "tt9115752" }, // Chasse gardée
+  { type: "movie", imdbId: "tt26446278" }, // Le Comte de Monte-Cristo (2024)
+  { type: "movie", imdbId: "tt17009710" }, // Anatomie d'une chute
+  { type: "movie", imdbId: "tt13964390" }, // Sous la Seine (Under Paris)
+  { type: "movie", imdbId: "tt27490099" }, // L'Amour ouf
   { type: "movie", imdbId: "tt0211915" }, // Amélie
-  { type: "movie", imdbId: "tt8613070" }, // Portrait of a Lady on Fire
+  { type: "movie", imdbId: "tt8613070" }, // Portrait de la jeune fille en feu
   { type: "movie", imdbId: "tt10199590" }, // Les Misérables
-  { type: "movie", imdbId: "tt12672536" }, // The Three Musketeers: D'Artagnan
+  { type: "movie", imdbId: "tt12672536" }, // Les Trois Mousquetaires : D'Artagnan
+  { type: "movie", imdbId: "tt12672538" }, // Les Trois Mousquetaires : Milady
+  { type: "movie", imdbId: "tt0113247" }, // La Haine
+  { type: "movie", imdbId: "tt2800240" }, // Qu'est-ce qu'on a fait au Bon Dieu ?
+  { type: "movie", imdbId: "tt0250223" }, // Astérix & Obélix : Mission Cléopâtre
+  { type: "movie", imdbId: "tt1064932" }, // Bienvenue chez les Ch'tis
+  { type: "movie", imdbId: "tt1793931" }, // Les Tuche
+  { type: "movie", imdbId: "tt16606590" }, // Le Règne animal
+  { type: "movie", imdbId: "tt10404944" }, // BAC Nord
+  { type: "movie", imdbId: "tt11564570" }, // Balle perdue
+  { type: "movie", imdbId: "tt7458762" }, // Le Chant du Loup
+  { type: "movie", imdbId: "tt0152930" }, // Taxi
   { type: "series", imdbId: "tt2531336" }, // Lupin
-  { type: "series", imdbId: "tt4277922" }, // Call My Agent!
+  { type: "series", imdbId: "tt4277922" }, // Dix pour cent (Call My Agent!)
 ];
+
+const FRENCH_LOCALIZED_TITLES: Record<string, string> = {
+  tt9115752: "Chasse gardée",
+  tt30795948: "Un p'tit truc en plus",
+  tt26446278: "Le Comte de Monte-Cristo",
+  tt13964390: "Sous la Seine",
+  tt17009710: "Anatomie d'une chute",
+  tt27490099: "L'Amour ouf",
+  tt12672536: "Les Trois Mousquetaires : D'Artagnan",
+  tt12672538: "Les Trois Mousquetaires : Milady",
+  tt0211915: "Le Fabuleux Destin d'Amélie Poulain",
+  tt8613070: "Portrait de la jeune fille en feu",
+  tt2800240: "Qu'est-ce qu'on a fait au Bon Dieu ?",
+  tt0250223: "Astérix & Obélix : Mission Cléopâtre",
+  tt1064932: "Bienvenue chez les Ch'tis",
+  tt16606590: "Le Règne animal",
+  tt11564570: "Balle perdue",
+  tt7458762: "Le Chant du Loup",
+  tt4277922: "Dix pour cent",
+  tt22022452: "Vice-Versa 2",
+  tt2096673: "Vice-Versa",
+  tt13622970: "Vaiana 2",
+  tt29623480: "Le Robot sauvage",
+  tt7510222: "Moi, moche et méchant 4",
+  tt2294629: "La Reine des Neiges",
+  tt0110357: "Le Roi Lion",
+  tt0266543: "Le Monde de Nemo",
+  tt0317705: "Les Indestructibles",
+  tt8115900: "Les Bad Guys",
+  tt30017619: "Les Bad Guys 2",
+  tt3874544: "Baby Boss",
+  tt6932874: "Baby Boss 2 : Une affaire de famille",
+  tt15239678: "Dune : Deuxième Partie",
+};
+
+function localizeFrenchMovieItem(item: MediaItem, lang: CatalogLang): MediaItem {
+  const imdbId = item.imdbId;
+  if (!imdbId) return item;
+  const frTitle = FRENCH_LOCALIZED_TITLES[imdbId];
+  if (!frTitle) return item;
+  const mergedSynonyms = Array.from(
+    new Set([frTitle, item.title, item.englishTitle, ...(item.synonyms ?? [])].filter(Boolean)),
+  ) as string[];
+  if (lang === "fr") {
+    return {
+      ...item,
+      title: frTitle,
+      englishTitle: item.englishTitle ?? item.title,
+      synonyms: mergedSynonyms,
+    };
+  }
+  return {
+    ...item,
+    synonyms: mergedSynonyms,
+  };
+}
 
 const MIRACULOUS_EN_TITLES: Record<string, string> = {
   tt2580046: "Miraculous: Tales of Ladybug & Cat Noir",
@@ -414,7 +484,8 @@ export async function buildCartoonsCatalog(lang: CatalogLang): Promise<SectionCa
     return !imdb || !FRENCH_ONLY_CARTOON_IDS.has(imdb);
   };
 
-  const normalize = (list: MediaItem[]) => list.map((item) => normalizeMiraculousItem(item, lang));
+  const normalize = (list: MediaItem[]) =>
+    list.map((item) => localizeFrenchMovieItem(normalizeMiraculousItem(item, lang), lang));
 
   const pinned = normalize(pinnedRaw);
   const extra = normalize(extraRaw);
@@ -572,7 +643,7 @@ async function buildHollywoodCatalog(lang: CatalogLang): Promise<SectionCatalog>
   ] = await Promise.all([
     hydrateEntries(CURATED_HOLLYWOOD_ENGLISH, "hollywood", 16),
     lang === "fr"
-      ? hydrateEntries(CURATED_FRENCH_MOVIES, "hollywood", 14)
+      ? hydrateEntries(CURATED_FRENCH_MOVIES, "hollywood", 24)
       : Promise.resolve([] as MediaItem[]),
     lang === "fr" ? fetchWikidataImdbReleases("french") : Promise.resolve([] as CuratedEntry[]),
     fetchCinemetaCatalog("movie", "year").catch(() => [] as CinemetaMeta[]),
@@ -603,33 +674,46 @@ async function buildHollywoodCatalog(lang: CatalogLang): Promise<SectionCatalog>
   const topSeries = mapMetas(topSeriesRaw, "hollywood", { filter: isEnglishOrGlobalHollywood });
   const ratedMovies = mapMetas(ratedMoviesRaw, "hollywood", { filter: isEnglishOrGlobalHollywood });
 
-  const frenchMerged = dedupe([...frenchHits, ...frenchLive]);
+  const localizeList = (list: MediaItem[]) =>
+    list.map((item) => localizeFrenchMovieItem(item, lang));
+
+  const frenchMerged = localizeList(dedupe([...frenchHits, ...frenchLive]));
+  const curatedEnglishLoc = localizeList(curatedEnglish);
+  const airingHollywoodLoc = localizeList(airingHollywood);
+  const newMoviesLoc = localizeList(newMovies);
+  const newSeriesLoc = localizeList(newSeries);
+  const topMoviesLoc = localizeList(topMovies);
+  const topSeriesLoc = localizeList(topSeries);
+  const ratedMoviesLoc = localizeList(ratedMovies);
+
   const livePool = dedupe([
     ...frenchMerged,
-    ...airingHollywood,
-    ...curatedEnglish,
-    ...newMovies,
-    ...newSeries,
-    ...topMovies,
-    ...topSeries,
-    ...ratedMovies,
+    ...airingHollywoodLoc,
+    ...curatedEnglishLoc,
+    ...newMoviesLoc,
+    ...newSeriesLoc,
+    ...topMoviesLoc,
+    ...topSeriesLoc,
+    ...ratedMoviesLoc,
   ]);
   const presentImdb = new Set(livePool.map((i) => i.imdbId).filter(Boolean));
-  const extraFallback = fallback.filter((f) => !f.imdbId || !presentImdb.has(f.imdbId));
+  const extraFallback = localizeList(
+    fallback.filter((f) => !f.imdbId || !presentImdb.has(f.imdbId)),
+  );
 
   const englishMoviesAll = dedupe([
-    ...curatedEnglish.filter((i) => i.mediaType === "movie"),
-    ...newMovies,
-    ...topMovies,
-    ...ratedMovies,
+    ...curatedEnglishLoc.filter((i) => i.mediaType === "movie"),
+    ...newMoviesLoc,
+    ...topMoviesLoc,
+    ...ratedMoviesLoc,
     ...extraFallback.filter((i) => i.mediaType === "movie"),
   ]);
-  const newReleases = interleave(airingHollywood, newSeries, newMovies);
-  const trending = interleave(englishMoviesAll, topSeries, extraFallback);
+  const newReleases = interleave(airingHollywoodLoc, newSeriesLoc, newMoviesLoc);
+  const trending = interleave(englishMoviesAll, topSeriesLoc, extraFallback);
   const items = dedupe([
     ...frenchMerged,
-    ...airingHollywood,
-    ...curatedEnglish,
+    ...airingHollywoodLoc,
+    ...curatedEnglishLoc,
     ...newReleases,
     ...trending,
     ...extraFallback,
@@ -913,20 +997,141 @@ async function searchImdbSuggestions(query: string): Promise<MediaItem[]> {
   }
 }
 
-export async function searchLiveMediaCatalog(query: string): Promise<MediaItem[]> {
+async function searchWikidataFrenchMedia(query: string): Promise<MediaItem[]> {
+  try {
+    const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(query)}&language=fr&uselang=fr&type=item&limit=8&format=json&origin=*`;
+    const searchRes = await fetchWithTimeout(
+      searchUrl,
+      { headers: { Accept: "application/json" } },
+      3500,
+    );
+    if (!searchRes.ok) return [];
+    const searchJson = (await searchRes.json()) as {
+      search?: { id?: string }[];
+    };
+    const qids = (searchJson.search ?? [])
+      .map((s) => s.id)
+      .filter((id): id is string => Boolean(id && /^Q\d+$/.test(id)));
+    if (!qids.length) return [];
+
+    const entitiesUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(qids.join("|"))}&props=claims|labels&languages=fr|en&format=json&origin=*`;
+    const entRes = await fetchWithTimeout(
+      entitiesUrl,
+      { headers: { Accept: "application/json" } },
+      3500,
+    );
+    if (!entRes.ok) return [];
+    const entJson = (await entRes.json()) as {
+      entities?: Record<
+        string,
+        {
+          labels?: { fr?: { value?: string }; en?: { value?: string } };
+          claims?: Record<
+            string,
+            {
+              mainsnak?: {
+                datavalue?: {
+                  value?: string | { id?: string; time?: string };
+                };
+              };
+            }[]
+          >;
+        }
+      >;
+    };
+
+    const MOVIE_P31_IDS = new Set(["Q11424", "Q24869", "Q506240", "Q202866", "Q17517379"]);
+    const SERIES_P31_IDS = new Set(["Q5398426", "Q581714", "Q63952888", "Q117467246"]);
+    const ANIMATION_P31_IDS = new Set(["Q202866", "Q581714"]);
+
+    const getClaimStrings = (
+      claims: NonNullable<NonNullable<typeof entJson.entities>[string]>["claims"],
+      prop: string,
+    ): string[] => {
+      const list = claims?.[prop] ?? [];
+      const res: string[] = [];
+      for (const c of list) {
+        const val = c.mainsnak?.datavalue?.value;
+        if (typeof val === "string") res.push(val);
+        else if (val && typeof val === "object" && val.id) res.push(val.id);
+        else if (val && typeof val === "object" && val.time) res.push(val.time);
+      }
+      return res;
+    };
+
+    const out: MediaItem[] = [];
+    for (const qid of qids) {
+      const ent = entJson.entities?.[qid];
+      if (!ent?.claims) continue;
+      const imdbId = getClaimStrings(ent.claims, "P345").find((v) => /^tt\d{5,10}$/.test(v));
+      if (!imdbId) continue;
+
+      const instanceIds = getClaimStrings(ent.claims, "P31");
+      const isMovie = instanceIds.some((id) => MOVIE_P31_IDS.has(id));
+      const isSeries = instanceIds.some((id) => SERIES_P31_IDS.has(id));
+      if (!isMovie && !isSeries) continue;
+
+      const tmdbMovie = getClaimStrings(ent.claims, "P4947").find((v) => /^\d+$/.test(v));
+      const tmdbTv = getClaimStrings(ent.claims, "P4983").find((v) => /^\d+$/.test(v));
+      const tmdbId = isMovie ? (tmdbMovie ?? tmdbTv) : (tmdbTv ?? tmdbMovie);
+
+      const dateRaw =
+        getClaimStrings(ent.claims, "P577")[0] ?? getClaimStrings(ent.claims, "P580")[0];
+      const yearMatch = dateRaw ? /^\+?(\d{4})/.exec(dateRaw) : null;
+      const year = yearMatch ? Number(yearMatch[1]) : null;
+
+      const frLabel = ent.labels?.fr?.value?.trim() || "";
+      const enLabel = ent.labels?.en?.value?.trim() || "";
+      const displayTitle = frLabel || enLabel;
+      if (!displayTitle) continue;
+
+      const isAnimated = instanceIds.some((id) => ANIMATION_P31_IDS.has(id));
+      const type: "movie" | "series" = isMovie ? "movie" : "series";
+
+      out.push({
+        key: `cinemeta:${type}-${imdbId}`,
+        id: `${type}-${imdbId}`,
+        source: "cinemeta",
+        section: isAnimated ? "cartoons" : "hollywood",
+        title: displayTitle,
+        ...(enLabel ? { englishTitle: enLabel } : {}),
+        synonyms: Array.from(new Set([frLabel, enLabel].filter(Boolean))),
+        poster: `https://images.metahub.space/poster/medium/${imdbId}/img`,
+        posterHd: `https://images.metahub.space/poster/large/${imdbId}/img`,
+        backdrop: `https://images.metahub.space/background/medium/${imdbId}/img`,
+        year,
+        genres: isAnimated ? ["Animation"] : [],
+        description: "",
+        mediaType: type === "movie" ? "movie" : "tv",
+        imdbId,
+        ...(tmdbId ? { tmdbId } : {}),
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function searchLiveMediaCatalog(
+  query: string,
+  lang: CatalogLang = "en",
+): Promise<MediaItem[]> {
   const q = query.trim();
   if (q.length < 2) return [];
 
-  const [moviesRaw, seriesRaw, imdbHits] = await Promise.all([
+  const [moviesRaw, seriesRaw, imdbHits, wikidataFrHits] = await Promise.all([
     fetchCinemetaCatalog("movie", "top", { search: q }).catch(() => [] as CinemetaMeta[]),
     fetchCinemetaCatalog("series", "top", { search: q }).catch(() => [] as CinemetaMeta[]),
     searchImdbSuggestions(q),
+    lang === "fr" ? searchWikidataFrenchMedia(q) : Promise.resolve([] as MediaItem[]),
   ]);
 
+  const localize = (item: MediaItem) => localizeFrenchMovieItem(item, lang);
   const cinemetaItems = [
     ...moviesRaw.map((m) => mapCinemetaItem(m)).filter((x): x is MediaItem => x !== null),
     ...seriesRaw.map((s) => mapCinemetaItem(s)).filter((x): x is MediaItem => x !== null),
-  ];
+  ].map(localize);
 
   // Also search cached section items immediately in case external catalogs miss a curated franchise.
   const qLower = q.toLowerCase();
@@ -936,12 +1141,18 @@ export async function searchLiveMediaCatalog(query: string): Promise<MediaItem[]
       if (
         item.title.toLowerCase().includes(qLower) ||
         item.englishTitle?.toLowerCase().includes(qLower) ||
-        item.romajiTitle?.toLowerCase().includes(qLower)
+        item.romajiTitle?.toLowerCase().includes(qLower) ||
+        item.synonyms?.some((s) => s.toLowerCase().includes(qLower))
       ) {
-        cachedMatches.push(item);
+        cachedMatches.push(localize(item));
       }
     }
   }
 
-  return dedupe([...cachedMatches, ...cinemetaItems, ...imdbHits]).slice(0, 60);
+  return dedupe([
+    ...cachedMatches,
+    ...wikidataFrHits.map(localize),
+    ...cinemetaItems,
+    ...imdbHits.map(localize),
+  ]).slice(0, 60);
 }

@@ -20,7 +20,7 @@ import {
 import type { AnimeEnOnyxResolution, AnimeEnServerResolution } from "./anime-en";
 import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "./animotvslash";
 import { filterAndRankEmbeds, probeSingleEmbed, type ProbeableEmbed } from "./embed-probe";
-import { resolveMediaStream } from "./media.functions";
+import { resolveImdbByTitle, resolveMediaStream } from "./media.functions";
 import { signMediaProxyUrl } from "./media-proxy";
 import { inferStreamType, type StreamSource, type SubtitleTrack } from "./resolver";
 import { fetchAniSkipSegments, mergeSkipSegments, type SkipSegments } from "./skip-times";
@@ -269,11 +269,15 @@ function buildFrenchServersList(params: {
   const usedEmbedUrls = new Set<string>();
   const usedDirectUrls = new Set<string>();
 
+  if (params.server1.streamUrl) usedDirectUrls.add(params.server1.streamUrl);
+  if (params.server1.embedUrl) usedEmbedUrls.add(params.server1.embedUrl);
+
   for (const list of [
     params.frProviders.animeSama,
     params.frProviders.vostfree,
     params.frProviders.voiranime,
     params.frProviders.frenchAnime,
+    params.frProviders.frMirror,
   ]) {
     if (list[0]?.url) usedEmbedUrls.add(list[0].url);
   }
@@ -282,11 +286,12 @@ function buildFrenchServersList(params: {
     params.vostDirect,
     params.voirDirect,
     params.frenchAnimeDirect,
+    params.frMirrorDirect,
   ]) {
     if (dList[0]?.url) usedDirectUrls.add(dList[0].url);
   }
 
-  const allFrEmbeds = dedupeEmbeds([
+  const rawAllFrEmbeds = dedupeEmbeds([
     ...params.frProviders.frMirror,
     ...params.frProviders.animeSama,
     ...params.frProviders.vostfree,
@@ -294,13 +299,25 @@ function buildFrenchServersList(params: {
     ...params.frProviders.frenchAnime,
     ...(params.spareEmbeds ?? []),
   ]);
-  const allFrDirect = [
-    ...params.frMirrorDirect,
+  const workingFrEmbeds = rawAllFrEmbeds.filter((e) => e.available !== false);
+  const allFrEmbeds = workingFrEmbeds.length > 0 ? workingFrEmbeds : rawAllFrEmbeds;
+
+  const allFrDirect: StreamSource[] = [];
+  const seenFrDirect = new Set<string>();
+  for (const s of [
     ...params.samaDirect,
     ...params.vostDirect,
     ...params.voirDirect,
     ...params.frenchAnimeDirect,
-  ];
+    ...params.frMirrorDirect,
+  ]) {
+    if (!s.url || seenFrDirect.has(s.url)) continue;
+    seenFrDirect.add(s.url);
+    allFrDirect.push(s);
+  }
+
+  let directRotateIdx = 0;
+  let embedRotateIdx = 0;
 
   const takeSpareFrEmbeds = (): ProbeableEmbed[] => {
     const picked = allFrEmbeds.find((e) => e.available !== false && !usedEmbedUrls.has(e.url));
@@ -308,8 +325,11 @@ function buildFrenchServersList(params: {
       usedEmbedUrls.add(picked.url);
       return [picked, ...allFrEmbeds.filter((e) => e.url !== picked.url)];
     }
-    const anyAvailable = allFrEmbeds.filter((e) => e.available !== false);
-    if (anyAvailable.length > 0) return anyAvailable;
+    if (workingFrEmbeds.length > 0) {
+      const rot = workingFrEmbeds[embedRotateIdx % workingFrEmbeds.length]!;
+      embedRotateIdx++;
+      return [rot, ...workingFrEmbeds.filter((e) => e.url !== rot.url)];
+    }
     return allFrEmbeds;
   };
 
@@ -319,7 +339,16 @@ function buildFrenchServersList(params: {
       usedDirectUrls.add(picked.url);
       return [picked];
     }
+    // Only reuse an existing direct stream if we still have no working embed to distinguish mirrors,
+    // preferring unused working embeds first when all direct URLs are already allocated.
     return [];
+  };
+
+  const rotateWorkingFrDirect = (): StreamSource[] => {
+    if (allFrDirect.length === 0) return [];
+    const rot = allFrDirect[directRotateIdx % allFrDirect.length]!;
+    directRotateIdx++;
+    return [rot];
   };
 
   const slotOrBackfill = (opts: {
@@ -349,7 +378,8 @@ function buildFrenchServersList(params: {
           opts.onyxRes.subtitles.length > 0 ? opts.onyxRes.subtitles : (params.subtitles ?? []),
       });
     }
-    if (opts.directSources.length > 0 || opts.embeds.length > 0) {
+    const hasOwnWorkingEmbed = opts.embeds.some((e) => e.available !== false);
+    if (opts.directSources.length > 0 || hasOwnWorkingEmbed) {
       return buildFrenchServerEntry({
         id: opts.id,
         label: opts.label,
@@ -360,13 +390,33 @@ function buildFrenchServersList(params: {
       });
     }
     const spareDirect = takeSpareFrDirect();
-    const spareEmbeds = spareDirect.length > 0 ? [] : takeSpareFrEmbeds();
+    if (spareDirect.length > 0) {
+      return buildFrenchServerEntry({
+        id: opts.id,
+        label: opts.label,
+        provider: opts.provider,
+        embeds: opts.embeds,
+        directSources: spareDirect,
+        ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+      });
+    }
+    if (workingFrEmbeds.length > 0) {
+      return buildFrenchServerEntry({
+        id: opts.id,
+        label: opts.label,
+        provider: opts.provider,
+        embeds: takeSpareFrEmbeds(),
+        directSources: rotateWorkingFrDirect(),
+        ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+      });
+    }
+    const fallbackDirect = rotateWorkingFrDirect();
     return buildFrenchServerEntry({
       id: opts.id,
       label: opts.label,
       provider: opts.provider,
-      embeds: spareEmbeds,
-      directSources: spareDirect,
+      embeds: opts.embeds.length > 0 ? opts.embeds : allFrEmbeds,
+      directSources: fallbackDirect,
       ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
     });
   };
@@ -727,17 +777,18 @@ export async function resolveAnimeStream(
         ext.romajiTitle,
         ...(data.synonyms ?? []),
       ];
-      const frProviders = await resolveFrenchAnimeProviders({
+      const isVfMovie =
+        data.isMovie === true ? true : data.isMovie === false ? false : Boolean(ext.isMovie);
+      let frProviders = await resolveFrenchAnimeProviders({
         titles,
         episode: data.episode,
         season: data.season,
         variant: "vf",
-        isMovie:
-          data.isMovie === true ? true : data.isMovie === false ? false : Boolean(ext.isMovie),
+        isMovie: isVfMovie,
       });
 
       const vfMaxCandidates = data.forDownload ? 10 : 8;
-      const [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect, vfAniSkip] =
+      let [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect] =
         await Promise.all([
           extractDirectStreamsFromEmbeds(frProviders.animeSama, {
             langLabel: "VF",
@@ -774,17 +825,17 @@ export async function resolveAnimeStream(
             provider: "Multi-FR",
             maxCandidates: vfMaxCandidates,
           }),
-          vfAniSkipPromise,
         ]);
+      const vfAniSkip = await vfAniSkipPromise;
 
-      const mergedVfEmbeds = dedupeEmbeds([
+      let mergedVfEmbeds = dedupeEmbeds([
         ...frProviders.animeSama,
         ...frProviders.vostfree,
         ...frProviders.voiranime,
         ...frProviders.frenchAnime,
         ...frProviders.frMirror,
       ]);
-      const directVfSources = [
+      let directVfSources = [
         ...samaDirect,
         ...vostDirect,
         ...voirDirect,
@@ -792,18 +843,134 @@ export async function resolveAnimeStream(
         ...frMirrorDirect,
       ];
 
+      // Bridge compilation/premiere anime films (e.g. Dan Da Dan: First Encounter, Demon Slayer: Swordsmith Village)
+      // to their canonical opening TV arc in French VF when the movie entry itself has no VF listing.
+      if (
+        isVfMovie &&
+        directVfSources.length === 0 &&
+        !mergedVfEmbeds.some((e) => e.available !== false)
+      ) {
+        const joinedVfTitles = titles.filter(Boolean).join(" ").toLowerCase();
+        const vfCompTarget = [
+          {
+            pattern: /\bdan\s*da\s*dan\b.*\bfirst\s*encounter\b/i,
+            malId: 57334,
+            episode: 1,
+            titles: ["DAN DA DAN", "Dandadan"],
+          },
+          {
+            pattern: /\bdan\s*da\s*dan\b.*\bevil\s*eye\b/i,
+            malId: 60543,
+            episode: 1,
+            titles: ["DAN DA DAN Season 2", "Dandadan 2nd Season", "DAN DA DAN"],
+          },
+          {
+            pattern: /\bdemon\s*slayer\b.*\bswordsmith\s*village\b/i,
+            malId: 51019,
+            episode: 1,
+            titles: ["Demon Slayer: Kimetsu no Yaiba Swordsmith Village Arc", "Demon Slayer"],
+          },
+          {
+            pattern: /\bdemon\s*slayer\b.*\bhashira\s*training\b/i,
+            malId: 55701,
+            episode: 1,
+            titles: ["Demon Slayer: Kimetsu no Yaiba Hashira Training Arc", "Demon Slayer"],
+          },
+          {
+            pattern: /\bkaiju\s*no\.?\s*8\b.*\bmission\s*recon\b/i,
+            malId: 52588,
+            episode: 1,
+            titles: ["Kaiju No. 8"],
+          },
+          {
+            pattern: /\bjujutsu\s*kaisen\b.*\bhidden\s*inventory\b/i,
+            malId: 51009,
+            episode: 1,
+            titles: ["JUJUTSU KAISEN Season 2", "Jujutsu Kaisen"],
+          },
+        ].find((c) => c.pattern.test(joinedVfTitles));
+
+        if (vfCompTarget) {
+          frProviders = await resolveFrenchAnimeProviders({
+            titles: vfCompTarget.titles,
+            episode: vfCompTarget.episode,
+            season: 1,
+            variant: "vf",
+            isMovie: false,
+          });
+          [samaDirect, vostDirect, voirDirect, frenchAnimeDirect, frMirrorDirect] =
+            await Promise.all([
+              extractDirectStreamsFromEmbeds(frProviders.animeSama, {
+                langLabel: "VF",
+                streamLang: "fr",
+                serverId: "anime-sama",
+                provider: "Anime-Sama",
+                maxCandidates: vfMaxCandidates,
+              }),
+              extractDirectStreamsFromEmbeds(frProviders.vostfree, {
+                langLabel: "VF",
+                streamLang: "fr",
+                serverId: "vostfree",
+                provider: "Vostfree",
+                maxCandidates: vfMaxCandidates,
+              }),
+              extractDirectStreamsFromEmbeds(frProviders.voiranime, {
+                langLabel: "VF",
+                streamLang: "fr",
+                serverId: "voiranime",
+                provider: "Voiranime",
+                maxCandidates: vfMaxCandidates,
+              }),
+              extractDirectStreamsFromEmbeds(frProviders.frenchAnime, {
+                langLabel: "VF",
+                streamLang: "fr",
+                serverId: "french-anime",
+                provider: "French-Anime",
+                maxCandidates: vfMaxCandidates,
+              }),
+              extractDirectStreamsFromEmbeds(frProviders.frMirror, {
+                langLabel: "VF",
+                streamLang: "fr",
+                serverId: "fr-mirror",
+                provider: "Multi-FR",
+                maxCandidates: vfMaxCandidates,
+              }),
+            ]);
+          mergedVfEmbeds = dedupeEmbeds([
+            ...frProviders.animeSama,
+            ...frProviders.vostfree,
+            ...frProviders.voiranime,
+            ...frProviders.frenchAnime,
+            ...frProviders.frMirror,
+          ]);
+          directVfSources = [
+            ...samaDirect,
+            ...vostDirect,
+            ...voirDirect,
+            ...frenchAnimeDirect,
+            ...frMirrorDirect,
+          ];
+          effectiveMalId ??= vfCompTarget.malId;
+        }
+      }
+
       if (directVfSources.length > 0 || mergedVfEmbeds.some((e) => e.available !== false)) {
+        const primaryVf = directVfSources[0] ?? null;
+        const workingVfEmbeds = mergedVfEmbeds.filter((e) => e.available !== false);
+        const server1VfEmbeds = workingVfEmbeds.length > 0 ? workingVfEmbeds : mergedVfEmbeds;
         const servers = buildFrenchServersList({
           server1: {
             id: "server-1",
             label: "Serveur 1 (Par défaut)",
-            provider: "Default",
-            kind: "embed",
-            streamUrl: null,
-            embedUrl: null,
-            embedFallbacks: [],
-            downloadUrl: null,
-            available: false,
+            provider: primaryVf?.provider || "SHADOW Server 1",
+            kind: primaryVf ? "stream" : "embed",
+            streamUrl: primaryVf?.url ?? null,
+            ...(primaryVf ? { streamType: primaryVf.type } : {}),
+            embedUrl: server1VfEmbeds[0]?.url ?? null,
+            embedFallbacks: server1VfEmbeds,
+            downloadUrl: primaryVf?.downloadUrl ?? primaryVf?.url ?? null,
+            downloadType: primaryVf?.downloadType ?? primaryVf?.type ?? "hls",
+            available: Boolean(primaryVf?.url || workingVfEmbeds.length > 0),
           },
           frProviders,
           samaDirect,
@@ -822,7 +989,7 @@ export async function resolveAnimeStream(
           subtitles: [],
           ...(directVfSources.length > 0 ? { sources: directVfSources } : {}),
           servers,
-          embedUrl: mergedVfEmbeds[0]?.url ?? null,
+          embedUrl: server1VfEmbeds[0]?.url ?? mergedVfEmbeds[0]?.url ?? null,
           embedFallbacks: mergedVfEmbeds,
           hasFrenchSubtitles: false,
           isFrenchAudio: true,
@@ -1126,10 +1293,12 @@ export async function resolveAnimeStream(
         ? [{ label: "Mirror Embed", url: upstreamEmbedUrl, available: true }]
         : [];
 
-    const vostfrEmbeds = dedupeEmbeds([
+    let vostfrEmbeds = dedupeEmbeds([
       ...frProviders.animeSama,
       ...frProviders.vostfree,
       ...frProviders.voiranime,
+      ...frProviders.frenchAnime,
+      ...frProviders.frMirror,
     ]);
     const defaultServerEmbeds = dedupeEmbeds([...mirrorList, ...resolvedBaseEmbeds]);
     const embedFallbacks = dedupeEmbeds([...vostfrEmbeds, ...defaultServerEmbeds]);
@@ -1537,58 +1706,142 @@ export async function resolveAnimeStream(
       const compTarget = COMPILATION_FILM_TARGETS.find((c) => c.pattern.test(joinedMovieTitles));
       if (compTarget) {
         const compMpUrl = `https://megaplay.buzz/stream/mal/${compTarget.malId}/${compTarget.episode}/${data.audio}`;
-        const [compAniHit, compMp, compAnimo, compHi, compOnyx, compPahe] = await Promise.all([
-          queryAnimeEndpoint(compTarget.malId, { ...data, episode: compTarget.episode }).catch(
-            () => null,
-          ),
-          extractMegaplayDirectStream(compMpUrl, {
-            requestedAudio: data.audio,
-            label: "SHADOW Server 1",
-            langLabel: data.audio.toUpperCase(),
-            streamLang: data.audio === "dub" ? "en" : "ja",
-          }).catch(() => null),
-          fetchAnimoTvSlashSources({
-            anilistId: compTarget.anilistId,
-            episode: compTarget.episode,
-            audio: data.audio,
-          }).catch(() => ({ sources: [], subtitles: [] })),
-          data.lang === "en"
-            ? import("./anime-en").then((m) =>
-                m
-                  .resolveHianimeServer({
-                    titles: compTarget.titles,
-                    episode: compTarget.episode,
-                    audio: data.audio,
-                    isMovie: false,
-                  })
-                  .catch(() => null),
-              )
-            : Promise.resolve(null),
-          data.lang === "en"
-            ? import("./anime-en").then((m) =>
-                m
-                  .resolveOnyxServer({
-                    titles: compTarget.titles,
-                    episode: compTarget.episode,
-                    audio: data.audio,
-                    isMovie: false,
-                  })
-                  .catch(() => null),
-              )
-            : Promise.resolve(null),
-          data.lang === "en"
-            ? import("./anime-en").then((m) =>
-                m
-                  .resolveAnimePaheServer({
-                    titles: compTarget.titles,
-                    episode: compTarget.episode,
-                    audio: data.audio,
-                    isMovie: false,
-                  })
-                  .catch(() => null),
-              )
-            : Promise.resolve(null),
-        ]);
+        const [compAniHit, compMp, compAnimo, compHi, compOnyx, compPahe, compFr] =
+          await Promise.all([
+            queryAnimeEndpoint(compTarget.malId, { ...data, episode: compTarget.episode }).catch(
+              () => null,
+            ),
+            extractMegaplayDirectStream(compMpUrl, {
+              requestedAudio: data.audio,
+              label: "SHADOW Server 1",
+              langLabel: data.audio.toUpperCase(),
+              streamLang: data.audio === "dub" ? "en" : "ja",
+            }).catch(() => null),
+            fetchAnimoTvSlashSources({
+              anilistId: compTarget.anilistId,
+              episode: compTarget.episode,
+              audio: data.audio,
+            }).catch(() => ({ sources: [], subtitles: [] })),
+            data.lang === "en"
+              ? import("./anime-en").then((m) =>
+                  m
+                    .resolveHianimeServer({
+                      titles: compTarget.titles,
+                      episode: compTarget.episode,
+                      audio: data.audio,
+                      isMovie: false,
+                    })
+                    .catch(() => null),
+                )
+              : Promise.resolve(null),
+            data.lang === "en"
+              ? import("./anime-en").then((m) =>
+                  m
+                    .resolveOnyxServer({
+                      titles: compTarget.titles,
+                      episode: compTarget.episode,
+                      audio: data.audio,
+                      isMovie: false,
+                    })
+                    .catch(() => null),
+                )
+              : Promise.resolve(null),
+            data.lang === "en"
+              ? import("./anime-en").then((m) =>
+                  m
+                    .resolveAnimePaheServer({
+                      titles: compTarget.titles,
+                      episode: compTarget.episode,
+                      audio: data.audio,
+                      isMovie: false,
+                    })
+                    .catch(() => null),
+                )
+              : Promise.resolve(null),
+            data.lang === "fr"
+              ? resolveFrenchAnimeProviders({
+                  titles: compTarget.titles,
+                  episode: compTarget.episode,
+                  season: 1,
+                  variant: data.audio === "dub" ? "vf" : "vostfr",
+                  isMovie: false,
+                }).catch(() => null)
+              : Promise.resolve(null),
+          ]);
+
+        if (compFr) {
+          frProviders.animeSama = dedupeEmbeds([...frProviders.animeSama, ...compFr.animeSama]);
+          frProviders.vostfree = dedupeEmbeds([...frProviders.vostfree, ...compFr.vostfree]);
+          frProviders.voiranime = dedupeEmbeds([...frProviders.voiranime, ...compFr.voiranime]);
+          frProviders.frenchAnime = dedupeEmbeds([
+            ...frProviders.frenchAnime,
+            ...compFr.frenchAnime,
+          ]);
+          frProviders.frMirror = dedupeEmbeds([...frProviders.frMirror, ...compFr.frMirror]);
+          vostfrEmbeds = dedupeEmbeds([
+            ...frProviders.animeSama,
+            ...frProviders.vostfree,
+            ...frProviders.voiranime,
+            ...frProviders.frenchAnime,
+            ...frProviders.frMirror,
+          ]);
+          resolvedEmbedFallbacks = dedupeEmbeds([...vostfrEmbeds, ...resolvedDefaultEmbeds]);
+
+          const compFrLabel = data.audio === "dub" ? "VF" : "VOSTFR";
+          const compFrStreamLang = data.audio === "dub" ? "fr" : "ja";
+          const [cSama, cVost, cVoir, cFa, cMir] = await Promise.all([
+            extractDirectStreamsFromEmbeds(compFr.animeSama, {
+              langLabel: compFrLabel,
+              streamLang: compFrStreamLang,
+              serverId: "anime-sama",
+              provider: "Anime-Sama",
+              maxCandidates: 6,
+            }),
+            extractDirectStreamsFromEmbeds(compFr.vostfree, {
+              langLabel: compFrLabel,
+              streamLang: compFrStreamLang,
+              serverId: "vostfree",
+              provider: "Vostfree",
+              maxCandidates: 6,
+            }),
+            extractDirectStreamsFromEmbeds(compFr.voiranime, {
+              langLabel: compFrLabel,
+              streamLang: compFrStreamLang,
+              serverId: "voiranime",
+              provider: "Voiranime",
+              maxCandidates: 6,
+            }),
+            extractDirectStreamsFromEmbeds(compFr.frenchAnime, {
+              langLabel: compFrLabel,
+              streamLang: compFrStreamLang,
+              serverId: "french-anime",
+              provider: "French-Anime",
+              maxCandidates: 6,
+            }),
+            extractDirectStreamsFromEmbeds(compFr.frMirror, {
+              langLabel: compFrLabel,
+              streamLang: compFrStreamLang,
+              serverId: "fr-mirror",
+              provider: "Multi-FR",
+              maxCandidates: 6,
+            }),
+          ]);
+          samaDirect = [...samaDirect, ...cSama];
+          vostDirect = [...vostDirect, ...cVost];
+          voirDirect = [...voirDirect, ...cVoir];
+          frenchAnimeDirect = [...frenchAnimeDirect, ...cFa];
+          frMirrorDirect = [...frMirrorDirect, ...cMir];
+          for (const frSrc of [...cSama, ...cVost, ...cVoir, ...cFa, ...cMir]) {
+            const canon = canonicalUpstreamPathKey(frSrc.url);
+            if (canonicalSeen.has(canon)) continue;
+            canonicalSeen.add(canon);
+            rawSources.push({
+              source: frSrc,
+              quality: null,
+              priority: 5,
+            });
+          }
+        }
 
         effectiveMalId = compTarget.malId;
         if (compMp?.source?.url && compMp.rawUpstreamUrl) {
@@ -1874,26 +2127,39 @@ export async function resolveAnimeStream(
     }
 
     // Attach French subtitles for BOTH French SUB (VOSTFR) AND French DUB-to-EN-dub fallback!
-    if (data.lang === "fr" && !subtitles.some(isFrenchTrack) && ext?.imdbId) {
-      const season = data.season ?? detectAnimeSeasonFromTitles(allTitles);
-      const frSubs = await fetchFrenchOpenSubtitles({
-        imdbId: ext.imdbId,
-        episode: data.episode,
-        season,
-        isMovie: Boolean(data.isMovie || ext.isMovie),
-      });
-      for (const fs of frSubs) {
-        const subKey = canonicalSubtitleKey(fs.url);
-        if (!seenSubKeys.has(subKey)) {
-          seenSubKeys.add(subKey);
-          subtitles.push(fs);
+    if (data.lang === "fr" && !subtitles.some(isFrenchTrack)) {
+      const subLookupTitle =
+        ext?.enTitle ?? data.englishTitle ?? data.title ?? ext?.romajiTitle ?? data.romajiTitle;
+      const imdbIdForFrSubs =
+        ext?.imdbId ??
+        (subLookupTitle
+          ? await resolveImdbByTitle(subLookupTitle, isMovieEntry ? "movie" : "tv").catch(
+              () => null,
+            )
+          : null);
+      if (imdbIdForFrSubs) {
+        const season = data.season ?? detectAnimeSeasonFromTitles(allTitles);
+        const frSubs = await fetchFrenchOpenSubtitles({
+          imdbId: imdbIdForFrSubs,
+          episode: data.episode,
+          season,
+          isMovie: Boolean(data.isMovie || ext?.isMovie),
+        });
+        for (const fs of frSubs) {
+          const subKey = canonicalSubtitleKey(fs.url);
+          if (!seenSubKeys.has(subKey)) {
+            seenSubKeys.add(subKey);
+            subtitles.push(fs);
+          }
         }
-      }
-      if (frSubs.length > 0) {
-        for (const src of sources) {
-          if (!src.subtitles?.some(isFrenchTrack)) {
-            src.subtitles = [...(src.subtitles ?? []), ...frSubs];
-            src.subtitles.sort((a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang));
+        if (frSubs.length > 0) {
+          for (const src of sources) {
+            if (!src.subtitles?.some(isFrenchTrack)) {
+              src.subtitles = [...(src.subtitles ?? []), ...frSubs];
+              src.subtitles.sort(
+                (a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang),
+              );
+            }
           }
         }
       }
@@ -1946,6 +2212,8 @@ export async function resolveAnimeStream(
     const effectiveServer1Primary =
       server1Primary ?? (data.lang === "fr" ? (frBackupDirectStreams[0] ?? null) : null);
 
+    const hasWorkingVostfrEmbed = vostfrEmbeds.some((e) => e.available !== false);
+
     const servers: AnimeServerOption[] = (
       data.lang === "fr"
         ? buildFrenchServersList({
@@ -1963,13 +2231,13 @@ export async function resolveAnimeStream(
                 effectiveServer1Primary?.downloadUrl ?? effectiveServer1Primary?.url ?? null,
               downloadType:
                 effectiveServer1Primary?.downloadType ?? effectiveServer1Primary?.type ?? "hls",
-              // In French VOSTFR, Server 1 counts as matching only when French subtitles or EN-dub fallback apply,
-              // OR if none of the dedicated French VOSTFR providers have a match.
+              // In French VOSTFR, Server 1 counts as matching when French subtitles or EN-dub fallback apply,
+              // OR if no working dedicated French VOSTFR embed was found.
               available:
                 data.audio === "sub"
                   ? (Boolean(effectiveServer1Primary) &&
-                      (hasFrenchSubtitles || vostfrEmbeds.length === 0)) ||
-                    (vostfrEmbeds.length === 0 && server1HasWorkingEmbed)
+                      (hasFrenchSubtitles || !hasWorkingVostfrEmbed)) ||
+                    (!hasWorkingVostfrEmbed && server1HasWorkingEmbed)
                   : Boolean(effectiveServer1Primary) || server1HasWorkingEmbed,
             },
             frProviders,
@@ -1979,7 +2247,7 @@ export async function resolveAnimeStream(
             frenchAnimeDirect,
             frMirrorDirect: frBackupDirectStreams,
             onyxFr: enBackups.onyxBackup,
-            ...(data.audio === "sub" && (hasFrenchSubtitles || vostfrEmbeds.length === 0)
+            ...(data.audio === "sub" && (hasFrenchSubtitles || !hasWorkingVostfrEmbed)
               ? { spareEmbeds: resolvedDefaultEmbeds.filter((e) => e.available !== false) }
               : {}),
             subtitles,

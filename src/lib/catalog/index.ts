@@ -336,7 +336,7 @@ export async function computeSearchCatalog(
 ): Promise<MediaItem[]> {
   const [anime, liveMedia, cinemetaClient, shows] = await Promise.all([
     settle(searchAnime(term, lang)),
-    settle(searchLiveMediaCatalog(term)),
+    settle(searchLiveMediaCatalog(term, lang)),
     settle(searchCinemeta(term)),
     settle(searchShows(term)),
   ]);
