@@ -1,11 +1,17 @@
-import { Check, Download, Loader2 } from "lucide-react";
+import { Captions, Check, Download, FileVideo, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { isAnimeItem } from "@/lib/catalog/anime-bridge";
 import type { MediaItem } from "@/lib/catalog/types";
 import { offlineLibrary, useOfflineLibrary } from "@/lib/download/offline-db";
 import { downloads, useDownloads } from "@/lib/download/store";
 import { useT } from "@/lib/i18n";
-import { canStreamSource, type AudioOption, type ResolvedStream } from "@/lib/stream/resolver";
+import {
+  canStreamSource,
+  type AudioOption,
+  type DownloadMode,
+  type ResolvedStream,
+} from "@/lib/stream/resolver";
 import { cn } from "@/lib/utils";
 
 function hasDirectMediaStreamUrl(stream?: ResolvedStream | null): boolean {
@@ -71,10 +77,25 @@ export function DownloadButton({
   const { lang, t } = useT();
   const jobs = useDownloads();
   const offlineEntries = useOfflineLibrary();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+
   const trackAudio: AudioOption = audio ?? "sub";
   const includeSubs = Boolean(includeSubtitles);
   const seasonNum = season ?? 1;
-  const jobId = `${item.source}:${item.id}:${seasonNum}:${episode}:${trackAudio}:${lang}:${includeSubs ? "subs" : "nosubs"}${serverId ? `:${serverId}` : ""}`;
+
+  const standardJobId = `${item.source}:${item.id}:${seasonNum}:${episode}:${trackAudio}:${lang}:nosubs${serverId ? `:${serverId}` : ""}`;
+  const subSubsJobId = `${item.source}:${item.id}:${seasonNum}:${episode}:sub:${lang}:subs:animeheaven`;
+  const matchingActiveJob = jobs.find(
+    (j) =>
+      (j.id === standardJobId || j.id === subSubsJobId) &&
+      (j.status === "queued" || j.status === "resolving" || j.status === "downloading"),
+  );
+  const job =
+    matchingActiveJob ??
+    jobs.find((j) => j.id === (includeSubs ? subSubsJobId : standardJobId)) ??
+    jobs.find((j) => j.id === standardJobId || j.id === subSubsJobId);
+
   const offlineEntryId = offlineLibrary.buildId({
     source: item.source,
     id: item.id,
@@ -92,7 +113,6 @@ export function DownloadButton({
     audio: trackAudio,
     lang,
   });
-  const job = jobs.find((j) => j.id === jobId);
   const busy =
     job?.status === "queued" || job?.status === "resolving" || job?.status === "downloading";
   const savedOffline =
@@ -111,6 +131,24 @@ export function DownloadButton({
     (preferredStream !== undefined &&
       streamAvailable !== true &&
       !hasDirectMediaStreamUrl(preferredStream));
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [menuOpen]);
 
   const audioShort =
     lang === "fr" ? (trackAudio === "dub" ? "VF" : "VOSTFR") : trackAudio.toUpperCase();
@@ -132,58 +170,121 @@ export function DownloadButton({
 
   const buttonTitle = sourceUnavailable || !serverLabel ? label : `${label} (${serverLabel})`;
 
+  const startDownload = (mode: DownloadMode) => {
+    setMenuOpen(false);
+    const isSubSubs = mode === "sub-subs";
+    void downloads.start({
+      source: item.source,
+      id: item.id,
+      episode,
+      season: seasonNum,
+      mediaType: item.mediaType,
+      title: item.title,
+      poster: item.poster ?? null,
+      audio: isSubSubs ? "sub" : trackAudio,
+      includeSubtitles: isSubSubs,
+      downloadMode: mode,
+      lang,
+      isAnime,
+      anilistId: anilistId ?? undefined,
+      malId: item.malId,
+      imdbId: item.imdbId,
+      tmdbId: item.tmdbId,
+      englishTitle: item.englishTitle,
+      romajiTitle: item.romajiTitle,
+      serverId,
+      serverLabel,
+      preferredStream,
+    });
+  };
+
   return (
-    <Button
-      type="button"
-      variant={variant}
-      size={compact ? "round" : "xl"}
-      disabled={sourceUnavailable && !done && !busy}
-      className={cn(
-        compact && "size-9",
-        sourceUnavailable && !done && !busy && "cursor-not-allowed opacity-60",
-        className,
+    <div ref={wrapperRef} className="relative inline-flex" onClick={(e) => e.stopPropagation()}>
+      <Button
+        type="button"
+        variant={variant}
+        size={compact ? "round" : "xl"}
+        disabled={sourceUnavailable && !done && !busy}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        className={cn(
+          compact && "size-9",
+          sourceUnavailable && !done && !busy && "cursor-not-allowed opacity-60",
+          className,
+        )}
+        title={buttonTitle}
+        data-testid="watch-download-button"
+        data-download-server={serverId ?? "auto"}
+        data-download-url={preferredStream?.downloadUrl ?? preferredStream?.url ?? ""}
+        data-download-available={sourceUnavailable ? "false" : "true"}
+        aria-label={
+          compact
+            ? isMovie
+              ? `${label} — ${item.title}`
+              : `${label} episode ${episode}`
+            : buttonTitle
+        }
+        onClick={(e) => {
+          e.stopPropagation();
+          if (busy || (sourceUnavailable && !done)) return;
+          setMenuOpen((prev) => !prev);
+        }}
+      >
+        {busy ? <Loader2 className="animate-spin" /> : done ? <Check /> : <Download />}
+        {!compact && <span>{label}</span>}
+      </Button>
+
+      {menuOpen && (
+        <div
+          role="menu"
+          data-testid="download-options-menu"
+          aria-label={t("download.chooseOption")}
+          className={cn(
+            "absolute top-full z-50 mt-2 w-64 rounded-xl border border-foreground/15 bg-popover/95 p-1.5 text-popover-foreground shadow-card backdrop-blur-xl",
+            compact ? "right-0" : "left-0",
+          )}
+        >
+          <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            {t("download.chooseOption")}
+          </p>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="download-option-sub-subs"
+            onClick={() => startDownload("sub-subs")}
+            className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-cerulean/15 focus-visible:bg-cerulean/15 focus-visible:outline-none"
+          >
+            <Captions className="mt-0.5 size-4 shrink-0 text-cerulean" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-foreground">
+                {t("download.optionSubSubs")}
+              </span>
+              <span className="block text-[11px] text-muted-foreground">
+                {t("download.optionSubSubsDesc")}
+              </span>
+            </span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="download-option-standard"
+            onClick={() => startDownload("standard")}
+            className="mt-0.5 flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+          >
+            <FileVideo className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-xs font-semibold text-foreground">
+                {trackAudio === "dub"
+                  ? t("download.optionStandardDub")
+                  : t("download.optionStandard")}
+              </span>
+              <span className="block text-[11px] text-muted-foreground">
+                {t("download.optionStandardDesc")}
+              </span>
+            </span>
+          </button>
+        </div>
       )}
-      title={buttonTitle}
-      data-testid="watch-download-button"
-      data-download-server={serverId ?? "auto"}
-      data-download-url={preferredStream?.downloadUrl ?? preferredStream?.url ?? ""}
-      data-download-available={sourceUnavailable ? "false" : "true"}
-      aria-label={
-        compact
-          ? isMovie
-            ? `${label} — ${item.title}`
-            : `${label} episode ${episode}`
-          : buttonTitle
-      }
-      onClick={(e) => {
-        e.stopPropagation();
-        if (busy || (sourceUnavailable && !done)) return;
-        void downloads.start({
-          source: item.source,
-          id: item.id,
-          episode,
-          season: seasonNum,
-          mediaType: item.mediaType,
-          title: item.title,
-          poster: item.poster ?? null,
-          audio: trackAudio,
-          includeSubtitles: includeSubs,
-          lang,
-          isAnime,
-          anilistId: anilistId ?? undefined,
-          malId: item.malId,
-          imdbId: item.imdbId,
-          tmdbId: item.tmdbId,
-          englishTitle: item.englishTitle,
-          romajiTitle: item.romajiTitle,
-          serverId,
-          serverLabel,
-          preferredStream,
-        });
-      }}
-    >
-      {busy ? <Loader2 className="animate-spin" /> : done ? <Check /> : <Download />}
-      {!compact && <span>{label}</span>}
-    </Button>
+    </div>
   );
 }

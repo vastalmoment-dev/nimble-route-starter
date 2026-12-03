@@ -198,7 +198,13 @@ describe("VideoPlayer Center Play/Pause Animation, Download Proxy/Retries, and D
     });
     await expect(
       runChunkedDownload(
-        { url: "https://cdn.example.net/cors.mp4", type: "mp4", provider: "SHADOW", isDemo: false },
+        {
+          url: "https://cdn.example.net/cors.mp4",
+          type: "mp4",
+          provider: "SHADOW",
+          isDemo: false,
+          browserDirect: true,
+        },
         { filename: "cors" },
       ),
     ).rejects.toBeInstanceOf(PermanentDownloadError);

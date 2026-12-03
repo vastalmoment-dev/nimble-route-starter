@@ -13,8 +13,10 @@ export type DownloadWorkerInbound =
       audio?: "sub" | "dub" | undefined;
       lang?: "en" | "fr" | undefined;
       initialThrottled?: boolean | undefined;
+      initialPlaying?: boolean | undefined;
     }
   | { type: "throttle"; throttled: boolean }
+  | { type: "playing"; playing: boolean }
   | { type: "abort" };
 
 export type DownloadWorkerOutbound =
@@ -34,6 +36,7 @@ export type DownloadWorkerOutbound =
 
 const controller = new AbortController();
 let throttled = false;
+let activelyPlaying = false;
 const resumeWaiters = new Set<() => void>();
 
 async function waitWhileThrottled(signal?: AbortSignal): Promise<void> {
@@ -70,6 +73,11 @@ self.addEventListener("message", (event: MessageEvent<DownloadWorkerInbound>) =>
     return;
   }
 
+  if (msg.type === "playing") {
+    activelyPlaying = msg.playing;
+    return;
+  }
+
   if (msg.type === "abort") {
     controller.abort();
     for (const wake of resumeWaiters) wake();
@@ -79,6 +87,7 @@ self.addEventListener("message", (event: MessageEvent<DownloadWorkerInbound>) =>
 
   if (msg.type === "start") {
     throttled = Boolean(msg.initialThrottled);
+    activelyPlaying = Boolean(msg.initialPlaying);
     void runChunkedDownload(msg.stream, {
       jobId: msg.jobId,
       filename: msg.filename,
@@ -87,6 +96,7 @@ self.addEventListener("message", (event: MessageEvent<DownloadWorkerInbound>) =>
       lang: msg.lang,
       signal: controller.signal,
       waitIfThrottled: waitWhileThrottled,
+      isActivelyPlaying: () => activelyPlaying,
       onProgress: (fraction) => {
         self.postMessage({ type: "progress", fraction } satisfies DownloadWorkerOutbound);
       },

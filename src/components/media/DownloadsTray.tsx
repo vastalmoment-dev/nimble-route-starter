@@ -176,6 +176,17 @@ export function DownloadsTray() {
                     {job.status === "cancelled" && t("downloads.cancelled")}
                     {job.status === "error" && job.error}
                   </p>
+                  {job.status === "error" && job.fallbackAvailable && (
+                    <button
+                      type="button"
+                      data-testid="downloads-fallback-standard"
+                      onClick={() => downloads.fallbackToStandard(job.id)}
+                      className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-cerulean/40 bg-cerulean/10 px-2.5 py-0.5 text-[11px] font-semibold text-cerulean transition hover:bg-cerulean/20"
+                    >
+                      <Download className="size-3" />
+                      <span>{t("downloads.fallbackStandard")}</span>
+                    </button>
+                  )}
                 </div>
                 {(job.status === "error" || job.status === "cancelled") && (
                   <button

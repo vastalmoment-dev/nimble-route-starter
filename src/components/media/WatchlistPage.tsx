@@ -482,6 +482,19 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
                           <span>{t("downloads.openOffline")}</span>
                         </Button>
                       )}
+                      {job.status === "error" && job.fallbackAvailable && (
+                        <Button
+                          type="button"
+                          variant="brand"
+                          size="sm"
+                          data-testid="downloads-fallback-standard"
+                          onClick={() => downloads.fallbackToStandard(job.id)}
+                          className="min-h-9 gap-1.5 rounded-full px-3 text-xs"
+                        >
+                          <Download className="size-3.5" />
+                          <span>{t("downloads.fallbackStandard")}</span>
+                        </Button>
+                      )}
                       {(job.status === "error" || job.status === "cancelled") && (
                         <Button
                           type="button"

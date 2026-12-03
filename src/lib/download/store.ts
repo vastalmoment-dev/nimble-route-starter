@@ -4,8 +4,10 @@ import { t as translate } from "@/lib/i18n";
 import { siteLanguage } from "@/lib/i18n/language";
 import { isThumbnailSubtitleTrack } from "@/lib/player/subtitles";
 import {
+  AnimeHeavenUnavailableError,
   inferStreamType,
   resolveStream,
+  type DownloadMode,
   type ResolvedStream,
   type StreamRequest,
   type SubtitleTrack,
@@ -42,6 +44,8 @@ export interface DownloadJob {
   retrying?: boolean | undefined;
   recoverable?: boolean | undefined;
   includeSubtitles?: boolean | undefined;
+  downloadMode?: DownloadMode | undefined;
+  fallbackAvailable?: boolean | undefined;
 }
 
 export type DownloadRequest = StreamRequest & { poster?: string | null };
@@ -159,12 +163,30 @@ const update = (id: string, patch: Partial<DownloadJob>) => {
   emit();
 };
 
-function notifyToast(kind: "info" | "success" | "warning", message: string) {
+function notifyToast(kind: "info" | "success" | "warning" | "error", message: string) {
   if (typeof document === "undefined") return;
   try {
     if (kind === "success") toast.success(message, { duration: 2800 });
     else if (kind === "warning") toast.warning(message, { duration: 3000 });
+    else if (kind === "error") toast.error(message, { duration: 5000 });
     else toast.info(message, { duration: 2400 });
+  } catch {
+    /* ignore in headless environments */
+  }
+}
+
+function notifyErrorWithFallback(message: string, jobId: string) {
+  if (typeof document === "undefined") return;
+  try {
+    toast.error(message, {
+      duration: 7500,
+      action: {
+        label: translate(siteLanguage.get(), "downloads.fallbackStandard"),
+        onClick: () => {
+          downloads.fallbackToStandard(jobId);
+        },
+      },
+    });
   } catch {
     /* ignore in headless environments */
   }
@@ -219,22 +241,26 @@ function isDirectMp4Candidate(candidate: ResolvedStream): boolean {
 }
 
 function buildJobMeta(req: StreamRequest) {
-  const audio = req.audio ?? "sub";
+  const isSubSubsMode = req.downloadMode === "sub-subs";
+  const audio = isSubSubsMode ? "sub" : (req.audio ?? "sub");
   const lang = req.lang ?? siteLanguage.get();
   const isAnime = Boolean(req.isAnime || req.source === "anilist" || req.anilistId);
-  const includeSubs = Boolean(req.includeSubtitles);
+  const includeSubs = isSubSubsMode ? true : Boolean(req.includeSubtitles);
+  const effectiveServerId = isSubSubsMode ? "animeheaven" : req.serverId;
+  const effectiveServerLabel = isSubSubsMode ? "AnimeHeaven" : req.serverLabel;
   const seasonTag = req.season && req.mediaType !== "movie" ? `S${req.season}` : "";
   const isMovie = req.mediaType === "movie";
-  const subTag = isAnime ? (includeSubs ? " + Subs in video" : " · No Subs") : "";
-  const srvTag = req.serverLabel ? ` · ${req.serverLabel}` : "";
-  const audioTag = isAnime
-    ? ` (${audio.toUpperCase()}${subTag}${srvTag})`
-    : lang === "fr"
-      ? ` (FR${srvTag})`
-      : srvTag
-        ? ` (${req.serverLabel})`
-        : "";
-  const id = `${req.source}:${req.id}:${req.season ?? 1}:${req.episode}:${audio}:${lang}:${includeSubs ? "subs" : "nosubs"}${req.serverId ? `:${req.serverId}` : ""}`;
+  const subTag = isAnime || isSubSubsMode ? (includeSubs ? " + Subs in video" : " · No Subs") : "";
+  const srvTag = effectiveServerLabel ? ` · ${effectiveServerLabel}` : "";
+  const audioTag =
+    isAnime || isSubSubsMode
+      ? ` (${audio.toUpperCase()}${subTag}${srvTag})`
+      : lang === "fr"
+        ? ` (FR${srvTag})`
+        : srvTag
+          ? ` (${effectiveServerLabel})`
+          : "";
+  const id = `${req.source}:${req.id}:${req.season ?? 1}:${req.episode}:${audio}:${lang}:${includeSubs ? "subs" : "nosubs"}${effectiveServerId ? `:${effectiveServerId}` : ""}`;
   const offlineId = offlineLibrary.buildId({
     source: req.source,
     id: req.id,
@@ -248,7 +274,7 @@ function buildJobMeta(req: StreamRequest) {
   const title = `${req.title} — ${epPart}${audioTag}`;
   const filePart = isMovie ? "Movie" : `${seasonTag ? `${seasonTag}_` : ""}E${req.episode}`;
   const filename = safeFilename(
-    `${req.title}_${filePart}${isAnime ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
+    `${req.title}_${filePart}${isAnime || isSubSubsMode ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
   );
   return {
     id,
@@ -302,6 +328,9 @@ async function tryBackgroundFetchCandidate(params: {
   if (
     typeof window === "undefined" ||
     !("BackgroundFetchManager" in globalThis) ||
+    params.req.downloadMode === "sub-subs" ||
+    params.candidate.browserDirect ||
+    params.includeSubs ||
     !isDirectMp4Candidate(params.candidate) ||
     isTestRuntime()
   ) {
@@ -480,6 +509,8 @@ async function runDownload(req: DownloadRequest, isResume = false) {
       throttled: false,
       retrying: isResume,
       includeSubtitles: includeSubs,
+      downloadMode: req.downloadMode,
+      fallbackAvailable: false,
     },
     ...jobs.filter((j) => j.id !== id),
   ];
@@ -488,9 +519,10 @@ async function runDownload(req: DownloadRequest, isResume = false) {
   const controller = new AbortController();
   controllers.set(id, controller);
   let notifiedRetry = false;
+  const isSubSubsMode = req.downloadMode === "sub-subs";
 
   try {
-    const pref = req.preferredStream;
+    const pref = isSubSubsMode ? null : req.preferredStream;
     let stream: ResolvedStream = pref?.url
       ? {
           url: pref.downloadUrl || pref.url,
@@ -526,9 +558,17 @@ async function runDownload(req: DownloadRequest, isResume = false) {
                   },
                 ],
         }
-      : await resolveStream({ ...req, lang, isAnime, forDownload: true });
+      : await resolveStream({
+          ...req,
+          audio,
+          includeSubtitles: includeSubs,
+          preferredStream: null,
+          lang,
+          isAnime,
+          forDownload: true,
+        });
 
-    if (pref?.url) {
+    if (pref?.url && !isSubSubsMode) {
       const backupStream = await resolveStream({
         ...req,
         preferredStream: null,
@@ -569,7 +609,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
     update(id, { status: "downloading", retrying: false });
     const filePart = isMovie ? "Movie" : `${seasonTag ? `${seasonTag}_` : ""}E${req.episode}`;
     const filename = safeFilename(
-      `${req.title}_${filePart}${isAnime ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
+      `${req.title}_${filePart}${isAnime || isSubSubsMode ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
     );
 
     const buildAniLastDirectProxyUrl = (candidateUrl: string): string | null => {
@@ -610,7 +650,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
           ...(headers ? { headers } : {}),
           ...(combinedSubs.length ? { subtitles: combinedSubs } : {}),
         });
-        const directProxyFallback = buildAniLastDirectProxyUrl(url);
+        const directProxyFallback = s.browserDirect ? null : buildAniLastDirectProxyUrl(url);
         if (directProxyFallback && !seen.has(directProxyFallback)) {
           seen.add(directProxyFallback);
           list.push({
@@ -722,7 +762,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
       }
     }
 
-    if (!completedViaBackgroundFetch && !downloaded && req.preferredStream) {
+    if (!completedViaBackgroundFetch && !downloaded && req.preferredStream && !isSubSubsMode) {
       try {
         const freshStream = await resolveStream({
           ...req,
@@ -798,6 +838,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
       throttled: false,
       retrying: false,
       recoverable: false,
+      fallbackAvailable: false,
       error: undefined,
     });
     notifyToast(
@@ -807,18 +848,41 @@ async function runDownload(req: DownloadRequest, isResume = false) {
   } catch (error) {
     if (controller.signal.aborted || cancelledIds.has(id)) {
       cancelledIds.add(id);
-      update(id, { status: "cancelled", throttled: false, retrying: false, recoverable: false });
+      update(id, {
+        status: "cancelled",
+        throttled: false,
+        retrying: false,
+        recoverable: false,
+        fallbackAvailable: false,
+      });
       void chunkStorage.clearJobChunks(id);
     } else {
-      const isPermanent = error instanceof PermanentDownloadError;
+      const isAnimeHeavenFail =
+        isSubSubsMode ||
+        error instanceof AnimeHeavenUnavailableError ||
+        Boolean((error as { animeHeavenUnavailable?: boolean }).animeHeavenUnavailable);
+      const isPermanent = error instanceof PermanentDownloadError || isAnimeHeavenFail;
       const recoverable = !isPermanent;
+      const rawMessage = error instanceof Error ? error.message : "Download failed";
+      const errMsg =
+        error instanceof AnimeHeavenUnavailableError
+          ? translate(siteLanguage.get(), "downloads.animeHeavenUnavailable")
+          : isAnimeHeavenFail
+            ? `${translate(siteLanguage.get(), "downloads.animeHeavenUnavailable")} (${rawMessage})`
+            : rawMessage;
       update(id, {
         status: "error",
         throttled: false,
         retrying: false,
         recoverable,
-        error: error instanceof Error ? error.message : "Download failed",
+        fallbackAvailable: isAnimeHeavenFail,
+        error: errMsg,
       });
+      if (isAnimeHeavenFail) {
+        notifyErrorWithFallback(errMsg, id);
+      } else if (isPermanent) {
+        notifyToast("error", errMsg);
+      }
       if (recoverable) {
         scheduleAutoRetry(id);
       }
@@ -879,6 +943,8 @@ function enqueueRequest(req: DownloadRequest, isResume = false): Promise<void> {
       throttled: false,
       retrying: isResume,
       includeSubtitles: includeSubs,
+      downloadMode: req.downloadMode,
+      fallbackAvailable: false,
     },
     ...jobs.filter((j) => j.id !== id),
   ];
@@ -1143,6 +1209,26 @@ export const downloads = {
     if (!req) return;
     cancelledIds.delete(id);
     void enqueueRequest(req, true);
+  },
+
+  fallbackToStandard(id: string) {
+    const req = requestsById.get(id);
+    if (!req) return;
+    clearRetryTimer(id);
+    cancelledQueued.delete(id);
+    cancelledIds.delete(id);
+    requestsById.delete(id);
+    void chunkStorage.clearJobChunks(id);
+    jobs = jobs.filter((j) => j.id !== id);
+    emit();
+
+    const fallbackAudio = req.audio ?? "sub";
+    void downloads.start({
+      ...req,
+      audio: fallbackAudio,
+      includeSubtitles: false,
+      downloadMode: "standard",
+    });
   },
 
   cancel(id: string) {

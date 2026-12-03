@@ -315,6 +315,12 @@ const EN = {
   "watch.secondsLabel": "Sec",
   "watch.retryCheckOtherSources": "Retry / Check Other Sources",
   "download.unavailableForSource": "Download unavailable for this source",
+  "download.chooseOption": "Choose download option",
+  "download.optionSubSubs": "Sub + Subtitles",
+  "download.optionSubSubsDesc": "AnimeHeaven · Video + embedded subtitles",
+  "download.optionStandard": "Standard / No Subtitles",
+  "download.optionStandardDub": "Standard / Dub",
+  "download.optionStandardDesc": "Default direct video source",
 
   // VideoPlayer Controls
   "player.play": "Play",
@@ -473,6 +479,8 @@ const EN = {
   "downloads.cancelled": "Cancelled",
   "downloads.cancelAria": "Cancel download",
   "downloads.dismissAria": "Dismiss",
+  "downloads.animeHeavenUnavailable": "AnimeHeaven source is unavailable for this title.",
+  "downloads.fallbackStandard": "Try Standard Download",
 
   // Persistent Mini-Player Bar
   "miniPlayer.playing": "Now Playing",
@@ -820,6 +828,12 @@ const FR: Record<TranslationKey, string> = {
   "watch.secondsLabel": "Sec",
   "watch.retryCheckOtherSources": "Réessayer / Vérifier d'autres sources",
   "download.unavailableForSource": "Téléchargement indisponible pour cette source",
+  "download.chooseOption": "Choisir le format",
+  "download.optionSubSubs": "Sub + Sous-titres",
+  "download.optionSubSubsDesc": "AnimeHeaven · Vidéo + sous-titres intégrés",
+  "download.optionStandard": "Standard / Sans sous-titres",
+  "download.optionStandardDub": "Standard / VF · Dub",
+  "download.optionStandardDesc": "Source vidéo directe par défaut",
 
   // VideoPlayer Controls
   "player.play": "Lecture",
@@ -979,6 +993,8 @@ const FR: Record<TranslationKey, string> = {
   "downloads.cancelled": "Annulé",
   "downloads.cancelAria": "Annuler le téléchargement",
   "downloads.dismissAria": "Fermer",
+  "downloads.animeHeavenUnavailable": "Source AnimeHeaven indisponible pour ce titre.",
+  "downloads.fallbackStandard": "Essayer en Standard",
 
   // Persistent Mini-Player Bar
   "miniPlayer.playing": "Lecture en cours",

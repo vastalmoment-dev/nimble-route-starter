@@ -16,7 +16,8 @@ import { chunkStorage, hasIndexedDb } from "./offline-db";
 import { muxMpegTsVideoAndAudio } from "./ts-mux";
 
 const CHUNK_FLUSH_BYTES = 512 * 1024;
-export const MAX_DOWNLOAD_RETRIES = 6;
+export const MAX_DOWNLOAD_RETRIES = 2;
+export const ACTIVE_PLAYBACK_SEGMENT_DELAY_MS = 250;
 
 function isHlsStreamUrl(url: string): boolean {
   return (
@@ -70,6 +71,16 @@ export function resolveDownloadUrl(
     }
   }
   return `/api/proxy-download?${params.toString()}`;
+}
+
+export function resolveChunkTargetUrl(
+  rawUrl: string,
+  headers?: Record<string, string>,
+  filename?: string,
+  browserDirect?: boolean,
+): string {
+  if (browserDirect) return rawUrl;
+  return resolveDownloadUrl(rawUrl, headers, filename);
 }
 
 interface CapacitorFilesystemPlugin {
@@ -157,6 +168,7 @@ export interface ChunkEngineOptions {
   lang?: "en" | "fr" | undefined;
   signal?: AbortSignal | undefined;
   waitIfThrottled?: ((signal?: AbortSignal) => Promise<void>) | undefined;
+  isActivelyPlaying?: (() => boolean) | undefined;
   onProgress?: ((fraction: number) => void) | undefined;
   onRetry?: ((attempt: number, error: Error) => void) | undefined;
 }
@@ -374,15 +386,17 @@ async function fetchMediaSegmentsSequential(
     signal?: AbortSignal | undefined;
     cooldown: RateCooldown;
     streamHeaders?: Record<string, string> | undefined;
+    browserDirect?: boolean | undefined;
     onSegmentDone: () => void;
     onRetry?: ((attempt: number, error: Error) => void) | undefined;
     waitIfThrottled?: ((signal?: AbortSignal) => Promise<void>) | undefined;
+    isActivelyPlaying?: (() => boolean) | undefined;
   },
 ): Promise<ArrayBuffer[]> {
   let cryptoKey: CryptoKey | null = null;
   if (playlist.key?.method === "AES-128") {
     const keyRes = await fetchWithRetry(
-      resolveDownloadUrl(playlist.key.uri, opts.streamHeaders),
+      resolveChunkTargetUrl(playlist.key.uri, opts.streamHeaders, undefined, opts.browserDirect),
       opts.signal,
       1 + MAX_DOWNLOAD_RETRIES,
       opts.cooldown,
@@ -420,19 +434,24 @@ async function fetchMediaSegmentsSequential(
   }
 
   // Fetch missing HLS segments one at a time (concurrency = 1) and persist each segment to IndexedDB
+  let fetchedAny = false;
   for (let index = 0; index < urls.length; index++) {
     if (parts[index]) continue;
     if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    if (fetchedAny && opts.isActivelyPlaying?.()) {
+      await waitAbortable(ACTIVE_PLAYBACK_SEGMENT_DELAY_MS, opts.signal);
+    }
     if (opts.waitIfThrottled) await opts.waitIfThrottled(opts.signal);
 
     const res = await fetchWithRetry(
-      resolveDownloadUrl(urls[index]!, opts.streamHeaders),
+      resolveChunkTargetUrl(urls[index]!, opts.streamHeaders, undefined, opts.browserDirect),
       opts.signal,
       1 + MAX_DOWNLOAD_RETRIES,
       opts.cooldown,
       opts.onRetry,
       opts.waitIfThrottled,
     );
+    fetchedAny = true;
     let buf = await res.arrayBuffer();
     if (cryptoKey && (!hasInit || index > 0)) {
       const segSeq = seqBase + (hasInit ? index - 1 : index);
@@ -489,6 +508,7 @@ async function fetchHlsSubtitleFallbackVtt(
   masterBaseUrl: string,
   opts: ChunkEngineOptions,
   streamHeaders?: Record<string, string>,
+  browserDirect?: boolean,
 ): Promise<string | null> {
   if (!opts.includeSubtitles) return null;
   const subTracks = parseSubtitleTracks(masterText, masterBaseUrl);
@@ -496,7 +516,12 @@ async function fetchHlsSubtitleFallbackVtt(
   if (!picked) return null;
 
   try {
-    const subPlaylistUrl = resolveDownloadUrl(picked.uri, streamHeaders);
+    const subPlaylistUrl = resolveChunkTargetUrl(
+      picked.uri,
+      streamHeaders,
+      undefined,
+      browserDirect,
+    );
     const subBaseUrl = extractUpstreamBaseUrl(subPlaylistUrl);
     const body = await fetchText(subPlaylistUrl, opts.signal);
     if (!body.includes("#EXTM3U")) {
@@ -509,7 +534,7 @@ async function fetchHlsSubtitleFallbackVtt(
     for (const segUri of parsedSub.segments) {
       if (opts.signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const segRes = await fetchWithRetry(
-        resolveDownloadUrl(segUri, streamHeaders),
+        resolveChunkTargetUrl(segUri, streamHeaders, undefined, browserDirect),
         opts.signal,
         2,
       );
@@ -541,7 +566,12 @@ async function fetchHlsChunked(
   initialSubtitleVtt: string | null,
 ): Promise<{ blob: Blob; ext: string; mimeType: string; subtitleVtt: string | null }> {
   let subtitleVtt = initialSubtitleVtt;
-  const playlistUrl = resolveDownloadUrl(stream.url, stream.headers);
+  const playlistUrl = resolveChunkTargetUrl(
+    stream.url,
+    stream.headers,
+    undefined,
+    stream.browserDirect,
+  );
   const baseUrl = extractUpstreamBaseUrl(playlistUrl);
   const text = await fetchText(playlistUrl, opts.signal, opts.onRetry);
   let playlist: MediaPlaylist | null = null;
@@ -565,7 +595,12 @@ async function fetchHlsChunked(
 
     for (const variant of orderedVariants) {
       try {
-        const variantUrl = resolveDownloadUrl(variant.uri, stream.headers);
+        const variantUrl = resolveChunkTargetUrl(
+          variant.uri,
+          stream.headers,
+          undefined,
+          stream.browserDirect,
+        );
         const variantBaseUrl = extractUpstreamBaseUrl(variantUrl);
         const variantText = await fetchText(variantUrl, opts.signal, opts.onRetry);
         const parsed = parseMediaPlaylist(variantText, variantBaseUrl);
@@ -589,7 +624,12 @@ async function fetchHlsChunked(
         });
         if (chosenAudio) {
           try {
-            const audioUrl = resolveDownloadUrl(chosenAudio.uri, stream.headers);
+            const audioUrl = resolveChunkTargetUrl(
+              chosenAudio.uri,
+              stream.headers,
+              undefined,
+              stream.browserDirect,
+            );
             const audioBaseUrl = extractUpstreamBaseUrl(audioUrl);
             const audioText = await fetchText(audioUrl, opts.signal, opts.onRetry);
             const parsedAudio = parseMediaPlaylist(audioText, audioBaseUrl);
@@ -623,6 +663,7 @@ async function fetchHlsChunked(
         masterBaseUrl,
         opts,
         stream.headers,
+        stream.browserDirect,
       );
     }
   } else {
@@ -684,9 +725,11 @@ async function fetchHlsChunked(
       signal: opts.signal,
       cooldown,
       streamHeaders: stream.headers,
+      browserDirect: stream.browserDirect,
       onSegmentDone,
       onRetry: opts.onRetry,
       waitIfThrottled: opts.waitIfThrottled,
+      isActivelyPlaying: opts.isActivelyPlaying,
     });
     const audioParts = effectiveAudioPlaylist
       ? await fetchMediaSegmentsSequential(effectiveAudioPlaylist, {
@@ -696,9 +739,11 @@ async function fetchHlsChunked(
           signal: opts.signal,
           cooldown,
           streamHeaders: stream.headers,
+          browserDirect: stream.browserDirect,
           onSegmentDone,
           onRetry: opts.onRetry,
           waitIfThrottled: opts.waitIfThrottled,
+          isActivelyPlaying: opts.isActivelyPlaying,
         })
       : [];
 
@@ -844,7 +889,12 @@ async function fetchFileChunked(
     memBlobs.push(partBlob);
   };
 
-  const targetUrl = resolveDownloadUrl(stream.url, stream.headers, `${opts.filename}.mp4`);
+  const targetUrl = resolveChunkTargetUrl(
+    stream.url,
+    stream.headers,
+    `${opts.filename}.mp4`,
+    stream.browserDirect,
+  );
   let hlsRedirectStream: ResolvedStream | null = null;
 
   try {
@@ -1005,6 +1055,9 @@ async function fetchFileChunked(
 
           if (pendingBytes >= CHUNK_FLUSH_BYTES) {
             await flushPending();
+            if (opts.isActivelyPlaying?.()) {
+              await waitAbortable(ACTIVE_PLAYBACK_SEGMENT_DELAY_MS, opts.signal);
+            }
           }
           if (totalExpected > 0) {
             opts.onProgress?.(Math.min(1, received / totalExpected));
@@ -1104,7 +1157,12 @@ async function fetchBestSubtitleVtt(
 
   for (const candidate of ordered) {
     try {
-      const subUrl = resolveDownloadUrl(candidate.url, stream.headers);
+      const subUrl = resolveChunkTargetUrl(
+        candidate.url,
+        stream.headers,
+        undefined,
+        stream.browserDirect,
+      );
       const res = await fetchWithRetry(subUrl, opts.signal, 2);
       const rawText = await res.text();
       if (

@@ -61,6 +61,7 @@ function downloadViaWorker(
     let settled = false;
     let startedProgress = false;
     let lastThrottled = playbackBufferMonitor.isStreamingStarved(DOWNLOAD_BUFFER_MIN_SECONDS);
+    let lastPlaying = playbackBufferMonitor.isActivelyPlaying();
     opts.onThrottleChange?.(lastThrottled);
 
     const unsubscribeMonitor = playbackBufferMonitor.subscribe(() => {
@@ -70,6 +71,18 @@ function downloadViaWorker(
         opts.onThrottleChange?.(next);
         try {
           worker.postMessage({ type: "throttle", throttled: next } satisfies DownloadWorkerInbound);
+        } catch {
+          /* ignore */
+        }
+      }
+      const nextPlaying = playbackBufferMonitor.isActivelyPlaying();
+      if (nextPlaying !== lastPlaying) {
+        lastPlaying = nextPlaying;
+        try {
+          worker.postMessage({
+            type: "playing",
+            playing: nextPlaying,
+          } satisfies DownloadWorkerInbound);
         } catch {
           /* ignore */
         }
@@ -145,6 +158,7 @@ function downloadViaWorker(
       audio: opts.audio,
       lang: opts.lang,
       initialThrottled: lastThrottled,
+      initialPlaying: lastPlaying,
     } satisfies DownloadWorkerInbound);
   });
 }
@@ -185,6 +199,7 @@ async function runInlineDownload(
           opts.onThrottleChange?.(false);
         }
       },
+      isActivelyPlaying: () => playbackBufferMonitor.isActivelyPlaying(),
       onProgress: opts.onProgress,
       onRetry: opts.onRetry,
     });

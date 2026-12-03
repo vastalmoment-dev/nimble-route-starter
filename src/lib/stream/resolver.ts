@@ -6,6 +6,7 @@ export type { SkipInterval, SkipSegments };
 
 export type StreamType = "hls" | "mp4";
 export type AudioOption = "sub" | "dub";
+export type DownloadMode = "sub-subs" | "standard";
 
 export interface SubtitleTrack {
   url: string;
@@ -25,6 +26,7 @@ export interface StreamSource {
   downloadUrl?: string | null | undefined;
   downloadType?: StreamType | undefined;
   skipSegments?: SkipSegments | undefined;
+  browserDirect?: boolean | undefined;
 }
 
 export interface ResolvedStream {
@@ -40,6 +42,8 @@ export interface ResolvedStream {
   downloadUrl?: string | null | undefined;
   downloadType?: StreamType | undefined;
   skipSegments?: SkipSegments | null | undefined;
+  /** When true, fetch video segments directly in the browser worker without hitting server media-proxy. */
+  browserDirect?: boolean | undefined;
 }
 
 export interface StreamRequest {
@@ -64,6 +68,18 @@ export interface StreamRequest {
   serverLabel?: string | undefined;
   preferredStream?: ResolvedStream | null | undefined;
   forDownload?: boolean | undefined;
+  downloadMode?: DownloadMode | undefined;
+}
+
+export class AnimeHeavenUnavailableError extends Error {
+  readonly permanent = true;
+  readonly fallbackAvailable = true;
+  readonly animeHeavenUnavailable = true;
+
+  constructor(message = "AnimeHeaven source is unavailable for this title.") {
+    super(message);
+    this.name = "AnimeHeavenUnavailableError";
+  }
 }
 
 /** Any backend that can answer `{ url, type }` for a title plugs in here. */
@@ -395,7 +411,94 @@ export function canStreamSource(source?: Source): boolean {
   );
 }
 
+/** Dedicated AnimeHeaven resolver for "Sub + Subtitles" browser-direct downloads. */
+export const animeHeavenResolver: StreamResolver = {
+  name: "animeheaven",
+  async resolve(req) {
+    let targetAnilistId = req.anilistId ?? (req.source === "anilist" ? req.id : null);
+    if (!targetAnilistId && req.isAnime) {
+      const { resolveAniListIdForItem } = await import("@/lib/catalog/anime-bridge");
+      targetAnilistId = await resolveAniListIdForItem({
+        source: req.source,
+        id: req.id,
+        title: req.title,
+        englishTitle: req.englishTitle,
+        romajiTitle: req.romajiTitle,
+        imdbId: req.imdbId,
+        tmdbId: req.tmdbId,
+      }).catch(() => null);
+    }
+
+    const validAnilistId =
+      targetAnilistId && /^\d+$/.test(targetAnilistId) ? targetAnilistId : null;
+    let resolvedEpisode = req.episode;
+    let resolvedAnilistId = validAnilistId;
+    let malId = req.malId ?? null;
+    let resolvedTitle = req.title;
+    let englishTitle = req.englishTitle ?? null;
+    let romajiTitle = req.romajiTitle ?? null;
+
+    if (resolvedAnilistId) {
+      const continuousEpisode = await resolveContinuousAnimeEpisode(req);
+      const { resolveAnimeSeasonTarget } = await import("@/lib/catalog/anime-bridge");
+      const target = await resolveAnimeSeasonTarget({
+        source: req.source,
+        canonicalAnilistId: resolvedAnilistId,
+        season: req.season,
+        episode: req.episode,
+        mediaType: req.mediaType,
+        malId: req.malId,
+        title: req.title,
+        englishTitle: req.englishTitle,
+        romajiTitle: req.romajiTitle,
+        continuousEpisode,
+      });
+      resolvedAnilistId = target.anilistId;
+      resolvedEpisode = target.episode;
+      malId = target.malId ?? malId;
+      resolvedTitle = target.title ?? resolvedTitle;
+      englishTitle = target.englishTitle ?? englishTitle;
+      romajiTitle = target.romajiTitle ?? romajiTitle;
+    }
+
+    const { getAnimeHeavenDownloadStream } = await import("./animeheaven.functions");
+    const result = await getAnimeHeavenDownloadStream({
+      data: {
+        anilistId: resolvedAnilistId,
+        malId,
+        imdbId: req.imdbId ?? null,
+        episode: resolvedEpisode,
+        season: req.season ?? 1,
+        lang: req.lang ?? siteLanguage.get(),
+        isMovie: req.mediaType === "movie",
+        title: resolvedTitle,
+        englishTitle,
+        romajiTitle,
+      },
+    });
+
+    if (!result.ok || !result.streamUrl) {
+      throw new AnimeHeavenUnavailableError(
+        result.error || "AnimeHeaven source is unavailable for this title.",
+      );
+    }
+
+    return {
+      url: result.streamUrl,
+      type: result.type,
+      provider: result.provider || "AnimeHeaven",
+      isDemo: false,
+      browserDirect: true,
+      ...(result.headers ? { headers: result.headers } : {}),
+      subtitles: result.subtitles ?? [],
+    };
+  },
+};
+
 function configuredResolvers(req: StreamRequest): StreamResolver[] {
+  if (req.downloadMode === "sub-subs") {
+    return [animeHeavenResolver];
+  }
   const list: StreamResolver[] = [];
   if (req.source === "anilist" || req.isAnime || req.anilistId) {
     list.push(aniLastResolver);
@@ -410,18 +513,29 @@ function configuredResolvers(req: StreamRequest): StreamResolver[] {
 /** Tries each resolver in order; the first `{url, type}` wins. */
 export async function resolveStream(
   req: StreamRequest,
-  resolvers = configuredResolvers(req),
+  resolvers?: StreamResolver[],
 ): Promise<ResolvedStream> {
-  if (req.preferredStream?.url) {
+  if (req.downloadMode !== "sub-subs" && req.preferredStream?.url) {
     return req.preferredStream;
   }
-  for (const r of resolvers) {
+  const activeResolvers = resolvers ?? configuredResolvers(req);
+  let lastError: unknown = null;
+  for (const r of activeResolvers) {
     try {
       const out = await r.resolve(req);
       if (out) return out;
     } catch (error) {
+      lastError = error;
+      if (error instanceof AnimeHeavenUnavailableError) {
+        throw error;
+      }
       console.warn(`Stream resolver "${r.name}" failed`, error);
     }
+  }
+  if (req.downloadMode === "sub-subs") {
+    throw lastError instanceof AnimeHeavenUnavailableError
+      ? lastError
+      : new AnimeHeavenUnavailableError("AnimeHeaven source is unavailable for this title.");
   }
   throw new Error("No downloadable stream is available for this title yet.");
 }
