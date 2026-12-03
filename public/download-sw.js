@@ -350,6 +350,11 @@ self.addEventListener("backgroundfetchsuccess", (event) => {
         title: meta.title,
         poster: meta.poster || null,
         mediaType: meta.mediaType,
+        ...(meta.section ? { section: meta.section } : {}),
+        ...(meta.category ? { category: meta.category } : {}),
+        ...(Array.isArray(meta.subtitles) && meta.subtitles.length
+          ? { subtitles: meta.subtitles }
+          : {}),
         filename: meta.filename,
         ext: meta.ext || "mp4",
         mimeType: videoBlob.type || meta.mimeType || "video/mp4",

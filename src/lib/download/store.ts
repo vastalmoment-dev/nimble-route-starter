@@ -240,26 +240,65 @@ function isDirectMp4Candidate(candidate: ResolvedStream): boolean {
   return candidate.type === "mp4" || /\.mp4(\?|#|$)/i.test(url);
 }
 
+function resolveDownloadCategory(
+  req: Pick<
+    StreamRequest,
+    "category" | "section" | "isAnime" | "source" | "anilistId" | "mediaType"
+  >,
+): string {
+  if (req.category?.trim()) return req.category.trim();
+  if (req.isAnime || req.source === "anilist" || req.anilistId || req.section === "anime") {
+    return "anime";
+  }
+  switch (req.section) {
+    case "k-dramas":
+      return "kdrama";
+    case "nollywood":
+      return "nollywood";
+    case "bollywood":
+      return "bollywood";
+    case "tollywood":
+      return "tollywood";
+    case "cartoons":
+      return "cartoon";
+    case "hollywood":
+      return req.mediaType === "movie" ? "movie" : "series";
+    default:
+      return req.mediaType === "movie" ? "movie" : "series";
+  }
+}
+
+function isLikelyEmbedPageUrl(url: string): boolean {
+  if (!url) return false;
+  if (/\/api\/embed\b/i.test(url)) return true;
+  return /^https?:\/\/[^/]*(?:bingeapi\.|primesrc\.|vidcore\.|vidsrc\.|vidfast\.|vidnest\.|vidlink\.|frembed\.|fsapi\.|nontongo\.|youtube\.com|youtu\.be)/i.test(
+    url,
+  );
+}
+
 function buildJobMeta(req: StreamRequest) {
+  const isAnime = Boolean(
+    req.isAnime || req.source === "anilist" || req.anilistId || req.section === "anime",
+  );
   const isSubSubsMode = req.downloadMode === "sub-subs";
-  const audio = isSubSubsMode ? "sub" : (req.audio ?? "sub");
+  const useAnimeHeaven = isSubSubsMode && isAnime;
+  const audio = useAnimeHeaven ? "sub" : (req.audio ?? "sub");
   const lang = req.lang ?? siteLanguage.get();
-  const isAnime = Boolean(req.isAnime || req.source === "anilist" || req.anilistId);
   const includeSubs = isSubSubsMode ? true : Boolean(req.includeSubtitles);
-  const effectiveServerId = isSubSubsMode ? "animeheaven" : req.serverId;
-  const effectiveServerLabel = isSubSubsMode ? "AnimeHeaven" : req.serverLabel;
+  const effectiveServerId = useAnimeHeaven ? "animeheaven" : req.serverId;
+  const effectiveServerLabel = useAnimeHeaven ? "AnimeHeaven" : req.serverLabel;
   const seasonTag = req.season && req.mediaType !== "movie" ? `S${req.season}` : "";
   const isMovie = req.mediaType === "movie";
-  const subTag = isAnime || isSubSubsMode ? (includeSubs ? " + Subs in video" : " · No Subs") : "";
+  const category = resolveDownloadCategory(req);
+  const subTag = includeSubs ? " + Subs in video" : isAnime ? " · No Subs" : "";
   const srvTag = effectiveServerLabel ? ` · ${effectiveServerLabel}` : "";
-  const audioTag =
-    isAnime || isSubSubsMode
-      ? ` (${audio.toUpperCase()}${subTag}${srvTag})`
-      : lang === "fr"
-        ? ` (FR${srvTag})`
-        : srvTag
-          ? ` (${effectiveServerLabel})`
-          : "";
+  const audioTag = isAnime
+    ? ` (${audio.toUpperCase()}${subTag}${srvTag})`
+    : lang === "fr"
+      ? ` (FR${includeSubs ? " + Subs in video" : ""}${srvTag})`
+      : includeSubs || effectiveServerLabel
+        ? ` (${[includeSubs ? "Subs in video" : "", effectiveServerLabel].filter(Boolean).join(" · ")})`
+        : "";
   const id = `${req.source}:${req.id}:${req.season ?? 1}:${req.episode}:${audio}:${lang}:${includeSubs ? "subs" : "nosubs"}${effectiveServerId ? `:${effectiveServerId}` : ""}`;
   const offlineId = offlineLibrary.buildId({
     source: req.source,
@@ -274,7 +313,11 @@ function buildJobMeta(req: StreamRequest) {
   const title = `${req.title} — ${epPart}${audioTag}`;
   const filePart = isMovie ? "Movie" : `${seasonTag ? `${seasonTag}_` : ""}E${req.episode}`;
   const filename = safeFilename(
-    `${req.title}_${filePart}${isAnime || isSubSubsMode ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
+    `${req.title}_${filePart}${
+      isAnime
+        ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}`
+        : `${lang === "fr" ? "_FR" : ""}${includeSubs ? "_Subs" : ""}`
+    }`,
   );
   return {
     id,
@@ -287,6 +330,8 @@ function buildJobMeta(req: StreamRequest) {
     seasonTag,
     isMovie,
     isAnime,
+    useAnimeHeaven,
+    category,
   };
 }
 
@@ -364,6 +409,9 @@ async function tryBackgroundFetchCandidate(params: {
       clientTitle: params.title,
       poster: params.req.poster ?? null,
       mediaType: params.req.mediaType,
+      ...(params.req.section ? { section: params.req.section } : {}),
+      category: resolveDownloadCategory(params.req),
+      ...(params.candidate.subtitles?.length ? { subtitles: params.candidate.subtitles } : {}),
       filename: params.filename,
       ext: "mp4",
       mimeType: "video/mp4",
@@ -469,8 +517,18 @@ function scheduleAutoRetry(id: string) {
 }
 
 async function runDownload(req: DownloadRequest, isResume = false) {
-  const { id, offlineId, title, audio, lang, includeSubs, seasonTag, isMovie, isAnime } =
-    buildJobMeta(req);
+  const {
+    id,
+    offlineId,
+    title,
+    filename: builtFilename,
+    audio,
+    lang,
+    includeSubs,
+    isAnime,
+    useAnimeHeaven,
+    category,
+  } = buildJobMeta(req);
   requestsById.set(id, req);
   clearRetryTimer(id);
 
@@ -522,7 +580,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
   const isSubSubsMode = req.downloadMode === "sub-subs";
 
   try {
-    const pref = isSubSubsMode ? null : req.preferredStream;
+    const pref = useAnimeHeaven ? null : req.preferredStream;
     let stream: ResolvedStream = pref?.url
       ? {
           url: pref.downloadUrl || pref.url,
@@ -568,7 +626,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
           forDownload: true,
         });
 
-    if (pref?.url && !isSubSubsMode) {
+    if (pref?.url && !useAnimeHeaven) {
       const backupStream = await resolveStream({
         ...req,
         preferredStream: null,
@@ -607,10 +665,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
     }
 
     update(id, { status: "downloading", retrying: false });
-    const filePart = isMovie ? "Movie" : `${seasonTag ? `${seasonTag}_` : ""}E${req.episode}`;
-    const filename = safeFilename(
-      `${req.title}_${filePart}${isAnime || isSubSubsMode ? `_${audio.toUpperCase()}${includeSubs ? "" : "_NoSub"}` : lang === "fr" ? "_FR" : ""}`,
-    );
+    const filename = builtFilename;
 
     const buildAniLastDirectProxyUrl = (candidateUrl: string): string | null => {
       if (!/^\/api\/anilast\/(?:hls|stream)\?/i.test(candidateUrl)) return null;
@@ -640,7 +695,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
         headers?: Record<string, string>,
         subtitles?: ResolvedStream["subtitles"],
       ) => {
-        if (!url || seen.has(url)) return;
+        if (!url || seen.has(url) || isLikelyEmbedPageUrl(url)) return;
         seen.add(url);
         const combinedSubs = mergeSubtitles(subtitles, allResolvedSubs);
         list.push({
@@ -762,7 +817,7 @@ async function runDownload(req: DownloadRequest, isResume = false) {
       }
     }
 
-    if (!completedViaBackgroundFetch && !downloaded && req.preferredStream && !isSubSubsMode) {
+    if (!completedViaBackgroundFetch && !downloaded && req.preferredStream && !useAnimeHeaven) {
       try {
         const freshStream = await resolveStream({
           ...req,
@@ -803,10 +858,18 @@ async function runDownload(req: DownloadRequest, isResume = false) {
     }
 
     if (!completedViaBackgroundFetch && !downloaded) {
-      throw lastErr instanceof Error ? lastErr : new Error("Download failed");
+      throw lastErr instanceof Error
+        ? lastErr
+        : new Error(
+            isAnime ? "Download failed" : translate(lang, "download.unavailableServerTooltip"),
+          );
     }
 
     if (downloaded && downloaded.blob.size > 0) {
+      const resolvedSubTracks = mergeSubtitles(
+        stream.subtitles,
+        stream.sources?.flatMap((src) => src.subtitles ?? []),
+      );
       await offlineLibrary
         .save({
           id: offlineId,
@@ -820,6 +883,9 @@ async function runDownload(req: DownloadRequest, isResume = false) {
           title: req.title,
           poster: req.poster ?? null,
           mediaType: req.mediaType,
+          ...(req.section ? { section: req.section } : {}),
+          category,
+          ...(resolvedSubTracks.length ? { subtitles: resolvedSubTracks } : {}),
           filename,
           ext: downloaded.ext,
           mimeType: downloaded.mimeType,
@@ -858,18 +924,24 @@ async function runDownload(req: DownloadRequest, isResume = false) {
       void chunkStorage.clearJobChunks(id);
     } else {
       const isAnimeHeavenFail =
-        isSubSubsMode ||
+        useAnimeHeaven ||
         error instanceof AnimeHeavenUnavailableError ||
         Boolean((error as { animeHeavenUnavailable?: boolean }).animeHeavenUnavailable);
-      const isPermanent = error instanceof PermanentDownloadError || isAnimeHeavenFail;
-      const recoverable = !isPermanent;
       const rawMessage = error instanceof Error ? error.message : "Download failed";
+      const isNoDirectServer =
+        !isAnime &&
+        /Offline download unavailable for this server|No downloadable stream/i.test(rawMessage);
+      const isPermanent =
+        error instanceof PermanentDownloadError || isAnimeHeavenFail || isNoDirectServer;
+      const recoverable = !isPermanent;
       const errMsg =
         error instanceof AnimeHeavenUnavailableError
           ? translate(siteLanguage.get(), "downloads.animeHeavenUnavailable")
           : isAnimeHeavenFail
             ? `${translate(siteLanguage.get(), "downloads.animeHeavenUnavailable")} (${rawMessage})`
-            : rawMessage;
+            : isNoDirectServer
+              ? translate(siteLanguage.get(), "download.unavailableServerTooltip")
+              : rawMessage;
       update(id, {
         status: "error",
         throttled: false,

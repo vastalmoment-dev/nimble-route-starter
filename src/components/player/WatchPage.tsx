@@ -16,11 +16,18 @@ import { ReleaseCountdown } from "@/components/media/ReleaseCountdown";
 import { usePlayback } from "@/components/player/PlaybackContext";
 import { EmbedPlayerFrame } from "@/components/watch/EmbedPlayerFrame";
 import { AnimeEpisodeDrawer, MediaEpisodeDrawer } from "@/components/watch/EpisodeDrawer";
-import { buildFallbackAnimeServers } from "@/components/watch/server-defaults";
+import {
+  buildFallbackAnimeServers,
+  buildMediaServerLanguageTabs,
+  filterMediaServersByLanguage,
+  normalizeMediaServers,
+  type MediaServerLangGroup,
+  type MediaServerOption,
+} from "@/components/watch/server-defaults";
 import {
   AnimeControlBar,
   EmbedFallbackStrip,
-  MediaServerSwitcher,
+  MediaControlBar,
 } from "@/components/watch/ServerSelector";
 import {
   EmbedModeSync,
@@ -233,6 +240,7 @@ export function WatchPage({
   const [playerMode, setPlayerMode] = useState<"native" | "embed">("native");
   const [selectedSourceIndex, setSelectedSourceIndex] = useState(0);
   const [selectedServerId, setSelectedServerId] = useState<string>("auto");
+  const [mediaLangGroup, setMediaLangGroup] = useState<MediaServerLangGroup>("all");
   const [failedServerIds, setFailedServerIds] = useState<string[]>([]);
   const [embedIndex, setEmbedIndex] = useState(0);
   const [failedEmbedUrls, setFailedEmbedUrls] = useState<string[]>([]);
@@ -338,6 +346,7 @@ export function WatchPage({
     setPlayerMode("native");
     setSelectedSourceIndex(0);
     setSelectedServerId("auto");
+    setMediaLangGroup("all");
     setFailedServerIds([]);
     setEmbedIndex(0);
     setFailedEmbedUrls([]);
@@ -997,7 +1006,8 @@ export function WatchPage({
   }
 
   if (streamUrl && isDirectVideo(streamUrl)) {
-    const directDownloadItem = detail.data ?? {
+    const isCustomMovie = inferredMediaType === "movie";
+    const directDownloadItem = effectiveDetailItem ?? {
       source,
       id,
       title: title || "SHADOW Video",
@@ -1005,40 +1015,98 @@ export function WatchPage({
       imdbId: rawImdb,
       tmdbId: rawTmdb,
     };
+    const directResolvedStream: ResolvedStream = {
+      url: streamUrl,
+      type: inferStreamType(streamUrl),
+      provider: "SHADOW Stream",
+      isDemo: false,
+      subtitles: [],
+    };
+    const customServers = normalizeMediaServers({
+      fallbackStreamUrl: streamUrl,
+      fallbackStreamType: inferStreamType(streamUrl),
+      defaultProvider: "SHADOW Stream",
+      siteLang: lang,
+      section: effectiveDetailItem?.section,
+      titleLang: effectiveDetailItem?.language,
+    });
     return (
-      <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
-        <div className="relative min-h-0 flex-1">
-          <NativePlayerSlot
-            session={{
-              sessionKey: `${epKey}:direct`,
-              watchHref,
-              watchTarget,
-              stream: {
-                url: streamUrl,
-                type: inferStreamType(streamUrl),
-                provider: "SHADOW Stream",
-                isDemo: false,
-              },
-              title,
-              poster: detail.data?.backdrop ?? detail.data?.poster ?? null,
-              initialTime: initialEpisodeTime,
-              persistLandscapeScope: "watch",
-              preferredAudioLang: lang,
-              topRight: (
-                <DownloadButton
-                  item={directDownloadItem}
-                  season={inferredMediaType === "movie" ? 1 : season}
-                  episode={inferredMediaType === "movie" ? 1 : ep}
-                  className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
-                />
-              ),
+      <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-2 backdrop-blur-md sm:gap-3 sm:px-5 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+            <Button
+              variant="glass"
+              size="round"
+              className="min-h-[44px] min-w-[44px] shrink-0 sm:size-10 sm:min-h-0 sm:min-w-0"
+              aria-label={t("common.back")}
+              onClick={goBack}
+            >
+              <ArrowLeft className="size-5" />
+            </Button>
+            <div className="min-w-0">
+              <p className="truncate font-display text-sm font-semibold sm:text-lg">
+                {title || ""}
+              </p>
+              <p className="truncate text-xs text-muted-foreground">
+                {isCustomMovie
+                  ? `${t("watch.fullMovie")}${lang === "fr" ? " · FR" : ""}`
+                  : `${t("detail.season")} ${season} · ${t("detail.episode")} ${ep}`}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <LanguageToggle compact />
+          </div>
+        </header>
+        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center gap-3 px-2 py-3 sm:px-4 sm:py-4">
+          <div
+            data-testid="media-player-stage"
+            data-landscape={persistedLandscape ? "true" : undefined}
+            className="relative flex aspect-video w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-black shadow-card"
+          >
+            <NativePlayerSlot
+              session={{
+                sessionKey: `${epKey}:direct`,
+                watchHref,
+                watchTarget,
+                hideTopBar: true,
+                stream: directResolvedStream,
+                title,
+                poster: effectiveDetailItem?.backdrop ?? effectiveDetailItem?.poster ?? null,
+                initialTime: initialEpisodeTime,
+                persistLandscapeScope: "watch",
+                preferredAudioLang: lang,
+              }}
+              callbacks={{
+                onTimeProgress: handleTimeProgress,
+                onBack: goBack,
+              }}
+            />
+          </div>
+          <MediaControlBar
+            languageTabs={buildMediaServerLanguageTabs(customServers, lang)}
+            selectedLangGroup="all"
+            onSelectLangGroup={() => {}}
+            effectiveAutoServer
+            activeServer={customServers[0] ?? null}
+            filteredServers={customServers}
+            onSelectAuto={() => {}}
+            onSelectServer={() => {}}
+            includeSubtitles={includeSubtitles}
+            onToggleIncludeSubtitles={() => {
+              const next = !includeSubtitles;
+              setIncludeSubtitles(next);
+              userSettings.update({ downloadIncludeSubtitles: next });
             }}
-            callbacks={{
-              onTimeProgress: handleTimeProgress,
-              onBack: goBack,
-            }}
+            downloadItem={directDownloadItem}
+            season={isCustomMovie ? 1 : season}
+            ep={isCustomMovie ? 1 : ep}
+            activePreferredStream={directResolvedStream}
+            downloadServerId={customServers[0]?.id}
+            downloadServerLabel={customServers[0]?.displayLabel}
+            mediaDownloadAvailable
           />
-        </div>
+        </main>
         <WatchDiscordPrompt />
       </div>
     );
@@ -1882,32 +1950,6 @@ export function WatchPage({
 
     const mediaSources = mediaStream.data?.sources ?? [];
     const canUseNative = Boolean(mediaStream.data?.ok && mediaStream.data.streamUrl);
-    const showNative = playerMode === "native" && canUseNative;
-    const chosenMediaSource = mediaSources[selectedSourceIndex] ?? mediaSources[0] ?? null;
-    const activeMediaStream: ResolvedStream | null = canUseNative
-      ? chosenMediaSource
-        ? {
-            url: chosenMediaSource.url,
-            type: chosenMediaSource.type,
-            provider: chosenMediaSource.provider ?? mediaStream.data!.provider,
-            isDemo: false,
-            ...(chosenMediaSource.headers ? { headers: chosenMediaSource.headers } : {}),
-            subtitles: chosenMediaSource.subtitles ?? mediaStream.data!.subtitles,
-            ...(chosenMediaSource.downloadUrl
-              ? {
-                  downloadUrl: chosenMediaSource.downloadUrl,
-                  downloadType: chosenMediaSource.downloadType ?? chosenMediaSource.type,
-                }
-              : {}),
-          }
-        : {
-            url: mediaStream.data!.streamUrl!,
-            type: mediaStream.data!.type,
-            provider: mediaStream.data!.provider,
-            isDemo: false,
-            subtitles: mediaStream.data!.subtitles,
-          }
-      : null;
     const clientEmbedFallbacks = prioritizeEmbedsForLanguage(
       buildMediaEmbedFallbacks({
         mediaType: inferredMediaType,
@@ -1947,98 +1989,216 @@ export function WatchPage({
             lang,
           );
     const embedFallbacks = rawEmbedFallbacks.filter((fb) => !failedEmbedUrls.includes(fb.url));
-    const safeEmbedIdx = embedFallbacks.length
-      ? Math.min(embedIndex, embedFallbacks.length - 1)
-      : 0;
-    const mediaEmbedUrl = embedFallbacks[safeEmbedIdx]?.url ?? null;
+
+    const mediaServerList = waitingDetailClassification
+      ? []
+      : normalizeMediaServers({
+          sources: mediaSources,
+          embedFallbacks,
+          fallbackStreamUrl: canUseNative ? mediaStream.data?.streamUrl : null,
+          fallbackStreamType: mediaStream.data?.type,
+          defaultProvider: mediaStream.data?.provider,
+          defaultSubtitles: mediaStream.data?.subtitles ?? [],
+          siteLang: lang,
+          section: effectiveDetailItem?.section,
+          titleLang: effectiveDetailItem?.language,
+        });
+    const mediaLanguageTabs = buildMediaServerLanguageTabs(mediaServerList, lang);
+    const filteredMediaServers = filterMediaServersByLanguage(mediaServerList, mediaLangGroup);
+
+    const isAutoMediaServer = selectedServerId === "auto" || !selectedServerId;
+    const manualMediaServer = !isAutoMediaServer
+      ? (mediaServerList.find((s) => s.id === selectedServerId) ?? null)
+      : null;
+    const effectiveAutoMediaServer = isAutoMediaServer || !manualMediaServer;
+    const preferredAutoServer =
+      playerMode === "embed"
+        ? (filteredMediaServers.find((s) => s.kind === "embed" && s.available) ??
+          filteredMediaServers.find((s) => s.available) ??
+          mediaServerList.find((s) => s.available) ??
+          null)
+        : (filteredMediaServers.find((s) => s.kind === "stream" && s.available) ??
+          filteredMediaServers.find((s) => s.available) ??
+          mediaServerList.find((s) => s.available) ??
+          null);
+    const activeMediaServer =
+      manualMediaServer &&
+      !failedServerIds.includes(manualMediaServer.id) &&
+      manualMediaServer.available
+        ? manualMediaServer
+        : (preferredAutoServer ?? mediaServerList[0] ?? null);
+
+    const showNative = Boolean(
+      activeMediaServer?.kind === "stream" &&
+      activeMediaServer.streamUrl &&
+      (playerMode === "native" || !embedFallbacks.length),
+    );
+    const safeEmbedIdx =
+      activeMediaServer?.kind === "embed" && activeMediaServer.embedIndex !== undefined
+        ? activeMediaServer.embedIndex
+        : embedFallbacks.length
+          ? Math.min(embedIndex, embedFallbacks.length - 1)
+          : 0;
+    const mediaEmbedUrl =
+      activeMediaServer?.kind === "embed" && activeMediaServer.embedUrl
+        ? activeMediaServer.embedUrl
+        : (embedFallbacks[safeEmbedIdx]?.url ?? null);
+
     activeEmbedTargetRef.current = {
       url: showNative ? null : mediaEmbedUrl,
       pool: embedFallbacks,
     };
+    activeServerAdvanceRef.current = () => {
+      if (!activeMediaServer) return false;
+      setSelectedServerId("auto");
+      setEmbedIndex(0);
+      setIframeLoaded(false);
+      return true;
+    };
 
-    const mediaServerSwitcher = !waitingDetailClassification &&
-      (canUseNative || embedFallbacks.length > 0) && (
-        <MediaServerSwitcher
-          canUseNative={canUseNative}
-          mediaSources={mediaSources}
-          fallbackStreamUrl={mediaStream.data?.streamUrl}
-          fallbackStreamType={mediaStream.data?.type}
-          showNative={showNative}
-          playerMode={playerMode}
-          isPending={mediaStream.isPending}
-          selectedSourceIndex={selectedSourceIndex}
-          embedCount={embedFallbacks.length}
-          onSelectNativeSource={(idx) => {
-            setSelectedSourceIndex(idx);
-            setPlayerMode("native");
-          }}
-          onSelectEmbedMode={() => setPlayerMode("embed")}
-        />
-      );
-
-    const mediaControls = (
-      <>
-        {mediaServerSwitcher}
-        <LanguageToggle compact />
-        {!isMovie && (
-          <>
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                variant="glass"
-                size="round"
-                className="size-10 sm:size-9"
-                disabled={!prevTarget}
-                aria-label={t("watch.prevEpisode")}
-                onClick={() => prevTarget && switchEpisode(prevTarget.ep, prevTarget.season)}
-              >
-                <ChevronLeft className="size-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="glass"
-                size="round"
-                className="size-10 sm:size-9"
-                disabled={!nextTarget}
-                aria-label={t("watch.nextEpisode")}
-                onClick={() =>
-                  nextTarget &&
-                  switchEpisode(nextTarget.ep, nextTarget.season, { freshStart: true })
-                }
-              >
-                <ChevronRight className="size-4" />
-              </Button>
-            </div>
-            <Button
-              type="button"
-              variant="glass"
-              size="sm"
-              className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0"
-              onClick={() => setEpisodesOpen((o) => !o)}
-            >
-              <ListVideo className="size-3.5" />
-              <span>
-                {seasons.length > 1
-                  ? `S${season} · ${lang === "fr" ? "Ép." : "Ep"} ${ep}`
-                  : `${lang === "fr" ? "Ép." : "Ep"} ${ep}`}
-              </span>
-              {seasonEpisodes.length > 0 && (
-                <span className="text-muted-foreground">/ {seasonEpisodes.length}</span>
-              )}
-            </Button>
-          </>
-        )}
-        <DownloadButton
-          item={downloadItem}
-          season={isMovie ? 1 : season}
-          episode={isMovie ? 1 : ep}
-          includeSubtitles={includeSubtitles}
-          preferredStream={activeMediaStream ?? undefined}
-          streamAvailable={mediaStream.isPending ? undefined : Boolean(activeMediaStream)}
-          className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
-        />
-      </>
+    const directMediaServers = mediaServerList.filter(
+      (s): s is MediaServerOption & { streamUrl: string } =>
+        s.kind === "stream" && Boolean(s.streamUrl),
     );
+    const nativeMediaSources: StreamSource[] = directMediaServers.map((srv) => ({
+      url: srv.streamUrl,
+      type: srv.streamType ?? inferStreamType(srv.streamUrl),
+      label: srv.displayLabel,
+      lang: srv.langTag,
+      serverId: srv.id,
+      provider: srv.provider,
+      ...(srv.headers ? { headers: srv.headers } : {}),
+      subtitles: srv.subtitles ?? mediaStream.data?.subtitles ?? [],
+      ...(srv.downloadUrl
+        ? {
+            downloadUrl: srv.downloadUrl,
+            downloadType: srv.downloadType ?? srv.streamType ?? "mp4",
+          }
+        : {}),
+    }));
+    const activeNativeMediaIdx = activeMediaServer
+      ? Math.max(
+          0,
+          nativeMediaSources.findIndex((s) => s.serverId === activeMediaServer.id),
+        )
+      : 0;
+
+    const allMediaDownloadSources: StreamSource[] = [];
+    const seenMediaDlUrls = new Set<string>();
+    const pushMediaDlSource = (src: StreamSource | null | undefined) => {
+      if (!src) return;
+      const key = src.downloadUrl || src.url;
+      if (!key || seenMediaDlUrls.has(key)) return;
+      seenMediaDlUrls.add(key);
+      allMediaDownloadSources.push(src);
+    };
+    if (activeMediaServer?.kind === "stream") {
+      const activeSrc = nativeMediaSources.find((s) => s.serverId === activeMediaServer.id);
+      pushMediaDlSource(activeSrc);
+    }
+    for (const src of nativeMediaSources) {
+      pushMediaDlSource(src);
+    }
+    const primaryMediaDl = allMediaDownloadSources[0] ?? null;
+    const activePreferredMediaStream: ResolvedStream | null = primaryMediaDl
+      ? {
+          url: primaryMediaDl.downloadUrl || primaryMediaDl.url,
+          type: primaryMediaDl.downloadUrl
+            ? (primaryMediaDl.downloadType ?? inferStreamType(primaryMediaDl.downloadUrl))
+            : primaryMediaDl.type,
+          provider: primaryMediaDl.provider || "SHADOW Stream",
+          isDemo: false,
+          ...(primaryMediaDl.headers ? { headers: primaryMediaDl.headers } : {}),
+          subtitles: primaryMediaDl.subtitles ?? mediaStream.data?.subtitles ?? [],
+          ...(primaryMediaDl.downloadUrl
+            ? {
+                downloadUrl: primaryMediaDl.downloadUrl,
+                downloadType: primaryMediaDl.downloadType ?? primaryMediaDl.type,
+              }
+            : {}),
+          ...(allMediaDownloadSources.length > 0 ? { sources: allMediaDownloadSources } : {}),
+        }
+      : null;
+
+    const mediaWaitingForResolve =
+      waitingDetailClassification ||
+      (detail.isLoading && !effectiveDetailItem) ||
+      (!mediaEmbedUrl && !showNative && mediaStream.isPending) ||
+      (playerMode === "native" && !showNative && mediaStream.isPending);
+    const mediaDownloadAvailable = mediaWaitingForResolve
+      ? undefined
+      : Boolean(activePreferredMediaStream);
+    const mediaDownloadServerId = activePreferredMediaStream
+      ? activeMediaServer?.kind === "stream"
+        ? activeMediaServer.id
+        : directMediaServers[0]?.id
+      : undefined;
+    const mediaDownloadServerLabel = activePreferredMediaStream
+      ? activeMediaServer?.kind === "stream"
+        ? activeMediaServer.displayLabel
+        : directMediaServers[0]?.displayLabel
+      : undefined;
+
+    const handleSelectMediaAuto = () => {
+      setSelectedServerId("auto");
+      setFailedServerIds([]);
+      setFailedEmbedUrls([]);
+      setEmbedIndex(0);
+      setIframeLoaded(false);
+      setAutoSwitchNote(null);
+      const best =
+        filteredMediaServers.find((s) => s.kind === "stream" && s.available) ??
+        filteredMediaServers.find((s) => s.available) ??
+        mediaServerList.find((s) => s.kind === "stream" && s.available) ??
+        mediaServerList.find((s) => s.available);
+      if (best) {
+        setPlayerMode(best.kind === "stream" ? "native" : "embed");
+        if (best.sourceIndex !== undefined) setSelectedSourceIndex(best.sourceIndex);
+        if (best.embedIndex !== undefined) setEmbedIndex(best.embedIndex);
+      }
+    };
+
+    const handleSelectMediaServer = (srv: MediaServerOption) => {
+      setSelectedServerId(srv.id);
+      setFailedServerIds((prev) => prev.filter((idVal) => idVal !== srv.id));
+      setIframeLoaded(false);
+      setAutoSwitchNote(null);
+      if (srv.kind === "stream") {
+        setSelectedSourceIndex(srv.sourceIndex ?? 0);
+        setPlayerMode("native");
+      } else {
+        setEmbedIndex(srv.embedIndex ?? 0);
+        setPlayerMode("embed");
+      }
+    };
+
+    const handleSelectMediaLangGroup = (group: MediaServerLangGroup) => {
+      setMediaLangGroup(group);
+      const matching = filterMediaServersByLanguage(mediaServerList, group);
+      if (
+        !isAutoMediaServer &&
+        activeMediaServer &&
+        group !== "all" &&
+        activeMediaServer.langGroup !== group
+      ) {
+        const firstInGroup =
+          matching.find((s) => s.kind === "stream" && s.available) ??
+          matching.find((s) => s.available);
+        if (firstInGroup) {
+          handleSelectMediaServer(firstInGroup);
+        } else {
+          setSelectedServerId("auto");
+        }
+      } else if (isAutoMediaServer && group !== "all") {
+        const firstInGroup =
+          matching.find((s) => s.kind === "stream" && s.available) ??
+          matching.find((s) => s.available);
+        if (firstInGroup) {
+          setPlayerMode(firstInGroup.kind === "stream" ? "native" : "embed");
+          if (firstInGroup.embedIndex !== undefined) setEmbedIndex(firstInGroup.embedIndex);
+        }
+      }
+    };
 
     const mediaDrawer = !isMovie && episodesOpen && (
       <MediaEpisodeDrawer
@@ -2056,69 +2216,23 @@ export function WatchPage({
       />
     );
 
-    if (showNative && mediaStream.data?.streamUrl) {
-      return (
-        <div className="fixed inset-0 z-50 flex flex-col bg-scrim">
-          <div className="relative min-h-0 flex-1">
-            <NativePlayerSlot
-              session={{
-                sessionKey: `${epKey}:media:${lang}`,
-                watchHref,
-                watchTarget,
-                stream: {
-                  url: mediaStream.data.streamUrl,
-                  type: mediaStream.data.type,
-                  provider: mediaStream.data.provider,
-                  isDemo: false,
-                  subtitles: mediaStream.data.subtitles,
-                  ...(mediaStream.data.sources?.length
-                    ? { sources: mediaStream.data.sources }
-                    : {}),
-                },
-                title: title || "",
-                subtitle: isMovie
-                  ? `${t("watch.fullMovie")}${lang === "fr" ? " · FR" : ""}`
-                  : `${seasons.length > 1 ? `${t("detail.season")} ${season} · ` : ""}${t("detail.episode")} ${ep}${
-                      currentEp?.title && currentEp.title !== `Episode ${ep}`
-                        ? ` — ${currentEp.title}`
-                        : ""
-                    }`,
-                poster: effectiveDetailItem?.backdrop ?? effectiveDetailItem?.poster ?? null,
-                initialTime: initialEpisodeTime,
-                persistLandscapeScope: "watch",
-                nextLabel: nextTarget
-                  ? seasons.length > 1
-                    ? `${t("detail.season")} ${nextTarget.season} · Ep ${nextTarget.ep}`
-                    : `${t("detail.episode")} ${nextTarget.ep}`
-                  : null,
-                selectedSourceIndex,
-                skipIntroSeconds:
-                  settings.skipIntroSeconds === 0 ? 0 : isMovie ? 90 : settings.skipIntroSeconds,
-                preferSubtitles: settings.autoShowSubtitles,
-                preferredAudioLang: lang,
-                topRight: mediaControls,
-              }}
-              callbacks={{
-                onTimeProgress: handleTimeProgress,
-                onBack: goBack,
-                onPrev: prevTarget ? () => switchEpisode(prevTarget.ep, prevTarget.season) : null,
-                onNext: nextTarget
-                  ? () => switchEpisode(nextTarget.ep, nextTarget.season, { freshStart: true })
-                  : null,
-                onSwitchEmbed: mediaEmbedUrl ? switchToEmbedMode : undefined,
-                onSelectSourceIndex: setSelectedSourceIndex,
-              }}
-            />
-          </div>
-          <WatchDiscordPrompt />
-          {mediaDrawer}
-        </div>
-      );
-    }
+    const mediaSubtitleLabel = isMovie
+      ? `${t("watch.fullMovie")}${
+          activeMediaServer?.langTag
+            ? ` · ${activeMediaServer.langTag}`
+            : lang === "fr"
+              ? " · FR"
+              : ""
+        }`
+      : `${seasons.length > 1 ? `${t("detail.season")} ${season} · ` : ""}${t("detail.episode")} ${ep}${
+          currentEp?.title && currentEp.title !== `Episode ${ep}` ? ` — ${currentEp.title}` : ""
+        }`;
+
+    const stageLoadingOrFallback = mediaWaitingForResolve || (!showNative && !mediaEmbedUrl);
 
     return (
       <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/5 p-2.5 sm:gap-3 sm:p-4 [@media(max-height:500px)]:py-1.5">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-2 backdrop-blur-md sm:gap-3 sm:px-5 sm:py-3 [@media(max-height:500px)]:py-1.5">
           <div className="flex min-w-0 items-center gap-2 sm:gap-3">
             <Button
               variant="glass"
@@ -2133,50 +2247,83 @@ export function WatchPage({
               <p className="truncate font-display text-sm font-semibold sm:text-lg">
                 {title || ""}
               </p>
-              <p className="text-xs text-muted-foreground">
-                {isMovie
-                  ? t("watch.fullMovie")
-                  : `${seasons.length > 1 ? `${t("detail.season")} ${season} · ` : ""}${t("detail.episode")} ${ep}`}
-              </p>
+              <p className="truncate text-xs text-muted-foreground">{mediaSubtitleLabel}</p>
             </div>
           </div>
-          <div className="flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
-            {mediaControls}
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <LanguageToggle compact />
+            {!isMovie && (
+              <>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    variant="glass"
+                    size="round"
+                    className="size-10 sm:size-9"
+                    disabled={!prevTarget}
+                    aria-label={t("watch.prevEpisode")}
+                    onClick={() => prevTarget && switchEpisode(prevTarget.ep, prevTarget.season)}
+                  >
+                    <ChevronLeft className="size-4" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="glass"
+                    size="round"
+                    className="size-10 sm:size-9"
+                    disabled={!nextTarget}
+                    aria-label={t("watch.nextEpisode")}
+                    onClick={() =>
+                      nextTarget &&
+                      switchEpisode(nextTarget.ep, nextTarget.season, { freshStart: true })
+                    }
+                  >
+                    <ChevronRight className="size-4" />
+                  </Button>
+                </div>
+                <Button
+                  type="button"
+                  variant="glass"
+                  size="sm"
+                  className="min-h-[44px] rounded-full px-3 text-xs sm:h-9 sm:min-h-0"
+                  onClick={() => setEpisodesOpen((o) => !o)}
+                >
+                  <ListVideo className="size-3.5" />
+                  <span>
+                    {seasons.length > 1
+                      ? `S${season} · ${lang === "fr" ? "Ép." : "Ep"} ${ep}`
+                      : `${lang === "fr" ? "Ép." : "Ep"} ${ep}`}
+                  </span>
+                  {seasonEpisodes.length > 0 && (
+                    <span className="text-muted-foreground">/ {seasonEpisodes.length}</span>
+                  )}
+                </Button>
+              </>
+            )}
           </div>
-        </div>
-        {!waitingDetailClassification &&
-          !(detail.isLoading && !effectiveDetailItem) &&
-          !(!mediaEmbedUrl && mediaStream.isPending) &&
-          !(playerMode === "native" && mediaStream.isPending) &&
-          embedFallbacks.length > 0 && (
-            <EmbedFallbackStrip
-              variant="media"
-              noticeText={autoSwitchNote ?? t("watch.embedNotice")}
-              showEmbedPills
-              embeds={embedFallbacks}
-              safeEmbedIdx={safeEmbedIdx}
-              activeEmbedUrl={mediaEmbedUrl}
-              onSelectEmbedIdx={(idx) => {
-                setIframeLoaded(false);
-                setEmbedIndex(idx);
-              }}
-              onAdvanceEmbed={(badUrl) => advanceEmbedServer(badUrl, embedFallbacks)}
-            />
-          )}
-        <div className="flex min-h-[280px] flex-1 items-stretch justify-center p-1.5 sm:min-h-0 sm:p-4">
-          {waitingDetailClassification ||
-          (detail.isLoading && !effectiveDetailItem) ||
-          (!mediaEmbedUrl && mediaStream.isPending) ||
-          (playerMode === "native" && mediaStream.isPending) ? (
-            <div
-              className={cn(
-                "relative aspect-video w-full max-w-6xl overflow-hidden rounded-xl border border-foreground/10",
-                persistedCssLandscape
-                  ? "fixed left-1/2 top-1/2 z-[9999] aspect-auto h-[100vw] w-[100dvh] max-w-none -translate-x-1/2 -translate-y-1/2 rotate-90 rounded-none border-0"
-                  : persistedLandscape &&
-                      "fixed inset-0 z-[9999] aspect-auto h-[100dvh] w-full max-w-none rounded-none border-0",
-              )}
-            >
+        </header>
+
+        <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center gap-3 px-2 py-3 sm:px-4 sm:py-4">
+          <div
+            data-testid="media-player-stage"
+            data-landscape={persistedLandscape ? "true" : undefined}
+            className={cn(
+              "relative flex aspect-video w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-black shadow-card",
+              stageLoadingOrFallback &&
+                persistedCssLandscape &&
+                "fixed left-1/2 top-1/2 z-[9999] aspect-auto h-[100vw] w-[100dvh] max-w-none -translate-x-1/2 -translate-y-1/2 rotate-90 rounded-none border-0",
+              stageLoadingOrFallback &&
+                !persistedCssLandscape &&
+                persistedLandscape &&
+                "fixed inset-0 z-[9999] aspect-auto h-[100dvh] w-full max-w-none rounded-none border-0",
+              !persistedLandscape &&
+                !mediaWaitingForResolve &&
+                !showNative &&
+                Boolean(mediaEmbedUrl) &&
+                "min-h-[60vh] sm:min-h-[min(72vh,680px)]",
+            )}
+          >
+            {mediaWaitingForResolve ? (
               <WatchPosterSkeleton
                 poster={effectiveDetailItem?.backdrop ?? effectiveDetailItem?.poster ?? null}
                 label={
@@ -2187,67 +2334,208 @@ export function WatchPage({
                         .replace("{ep}", String(ep))
                 }
               />
-            </div>
-          ) : mediaEmbedUrl ? (
-            <>
-              <EmbedModeSync />
-              <EmbedPlayerFrame
-                src={mediaEmbedUrl}
-                title={isMovie ? `${title || "Movie"}` : `${title || "Series"} — S${season} E${ep}`}
-                persistScope="watch"
-                className="h-full w-full max-w-7xl flex-1 self-stretch"
-                onLoad={() => setIframeLoaded(true)}
-                onError={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
-              />
-            </>
-          ) : (
-            <div
-              data-testid="media-unavailable-state"
-              className="m-auto flex w-full max-w-lg flex-col items-center gap-4 text-center"
-            >
-              {showMediaUnreleasedCountdown && effectiveDetailItem ? (
-                <ReleaseCountdown
-                  item={effectiveDetailItem}
-                  episode={isMovie ? null : ep}
-                  season={season}
-                  lang={lang}
-                />
-              ) : (
-                <p className="font-display text-xl font-semibold">
-                  {mediaStream.data?.titleUnavailable
-                    ? t("watch.titleNotAvailableYet")
-                    : mediaStream.data?.error || t("watch.streamUnavailable")}
-                </p>
-              )}
-              <Button
-                data-testid="media-retry-sources-button"
-                variant="brand"
-                className="min-h-[44px]"
-                onClick={() => {
-                  setFailedEmbedUrls([]);
-                  setEmbedIndex(0);
-                  if (!detail.data) void detail.refetch();
-                  void mediaStream.refetch();
+            ) : showNative && activeMediaServer?.streamUrl ? (
+              <NativePlayerSlot
+                session={{
+                  sessionKey: `${epKey}:media:${activeMediaServer.id}:${lang}`,
+                  watchHref,
+                  watchTarget,
+                  hideTopBar: true,
+                  stream: {
+                    url: activeMediaServer.streamUrl,
+                    type:
+                      activeMediaServer.streamType ?? inferStreamType(activeMediaServer.streamUrl),
+                    provider: activeMediaServer.provider,
+                    isDemo: false,
+                    ...(activeMediaServer.headers ? { headers: activeMediaServer.headers } : {}),
+                    subtitles: activeMediaServer.subtitles ?? mediaStream.data?.subtitles ?? [],
+                    ...(nativeMediaSources.length ? { sources: nativeMediaSources } : {}),
+                  },
+                  title: title || "",
+                  subtitle: mediaSubtitleLabel,
+                  poster: effectiveDetailItem?.backdrop ?? effectiveDetailItem?.poster ?? null,
+                  initialTime: initialEpisodeTime,
+                  persistLandscapeScope: "watch",
+                  nextLabel: nextTarget
+                    ? seasons.length > 1
+                      ? `${t("detail.season")} ${nextTarget.season} · Ep ${nextTarget.ep}`
+                      : `${t("detail.episode")} ${nextTarget.ep}`
+                    : null,
+                  selectedSourceIndex: activeNativeMediaIdx,
+                  skipIntroSeconds:
+                    settings.skipIntroSeconds === 0 ? 0 : isMovie ? 90 : settings.skipIntroSeconds,
+                  preferSubtitles: settings.autoShowSubtitles,
+                  preferredAudioLang:
+                    activeMediaServer.langTag === "FR" ||
+                    activeMediaServer.langTag === "VF" ||
+                    activeMediaServer.langTag === "VOSTFR"
+                      ? "fr"
+                      : lang,
                 }}
+                callbacks={{
+                  onTimeProgress: handleTimeProgress,
+                  onBack: goBack,
+                  onPrev: prevTarget ? () => switchEpisode(prevTarget.ep, prevTarget.season) : null,
+                  onNext: nextTarget
+                    ? () => switchEpisode(nextTarget.ep, nextTarget.season, { freshStart: true })
+                    : null,
+                  onSwitchEmbed:
+                    embedFallbacks.length > 0
+                      ? () => {
+                          const firstEmbed =
+                            filteredMediaServers.find((s) => s.kind === "embed") ??
+                            mediaServerList.find((s) => s.kind === "embed");
+                          if (firstEmbed) setSelectedServerId(firstEmbed.id);
+                          switchToEmbedMode();
+                        }
+                      : undefined,
+                  onSelectSourceIndex: (idx) => {
+                    const target = nativeMediaSources[idx];
+                    if (target?.serverId) {
+                      setSelectedServerId(target.serverId);
+                      setPlayerMode("native");
+                      setSelectedSourceIndex(idx);
+                    }
+                  },
+                }}
+              />
+            ) : mediaEmbedUrl ? (
+              <>
+                <EmbedModeSync />
+                <EmbedPlayerFrame
+                  src={mediaEmbedUrl}
+                  title={
+                    isMovie ? `${title || "Movie"}` : `${title || "Series"} — S${season} E${ep}`
+                  }
+                  persistScope="watch"
+                  className="h-full w-full flex-1 self-stretch border-0 rounded-none"
+                  onLoad={() => setIframeLoaded(true)}
+                  onError={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
+                />
+              </>
+            ) : (
+              <div
+                data-testid="media-unavailable-state"
+                className="relative flex flex-1 flex-col items-center justify-center overflow-hidden p-6 text-center"
               >
-                <RefreshCw className="size-4" />{" "}
-                {mediaStream.data?.titleUnavailable
-                  ? t("watch.retryCheckOtherSources")
-                  : t("watch.retryStream")}
-              </Button>
-            </div>
+                {(effectiveDetailItem?.backdrop ?? effectiveDetailItem?.poster) && (
+                  <img
+                    src={effectiveDetailItem?.backdrop ?? effectiveDetailItem?.poster ?? ""}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full object-cover opacity-30 blur-sm"
+                  />
+                )}
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black via-black/75 to-black/50" />
+                <div className="relative z-10 m-auto flex w-full max-w-lg flex-col items-center gap-4">
+                  {showMediaUnreleasedCountdown && effectiveDetailItem ? (
+                    <ReleaseCountdown
+                      item={effectiveDetailItem}
+                      episode={isMovie ? null : ep}
+                      season={season}
+                      lang={lang}
+                    />
+                  ) : (
+                    <p className="font-display text-lg font-semibold sm:text-xl">
+                      {mediaStream.data?.titleUnavailable
+                        ? t("watch.titleNotAvailableYet")
+                        : mediaStream.data?.error || t("watch.streamUnavailable")}
+                    </p>
+                  )}
+                  <Button
+                    data-testid="media-retry-sources-button"
+                    variant="brand"
+                    className="min-h-[44px]"
+                    onClick={() => {
+                      setFailedServerIds([]);
+                      setFailedEmbedUrls([]);
+                      setSelectedServerId("auto");
+                      setEmbedIndex(0);
+                      if (!detail.data) void detail.refetch();
+                      void mediaStream.refetch();
+                    }}
+                  >
+                    <RefreshCw className="size-4" />{" "}
+                    {mediaStream.data?.titleUnavailable
+                      ? t("watch.retryCheckOtherSources")
+                      : t("watch.retryStream")}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <MediaControlBar
+            languageTabs={mediaLanguageTabs}
+            selectedLangGroup={mediaLangGroup}
+            onSelectLangGroup={handleSelectMediaLangGroup}
+            effectiveAutoServer={effectiveAutoMediaServer}
+            activeServer={activeMediaServer}
+            filteredServers={filteredMediaServers}
+            onSelectAuto={handleSelectMediaAuto}
+            onSelectServer={handleSelectMediaServer}
+            includeSubtitles={includeSubtitles}
+            onToggleIncludeSubtitles={() => {
+              const next = !includeSubtitles;
+              setIncludeSubtitles(next);
+              userSettings.update({ downloadIncludeSubtitles: next });
+            }}
+            downloadItem={downloadItem}
+            season={isMovie ? 1 : season}
+            ep={isMovie ? 1 : ep}
+            activePreferredStream={activePreferredMediaStream}
+            downloadServerId={mediaDownloadServerId}
+            downloadServerLabel={mediaDownloadServerLabel}
+            mediaDownloadAvailable={mediaDownloadAvailable}
+          />
+
+          {(autoSwitchNote ||
+            (!mediaWaitingForResolve && !showNative && embedFallbacks.length > 0)) && (
+            <EmbedFallbackStrip
+              variant="anime"
+              noticeText={autoSwitchNote ?? t("watch.embedNotice")}
+              showEmbedPills={!showNative}
+              embeds={embedFallbacks}
+              safeEmbedIdx={safeEmbedIdx}
+              activeEmbedUrl={mediaEmbedUrl}
+              onSelectEmbedIdx={(idx) => {
+                setIframeLoaded(false);
+                setEmbedIndex(idx);
+                const matchingServer = mediaServerList.find(
+                  (s) => s.kind === "embed" && s.embedIndex === idx,
+                );
+                if (matchingServer) setSelectedServerId(matchingServer.id);
+              }}
+              onAdvanceEmbed={(badUrl) => advanceEmbedServer(badUrl, embedFallbacks)}
+            />
           )}
-        </div>
+        </main>
+
         <WatchDiscordPrompt />
         {mediaDrawer}
       </div>
     );
   }
 
+  const customEmbedItem = effectiveDetailItem ?? {
+    source,
+    id,
+    title: title || "SHADOW Video",
+    mediaType: inferredMediaType,
+  };
+  const customEmbedServers = streamUrl
+    ? normalizeMediaServers({
+        embedFallbacks: [{ label: t("watch.directEmbed"), url: streamUrl }],
+        siteLang: lang,
+        section: effectiveDetailItem?.section,
+        titleLang: effectiveDetailItem?.language,
+      })
+    : [];
+
   return (
     <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 p-2.5 sm:p-4">
-        <div className="flex min-w-0 items-center gap-3">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-2 backdrop-blur-md sm:gap-3 sm:px-5 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <Button
             variant="glass"
             size="round"
@@ -2262,32 +2550,59 @@ export function WatchPage({
             <p className="text-xs text-muted-foreground">{t("watch.nowPlaying")}</p>
           </div>
         </div>
-      </div>
-      <div className="flex min-h-[280px] flex-1 items-center justify-center px-2 pb-4 sm:min-h-0 sm:px-4 sm:pb-6">
-        {detail.isLoading ? (
-          <div className="relative aspect-video w-full max-w-6xl overflow-hidden rounded-xl border border-foreground/10">
+        <LanguageToggle compact />
+      </header>
+      <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col items-center justify-center gap-3 px-2 py-3 sm:px-4 sm:py-4">
+        <div
+          data-testid="media-player-stage"
+          className="relative flex aspect-video min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-black shadow-card sm:min-h-[min(72vh,680px)]"
+        >
+          {detail.isLoading ? (
             <WatchPosterSkeleton poster={null} />
-          </div>
-        ) : streamUrl ? (
-          <>
-            <EmbedModeSync />
-            <EmbedPlayerFrame
-              src={streamUrl}
-              title={title}
-              persistScope="watch"
-              className="aspect-video w-full max-w-6xl self-stretch"
-              referrerPolicy="strict-origin-when-cross-origin"
-            />
-          </>
-        ) : (
-          <div className="flex flex-col items-center gap-4 text-center">
-            <p className="font-display text-xl font-semibold">{t("watch.streamUnavailable")}</p>
-            <Button variant="glass" size="xl" onClick={goBack}>
-              {t("common.goBack")}
-            </Button>
-          </div>
+          ) : streamUrl ? (
+            <>
+              <EmbedModeSync />
+              <EmbedPlayerFrame
+                src={streamUrl}
+                title={title}
+                persistScope="watch"
+                className="h-full w-full flex-1 self-stretch border-0 rounded-none"
+                referrerPolicy="strict-origin-when-cross-origin"
+              />
+            </>
+          ) : (
+            <div className="m-auto flex flex-col items-center gap-4 p-6 text-center">
+              <p className="font-display text-xl font-semibold">{t("watch.streamUnavailable")}</p>
+              <Button variant="glass" size="xl" onClick={goBack}>
+                {t("common.goBack")}
+              </Button>
+            </div>
+          )}
+        </div>
+        {streamUrl && (
+          <MediaControlBar
+            languageTabs={buildMediaServerLanguageTabs(customEmbedServers, lang)}
+            selectedLangGroup="all"
+            onSelectLangGroup={() => {}}
+            effectiveAutoServer
+            activeServer={customEmbedServers[0] ?? null}
+            filteredServers={customEmbedServers}
+            onSelectAuto={() => {}}
+            onSelectServer={() => {}}
+            includeSubtitles={includeSubtitles}
+            onToggleIncludeSubtitles={() => {
+              const next = !includeSubtitles;
+              setIncludeSubtitles(next);
+              userSettings.update({ downloadIncludeSubtitles: next });
+            }}
+            downloadItem={customEmbedItem}
+            season={inferredMediaType === "movie" ? 1 : season}
+            ep={inferredMediaType === "movie" ? 1 : ep}
+            activePreferredStream={null}
+            mediaDownloadAvailable={false}
+          />
         )}
-      </div>
+      </main>
       <WatchDiscordPrompt />
     </div>
   );

@@ -83,3 +83,42 @@ export function MenuItem({
     </button>
   );
 }
+
+export function ServerPillButton({
+  active,
+  disabled,
+  testId,
+  title,
+  onClick,
+  children,
+  className,
+}: {
+  active: boolean;
+  disabled?: boolean | undefined;
+  testId?: string | undefined;
+  title?: string | undefined;
+  onClick: () => void;
+  children: ReactNode;
+  className?: string | undefined;
+}) {
+  return (
+    <button
+      type="button"
+      data-testid={testId}
+      aria-pressed={active}
+      disabled={disabled}
+      title={title}
+      onClick={onClick}
+      className={cn(
+        "inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1 text-xs font-semibold transition sm:min-h-[34px]",
+        active
+          ? "border-cerulean bg-brand-gradient text-primary-foreground shadow-sm"
+          : "border-foreground/15 bg-scrim/75 text-foreground/85 hover:border-cerulean/50 hover:text-foreground",
+        disabled && "cursor-not-allowed opacity-45 hover:border-foreground/15",
+        className,
+      )}
+    >
+      {children}
+    </button>
+  );
+}

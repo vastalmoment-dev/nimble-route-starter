@@ -1,5 +1,11 @@
 import { CaptionsOff, MonitorPlay, Server, Subtitles } from "lucide-react";
 import { DownloadButton } from "@/components/media/DownloadButton";
+import { ServerPillButton } from "@/components/player/PlayerUiPrimitives";
+import type {
+  MediaLanguageTab,
+  MediaServerLangGroup,
+  MediaServerOption,
+} from "@/components/watch/server-defaults";
 import type { MediaItem, Source } from "@/lib/catalog/types";
 import { useT, type SiteLanguage } from "@/lib/i18n";
 import type { AnimeServerOption } from "@/lib/stream/anilast.functions";
@@ -312,6 +318,188 @@ export function MediaServerSwitcher({
           <span>{t("watch.server3Embed")}</span>
         </button>
       )}
+    </div>
+  );
+}
+
+export function MediaControlBar({
+  languageTabs,
+  selectedLangGroup,
+  onSelectLangGroup,
+  effectiveAutoServer,
+  activeServer,
+  filteredServers,
+  onSelectAuto,
+  onSelectServer,
+  includeSubtitles,
+  onToggleIncludeSubtitles,
+  downloadItem,
+  season,
+  ep,
+  activePreferredStream,
+  downloadServerId,
+  downloadServerLabel,
+  mediaDownloadAvailable,
+}: {
+  languageTabs: MediaLanguageTab[];
+  selectedLangGroup: MediaServerLangGroup;
+  onSelectLangGroup: (group: MediaServerLangGroup) => void;
+  effectiveAutoServer: boolean;
+  activeServer: MediaServerOption | null;
+  filteredServers: MediaServerOption[];
+  onSelectAuto: () => void;
+  onSelectServer: (server: MediaServerOption) => void;
+  includeSubtitles: boolean;
+  onToggleIncludeSubtitles: () => void;
+  downloadItem:
+    MediaItem | { source: Source; id: string; title: string; mediaType?: "movie" | "tv" };
+  season: number;
+  ep: number;
+  activePreferredStream: ResolvedStream | null;
+  downloadServerId?: string | undefined;
+  downloadServerLabel?: string | undefined;
+  mediaDownloadAvailable: boolean | undefined;
+}) {
+  const { t } = useT();
+  return (
+    <div
+      data-testid="player-control-bar"
+      className="flex w-full flex-col gap-2.5 rounded-xl border border-foreground/10 bg-surface/90 p-2.5 shadow-card backdrop-blur-md lg:px-4 lg:py-3"
+    >
+      {languageTabs.length > 1 && (
+        <div
+          role="tablist"
+          aria-label={t("watch.audioTrack")}
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {languageTabs.map((tab) => {
+            const isSelected = selectedLangGroup === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                data-testid={`media-lang-tab-${tab.id}`}
+                onClick={() => onSelectLangGroup(tab.id)}
+                className={cn(
+                  "min-h-[36px] rounded-lg border px-3 py-1 text-xs font-semibold transition",
+                  isSelected
+                    ? "border-cerulean bg-brand-gradient text-primary-foreground shadow-sm"
+                    : "border-foreground/10 bg-scrim/70 text-foreground/80 hover:border-foreground/25 hover:text-foreground",
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+        <div
+          data-testid="media-server-pills"
+          role="group"
+          aria-label={t("player.streamServers")}
+          className="flex min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:flex-wrap sm:overflow-visible sm:pb-0"
+        >
+          <span className="inline-flex items-center gap-1.5 pr-1 text-xs font-semibold text-muted-foreground">
+            <Server className="size-3.5 text-cerulean" aria-hidden="true" />
+            <span>{t("watch.serverLabel")}</span>
+          </span>
+          <ServerPillButton
+            testId="media-server-auto"
+            active={effectiveAutoServer}
+            onClick={onSelectAuto}
+            title={
+              activeServer
+                ? `${t("watch.serverAuto")} · ${activeServer.provider}`
+                : t("watch.serverAuto")
+            }
+          >
+            <span>{t("watch.serverAuto")}</span>
+            {activeServer && (
+              <span className="rounded bg-foreground/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide">
+                {activeServer.label}
+              </span>
+            )}
+          </ServerPillButton>
+          {filteredServers.map((srv) => {
+            const isSelected = !effectiveAutoServer && activeServer?.id === srv.id;
+            return (
+              <ServerPillButton
+                key={srv.id}
+                testId={`media-server-pill-${srv.id}`}
+                active={isSelected}
+                disabled={!srv.available}
+                title={`${srv.displayLabel} · ${srv.provider} (${srv.kind === "stream" ? t("watch.directHd") : t("watch.embedTag")})`}
+                onClick={() => onSelectServer(srv)}
+              >
+                {srv.kind === "stream" ? (
+                  <span
+                    className={cn(
+                      "size-1.5 rounded-full",
+                      isSelected ? "bg-primary-foreground" : "bg-emerald-400",
+                    )}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <MonitorPlay className="size-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{srv.label}</span>
+                <span
+                  className={cn(
+                    "rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide",
+                    isSelected
+                      ? "bg-foreground/20 text-primary-foreground"
+                      : "bg-foreground/10 text-foreground/85",
+                  )}
+                >
+                  {srv.langTag}
+                </span>
+              </ServerPillButton>
+            );
+          })}
+        </div>
+
+        <div className="flex shrink-0 items-center justify-end gap-2">
+          <button
+            type="button"
+            data-testid="watch-download-subs-toggle"
+            onClick={onToggleIncludeSubtitles}
+            title={t("detail.subsToggleHint")}
+            className={cn(
+              "inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition sm:min-h-[36px]",
+              includeSubtitles
+                ? "border-cerulean/50 bg-cerulean/15 text-foreground"
+                : "border-foreground/15 bg-scrim/70 text-foreground/85 hover:text-foreground",
+            )}
+          >
+            {includeSubtitles ? (
+              <>
+                <Subtitles className="size-3.5 text-cerulean" />
+                <span>{t("watch.plusSubs")}</span>
+              </>
+            ) : (
+              <>
+                <CaptionsOff className="size-3.5 text-gold" />
+                <span>{t("watch.noSubs")}</span>
+              </>
+            )}
+          </button>
+          <DownloadButton
+            item={downloadItem}
+            season={season}
+            episode={ep}
+            includeSubtitles={includeSubtitles}
+            serverId={downloadServerId}
+            serverLabel={downloadServerLabel}
+            preferredStream={activePreferredStream ?? undefined}
+            streamAvailable={mediaDownloadAvailable}
+            className="min-h-[40px] rounded-lg px-3.5 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
+          />
+        </div>
+      </div>
     </div>
   );
 }

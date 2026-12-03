@@ -289,71 +289,69 @@ export function ShowDetailBody({
             <WatchlistButton item={d} />
             <LanguageToggle />
             {isAnime && (
-              <>
-                <div
-                  role="group"
-                  aria-label={t("detail.audioVersion")}
-                  className="inline-flex h-12 items-center rounded-full border border-foreground/15 bg-scrim/70 p-1 backdrop-blur-md"
-                >
-                  {(["sub", "dub"] as const).map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => setAudio(opt)}
-                      title={
-                        lang === "fr"
-                          ? opt === "sub"
-                            ? "Audio japonais avec sous-titres français (VOSTFR)"
-                            : "Version française (VF)"
-                          : opt === "sub"
-                            ? "Japanese audio with English subtitles"
-                            : "English dubbed audio"
-                      }
-                      className={cn(
-                        "rounded-full px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition",
-                        audio === opt
-                          ? "bg-brand-gradient text-primary-foreground shadow-sm"
-                          : "text-foreground/75 hover:text-foreground",
-                      )}
-                    >
-                      {opt === "sub"
-                        ? lang === "fr"
-                          ? "SUB · VOSTFR"
-                          : "SUB · JP"
-                        : lang === "fr"
-                          ? "DUB · VF"
-                          : "DUB · EN"}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  data-testid="detail-download-subs-toggle"
-                  onClick={() => {
-                    const next = !includeSubtitles;
-                    setIncludeSubtitles(next);
-                    userSettings.update({ downloadIncludeSubtitles: next });
-                  }}
-                  title={t("detail.subsToggleHint")}
-                  className={cn(
-                    "inline-flex h-12 items-center gap-2 rounded-full border px-4 text-xs font-semibold backdrop-blur-md transition",
-                    includeSubtitles
-                      ? "border-cerulean/50 bg-cerulean/15 text-foreground"
-                      : "border-foreground/15 bg-scrim/70 text-foreground/85 hover:text-foreground",
-                  )}
-                >
-                  {includeSubtitles ? (
-                    <>
-                      <Subtitles className="size-4 text-cerulean" /> {t("detail.downloadPlusSubs")}
-                    </>
-                  ) : (
-                    <>
-                      <CaptionsOff className="size-4 text-gold" /> {t("detail.noSubtitles")}
-                    </>
-                  )}
-                </button>
-              </>
+              <div
+                role="group"
+                aria-label={t("detail.audioVersion")}
+                className="inline-flex h-12 items-center rounded-full border border-foreground/15 bg-scrim/70 p-1 backdrop-blur-md"
+              >
+                {(["sub", "dub"] as const).map((opt) => (
+                  <button
+                    key={opt}
+                    type="button"
+                    onClick={() => setAudio(opt)}
+                    title={
+                      lang === "fr"
+                        ? opt === "sub"
+                          ? "Audio japonais avec sous-titres français (VOSTFR)"
+                          : "Version française (VF)"
+                        : opt === "sub"
+                          ? "Japanese audio with English subtitles"
+                          : "English dubbed audio"
+                    }
+                    className={cn(
+                      "rounded-full px-4 py-1.5 text-xs font-bold uppercase tracking-wider transition",
+                      audio === opt
+                        ? "bg-brand-gradient text-primary-foreground shadow-sm"
+                        : "text-foreground/75 hover:text-foreground",
+                    )}
+                  >
+                    {opt === "sub"
+                      ? lang === "fr"
+                        ? "SUB · VOSTFR"
+                        : "SUB · JP"
+                      : lang === "fr"
+                        ? "DUB · VF"
+                        : "DUB · EN"}
+                  </button>
+                ))}
+              </div>
             )}
+            <button
+              type="button"
+              data-testid="detail-download-subs-toggle"
+              onClick={() => {
+                const next = !includeSubtitles;
+                setIncludeSubtitles(next);
+                userSettings.update({ downloadIncludeSubtitles: next });
+              }}
+              title={t("detail.subsToggleHint")}
+              className={cn(
+                "inline-flex h-12 items-center gap-2 rounded-full border px-4 text-xs font-semibold backdrop-blur-md transition",
+                includeSubtitles
+                  ? "border-cerulean/50 bg-cerulean/15 text-foreground"
+                  : "border-foreground/15 bg-scrim/70 text-foreground/85 hover:text-foreground",
+              )}
+            >
+              {includeSubtitles ? (
+                <>
+                  <Subtitles className="size-4 text-cerulean" /> {t("detail.downloadPlusSubs")}
+                </>
+              ) : (
+                <>
+                  <CaptionsOff className="size-4 text-gold" /> {t("detail.noSubtitles")}
+                </>
+              )}
+            </button>
             <DownloadButton
               item={d}
               season={item.source === "anilist" || isMovie ? 1 : activeSeason}
@@ -508,6 +506,7 @@ export function ShowDetailBody({
                           episode: epNum,
                           season: item.source === "anilist" ? 1 : activeSeason,
                           mediaType: d.mediaType,
+                          section: d.section,
                           title: d.title,
                           poster: d.poster ?? null,
                           audio,

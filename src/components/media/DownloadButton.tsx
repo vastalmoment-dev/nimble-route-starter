@@ -14,8 +14,10 @@ import {
 } from "@/lib/stream/resolver";
 import { cn } from "@/lib/utils";
 
-function hasDirectMediaStreamUrl(stream?: ResolvedStream | null): boolean {
-  const candidate = stream?.downloadUrl || stream?.url || "";
+function isDirectMediaTarget(
+  candidate: string | null | undefined,
+  streamType?: ResolvedStream["type"] | null,
+): boolean {
   if (!candidate) return false;
   if (/\/api\/embed\b/i.test(candidate)) return false;
   if (
@@ -23,14 +25,48 @@ function hasDirectMediaStreamUrl(stream?: ResolvedStream | null): boolean {
     /\/api\/(?:media|anilast)\/(?:hls|stream|download)(?:\?|#|$)/i.test(candidate) ||
     /\/api\/proxy-download(?:\?|#|$)/i.test(candidate) ||
     /master\.txt(?:\?|#|$)/i.test(candidate) ||
-    stream?.type === "hls" ||
-    stream?.type === "mp4" ||
-    stream?.downloadType === "hls" ||
-    stream?.downloadType === "mp4"
+    streamType === "hls" ||
+    streamType === "mp4"
   ) {
     return true;
   }
   return false;
+}
+
+function hasDirectMediaStreamUrl(stream?: ResolvedStream | null): boolean {
+  if (!stream) return false;
+  const candidate = stream.downloadUrl || stream.url || "";
+  if (isDirectMediaTarget(candidate, stream.downloadType ?? stream.type)) {
+    return true;
+  }
+  return Boolean(
+    stream.sources?.some((src) =>
+      isDirectMediaTarget(src.downloadUrl || src.url, src.downloadType ?? src.type),
+    ),
+  );
+}
+
+function deriveDownloadCategory(
+  item: Pick<MediaItem, "mediaType"> & Partial<Pick<MediaItem, "section">>,
+  isAnime: boolean,
+): string {
+  if (isAnime) return "anime";
+  switch (item.section) {
+    case "k-dramas":
+      return "kdrama";
+    case "nollywood":
+      return "nollywood";
+    case "bollywood":
+      return "bollywood";
+    case "tollywood":
+      return "tollywood";
+    case "cartoons":
+      return "cartoon";
+    case "hollywood":
+      return item.mediaType === "movie" ? "movie" : "series";
+    default:
+      return item.mediaType === "movie" ? "movie" : "series";
+  }
 }
 
 export function DownloadButton({
@@ -83,9 +119,13 @@ export function DownloadButton({
   const trackAudio: AudioOption = audio ?? "sub";
   const includeSubs = Boolean(includeSubtitles);
   const seasonNum = season ?? 1;
+  const isAnime = Boolean(isAnimeItem(item) || anilistId);
+  const isMovie = item.mediaType === "movie";
 
   const standardJobId = `${item.source}:${item.id}:${seasonNum}:${episode}:${trackAudio}:${lang}:nosubs${serverId ? `:${serverId}` : ""}`;
-  const subSubsJobId = `${item.source}:${item.id}:${seasonNum}:${episode}:sub:${lang}:subs:animeheaven`;
+  const subSubsJobId = isAnime
+    ? `${item.source}:${item.id}:${seasonNum}:${episode}:sub:${lang}:subs:animeheaven`
+    : `${item.source}:${item.id}:${seasonNum}:${episode}:${trackAudio}:${lang}:subs${serverId ? `:${serverId}` : ""}`;
   const matchingActiveJob = jobs.find(
     (j) =>
       (j.id === standardJobId || j.id === subSubsJobId) &&
@@ -123,8 +163,6 @@ export function DownloadButton({
         (entry.id === legacyOfflineEntryId && Boolean(entry.includeSubtitles) === includeSubs),
     );
   const done = job?.status === "done" || savedOffline;
-  const isAnime = Boolean(isAnimeItem(item) || anilistId);
-  const isMovie = item.mediaType === "movie";
 
   const sourceUnavailable =
     streamAvailable === false ||
@@ -169,6 +207,7 @@ export function DownloadButton({
   if (!canStreamSource(item.source)) return null;
 
   const buttonTitle = sourceUnavailable || !serverLabel ? label : `${label} (${serverLabel})`;
+  const buttonTooltip = sourceUnavailable ? t("download.unavailableServerTooltip") : buttonTitle;
 
   const startDownload = (mode: DownloadMode) => {
     setMenuOpen(false);
@@ -179,9 +218,11 @@ export function DownloadButton({
       episode,
       season: seasonNum,
       mediaType: item.mediaType,
+      section: item.section,
+      category: deriveDownloadCategory(item, isAnime),
       title: item.title,
       poster: item.poster ?? null,
-      audio: isSubSubs ? "sub" : trackAudio,
+      audio: isSubSubs && isAnime ? "sub" : trackAudio,
       includeSubtitles: isSubSubs,
       downloadMode: mode,
       lang,
@@ -212,7 +253,7 @@ export function DownloadButton({
           sourceUnavailable && !done && !busy && "cursor-not-allowed opacity-60",
           className,
         )}
-        title={buttonTitle}
+        title={buttonTooltip}
         data-testid="watch-download-button"
         data-download-server={serverId ?? "auto"}
         data-download-url={preferredStream?.downloadUrl ?? preferredStream?.url ?? ""}
@@ -257,10 +298,10 @@ export function DownloadButton({
             <Captions className="mt-0.5 size-4 shrink-0 text-cerulean" />
             <span className="min-w-0 flex-1">
               <span className="block text-xs font-semibold text-foreground">
-                {t("download.optionSubSubs")}
+                {isAnime ? t("download.optionSubSubs") : t("download.optionMediaSubs")}
               </span>
               <span className="block text-[11px] text-muted-foreground">
-                {t("download.optionSubSubsDesc")}
+                {isAnime ? t("download.optionSubSubsDesc") : t("download.optionMediaSubsDesc")}
               </span>
             </span>
           </button>

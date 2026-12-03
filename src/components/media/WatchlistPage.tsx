@@ -24,7 +24,7 @@ import { Progress } from "@/components/ui/progress";
 import { isAnimeItem } from "@/lib/catalog/anime-bridge";
 import { offlineLibrary, useOfflineLibrary } from "@/lib/download/offline-db";
 import { downloads, useDownloads } from "@/lib/download/store";
-import { useT, type TranslationKey } from "@/lib/i18n";
+import { getSectionMeta, useT, type TranslationKey } from "@/lib/i18n";
 import { formatPlaybackClock, playbackProgress, useContinueWatching } from "@/lib/player/progress";
 import { resolvePreferredAnimeAudio, useUserSettings } from "@/lib/settings/store";
 import { cn } from "@/lib/utils";
@@ -765,6 +765,15 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
                     ? "VF"
                     : "VOSTFR"
                   : entry.audio.toUpperCase();
+              const isEntryAnime =
+                entry.section === "anime" ||
+                entry.category === "anime" ||
+                entry.source === "anilist";
+              const sectionLabel = entry.section
+                ? getSectionMeta(entry.section, lang)?.label
+                : entry.category && entry.category !== "movie" && entry.category !== "series"
+                  ? entry.category.toUpperCase()
+                  : null;
               return (
                 <div
                   key={entry.id}
@@ -784,7 +793,9 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
                         {entry.title}
                       </p>
                       <p className="mt-1 text-xs text-muted-foreground">
-                        {epLabel} · {audioLabel} ·{" "}
+                        {sectionLabel ? `${sectionLabel} · ` : ""}
+                        {epLabel}
+                        {isEntryAnime || entry.lang === "fr" ? ` · ${audioLabel}` : ""} ·{" "}
                         {entry.includeSubtitles ? t("watch.plusSubs") : t("watch.noSubs")} ·{" "}
                         {formatBytes(entry.byteSize)}
                       </p>

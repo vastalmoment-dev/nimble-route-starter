@@ -1,4 +1,4 @@
-import type { Source } from "@/lib/catalog/types";
+import type { SectionId, Source } from "@/lib/catalog/types";
 import { siteLanguage, type SiteLanguage } from "@/lib/i18n/language";
 import type { SkipInterval, SkipSegments } from "./skip-times";
 
@@ -69,6 +69,8 @@ export interface StreamRequest {
   preferredStream?: ResolvedStream | null | undefined;
   forDownload?: boolean | undefined;
   downloadMode?: DownloadMode | undefined;
+  section?: SectionId | undefined;
+  category?: string | undefined;
 }
 
 export class AnimeHeavenUnavailableError extends Error {
@@ -363,14 +365,18 @@ export const mediaStreamResolver: StreamResolver = {
         season: req.season ?? 1,
         episode: req.episode,
         lang: req.lang ?? siteLanguage.get(),
-        ...(isAnimeDownloadFallback ? { section: "anime" } : {}),
+        ...(isAnimeDownloadFallback
+          ? { section: "anime" }
+          : req.section
+            ? { section: req.section }
+            : {}),
       },
     });
     if (!result.ok || !result.streamUrl) return null;
     return {
       url: result.streamUrl,
       type: result.type,
-      provider: "SHADOW Stream",
+      provider: result.provider || "SHADOW Stream",
       isDemo: false,
       subtitles: result.subtitles,
       ...(result.sources?.length ? { sources: result.sources } : {}),
@@ -495,12 +501,19 @@ export const animeHeavenResolver: StreamResolver = {
   },
 };
 
+function isAnimeStreamRequest(req: StreamRequest): boolean {
+  return Boolean(
+    req.isAnime || req.source === "anilist" || req.anilistId || req.section === "anime",
+  );
+}
+
 function configuredResolvers(req: StreamRequest): StreamResolver[] {
-  if (req.downloadMode === "sub-subs") {
+  const isAnimeReq = isAnimeStreamRequest(req);
+  if (req.downloadMode === "sub-subs" && isAnimeReq) {
     return [animeHeavenResolver];
   }
   const list: StreamResolver[] = [];
-  if (req.source === "anilist" || req.isAnime || req.anilistId) {
+  if (isAnimeReq) {
     list.push(aniLastResolver);
   }
   if (req.source !== "anilist" || (req.forDownload && req.audio !== "dub")) {
@@ -515,7 +528,9 @@ export async function resolveStream(
   req: StreamRequest,
   resolvers?: StreamResolver[],
 ): Promise<ResolvedStream> {
-  if (req.downloadMode !== "sub-subs" && req.preferredStream?.url) {
+  const isAnimeReq = isAnimeStreamRequest(req);
+  const forceAnimeHeaven = req.downloadMode === "sub-subs" && isAnimeReq;
+  if (!forceAnimeHeaven && req.preferredStream?.url) {
     return req.preferredStream;
   }
   const activeResolvers = resolvers ?? configuredResolvers(req);
@@ -532,10 +547,14 @@ export async function resolveStream(
       console.warn(`Stream resolver "${r.name}" failed`, error);
     }
   }
-  if (req.downloadMode === "sub-subs") {
+  if (forceAnimeHeaven) {
     throw lastError instanceof AnimeHeavenUnavailableError
       ? lastError
       : new AnimeHeavenUnavailableError("AnimeHeaven source is unavailable for this title.");
   }
-  throw new Error("No downloadable stream is available for this title yet.");
+  throw new Error(
+    isAnimeReq
+      ? "No downloadable stream is available for this title yet."
+      : "Offline download unavailable for this server — try another server",
+  );
 }

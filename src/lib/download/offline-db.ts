@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
-import type { Source } from "@/lib/catalog/types";
+import type { SectionId, Source } from "@/lib/catalog/types";
 import type { SiteLanguage } from "@/lib/i18n/language";
-import type { AudioOption } from "@/lib/stream/resolver";
+import type { AudioOption, SubtitleTrack } from "@/lib/stream/resolver";
 
 const DB_NAME = "shadow-offline-library";
 const DB_VERSION = 3;
@@ -22,6 +22,9 @@ export interface OfflineMediaEntry {
   title: string;
   poster?: string | null;
   mediaType?: "tv" | "movie" | undefined;
+  section?: SectionId | undefined;
+  category?: string | undefined;
+  subtitles?: SubtitleTrack[] | undefined;
   filename: string;
   ext: string;
   mimeType: string;
@@ -66,9 +69,13 @@ function toSummary(entry: OfflineMediaEntry): OfflineMediaSummary {
       : typeof entry.subtitleVtt === "string" && entry.subtitleVtt.trim().length > 0
         ? { includeSubtitles: true }
         : {}),
+    ...(entry.needsSubtitleMux ? { needsSubtitleMux: entry.needsSubtitleMux } : {}),
     title: entry.title,
     poster: entry.poster ?? null,
     mediaType: entry.mediaType,
+    ...(entry.section ? { section: entry.section } : {}),
+    ...(entry.category ? { category: entry.category } : {}),
+    ...(entry.subtitles?.length ? { subtitles: entry.subtitles } : {}),
     filename: entry.filename,
     ext: entry.ext,
     mimeType: entry.mimeType,

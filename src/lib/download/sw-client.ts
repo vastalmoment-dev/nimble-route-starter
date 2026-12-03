@@ -1,6 +1,6 @@
-import type { Source } from "@/lib/catalog/types";
+import type { SectionId, Source } from "@/lib/catalog/types";
 import type { SiteLanguage } from "@/lib/i18n/language";
-import type { AudioOption } from "@/lib/stream/resolver";
+import type { AudioOption, SubtitleTrack } from "@/lib/stream/resolver";
 import { hasIndexedDb, queueStorage } from "./offline-db";
 
 export interface BackgroundFetchRegistrationLike {
@@ -44,6 +44,9 @@ export interface PersistedBgFetchMeta {
   clientTitle: string;
   poster?: string | null;
   mediaType?: "tv" | "movie" | undefined;
+  section?: SectionId | undefined;
+  category?: string | undefined;
+  subtitles?: SubtitleTrack[] | undefined;
   filename: string;
   ext: string;
   mimeType: string;
