@@ -2,14 +2,14 @@ import { createFileRoute } from "@tanstack/react-router";
 import { lazy, Suspense } from "react";
 import { RouteFallback } from "@/components/layout/RouteFallback";
 
-const LazyGetAppPage = lazy(() =>
-  import("@/components/media/GetAppPage").then((m) => ({ default: m.GetAppPage })),
+const LazyMoodPage = lazy(() =>
+  import("@/components/media/MoodPage").then((m) => ({ default: m.MoodPage })),
 );
 
 function MoodRoutePage() {
   return (
-    <Suspense fallback={<RouteFallback label="Loading Get App…" />}>
-      <LazyGetAppPage />
+    <Suspense fallback={<RouteFallback label="Loading Discover by Mood…" />}>
+      <LazyMoodPage />
     </Suspense>
   );
 }
@@ -17,17 +17,16 @@ function MoodRoutePage() {
 export const Route = createFileRoute("/mood")({
   head: () => ({
     meta: [
-      { title: "Get App — SHADOW" },
+      { title: "Discover by Mood — SHADOW" },
       {
         name: "description",
         content:
-          "SHADOW mobile apps for iOS and Android are coming soon with offline episode packs and fast mobile streaming.",
+          "Browse SHADOW by mood and genre across anime, K-dramas, Hollywood, Bollywood, Tollywood, Nollywood, and cartoons.",
       },
-      { property: "og:title", content: "Get App — SHADOW" },
+      { property: "og:title", content: "Discover by Mood — SHADOW" },
       {
         property: "og:description",
-        content:
-          "SHADOW iOS App and Android App coming soon. Stream or batch-download episodes on mobile today.",
+        content: "Explore anime, series, and movies filtered by mood and section on SHADOW.",
       },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary_large_image" },

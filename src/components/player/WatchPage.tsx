@@ -2,36 +2,32 @@ import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeft,
-  CaptionsOff,
-  CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Download,
   HardDrive,
-  Layers,
   ListVideo,
-  Loader2,
-  Maximize,
-  Minimize,
-  MonitorPlay,
   Play,
   RefreshCw,
-  Server,
-  Smartphone,
-  Square,
-  Subtitles,
-  X,
 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DownloadButton } from "@/components/media/DownloadButton";
 import { LanguageToggle } from "@/components/media/LanguageToggle";
 import { ReleaseCountdown } from "@/components/media/ReleaseCountdown";
+import { usePlayback } from "@/components/player/PlaybackContext";
+import { EmbedPlayerFrame } from "@/components/watch/EmbedPlayerFrame";
+import { AnimeEpisodeDrawer, MediaEpisodeDrawer } from "@/components/watch/EpisodeDrawer";
+import { buildFallbackAnimeServers } from "@/components/watch/server-defaults";
 import {
-  usePlayback,
-  WatchPlayerStageSlot,
-  type PlaybackCallbacks,
-  type PlaybackSessionInput,
-} from "@/components/player/PlaybackContext";
+  AnimeControlBar,
+  EmbedFallbackStrip,
+  MediaServerSwitcher,
+} from "@/components/watch/ServerSelector";
+import {
+  EmbedModeSync,
+  NativePlayerSlot,
+  WatchDiscordPrompt,
+  WatchPosterSkeleton,
+} from "@/components/watch/WatchStatusViews";
 import { Button } from "@/components/ui/button";
 import { detailQuery } from "@/lib/catalog";
 import {
@@ -44,12 +40,7 @@ import type { Source } from "@/lib/catalog/types";
 import { offlineLibrary, type OfflineMediaEntry } from "@/lib/download/offline-db";
 import { downloads } from "@/lib/download/store";
 import { useT } from "@/lib/i18n";
-import {
-  clearPersistedLandscape,
-  isMobileDeviceViewport,
-  useLandscapeFullscreen,
-  usePersistedLandscape,
-} from "@/lib/player/fullscreen";
+import { clearPersistedLandscape, usePersistedLandscape } from "@/lib/player/fullscreen";
 import { playbackProgress, useShowProgress } from "@/lib/player/progress";
 import {
   buildAnimeEmbedFallbacks,
@@ -73,262 +64,7 @@ import {
 import { resolvePreferredAnimeAudio, userSettings, useUserSettings } from "@/lib/settings/store";
 import { cn } from "@/lib/utils";
 
-const LazyVideoPlayer = lazy(() => import("@/components/player/VideoPlayer"));
-
 export const EMBED_FAILOVER_TIMEOUT_MS = 16_000;
-
-const DISCORD_URL = "https://discord.gg/uKtF6Efs2";
-
-function EmbedPlayerFrame({
-  src,
-  title,
-  onLoad,
-  onError,
-  referrerPolicy = "origin",
-  persistScope,
-  className,
-}: {
-  src: string;
-  title: string;
-  onLoad?: () => void;
-  onError?: () => void;
-  referrerPolicy?: React.HTMLAttributeReferrerPolicy;
-  persistScope?: string | null;
-  className?: string;
-}) {
-  const { t } = useT();
-  const containerRef = useRef<HTMLDivElement>(null);
-  const { fullscreen, isLandscape, cssLandscapeForced, toggleFullscreen, toggleOrientation } =
-    useLandscapeFullscreen(containerRef, undefined, { persistScope });
-  const mobileLandscapeFill = isLandscape && isMobileDeviceViewport();
-
-  return (
-    <div
-      ref={containerRef}
-      data-testid="embed-player-container"
-      data-landscape={isLandscape ? "true" : "false"}
-      className={cn(
-        "group/embed relative flex min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[min(72vh,680px)]",
-        cssLandscapeForced
-          ? "fixed left-1/2 top-1/2 z-[9999] h-[100vw] min-h-0 w-[100dvh] max-w-none -translate-x-1/2 -translate-y-1/2 rotate-90 rounded-none border-0"
-          : fullscreen || mobileLandscapeFill
-            ? "fixed inset-0 z-[9999] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
-            : className,
-      )}
-    >
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-1.5 backdrop-blur-md">
-        <span className="min-w-0 truncate text-[11px] font-medium text-muted-foreground">
-          {title}
-        </span>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="embed-landscape-toggle"
-            onClick={() => void toggleOrientation()}
-            aria-label={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
-            aria-pressed={isLandscape}
-            title={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
-            className={cn(
-              "inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold shadow-sm transition sm:min-h-[32px]",
-              isLandscape
-                ? "border-cerulean bg-cerulean/20 text-foreground"
-                : "border-foreground/20 bg-surface/90 text-foreground hover:border-cerulean hover:bg-scrim",
-            )}
-          >
-            <Smartphone
-              className={cn(
-                "size-3.5 transition-transform",
-                isLandscape && "-rotate-90 text-cerulean",
-              )}
-            />
-            <span>{isLandscape ? t("player.portraitShort") : t("player.landscapeShort")}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void toggleFullscreen()}
-            aria-label={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
-            title={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-foreground/20 bg-surface/90 px-3 py-1 text-xs font-semibold text-foreground shadow-sm transition hover:border-cerulean hover:bg-scrim sm:min-h-[32px]"
-          >
-            {fullscreen ? <Minimize className="size-3.5" /> : <Maximize className="size-3.5" />}
-            <span>{fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}</span>
-          </button>
-        </div>
-      </div>
-      <div className="relative min-h-0 w-full flex-1 bg-black">
-        <iframe
-          key={src}
-          src={src}
-          title={title}
-          className="absolute inset-0 size-full border-0"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
-          allowFullScreen
-          referrerPolicy={referrerPolicy}
-          onLoad={onLoad}
-          onError={onError}
-        />
-      </div>
-    </div>
-  );
-}
-
-function WatchDiscordPrompt() {
-  const { t } = useT();
-  return (
-    <div className="shrink-0 border-t border-foreground/10 bg-background/95 px-3 py-1.5 text-center text-xs text-muted-foreground backdrop-blur-md">
-      <p className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 leading-snug">
-        <span>{t("watch.discordPrompt")}</span>
-        <a
-          href={DISCORD_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex min-h-[44px] items-center font-semibold text-cerulean underline decoration-cerulean/50 underline-offset-4 transition hover:text-foreground hover:decoration-foreground sm:min-h-0"
-        >
-          {t("watch.discordCta")}
-        </a>
-      </p>
-    </div>
-  );
-}
-
-function WatchPosterSkeleton({
-  poster,
-  label,
-}: {
-  poster?: string | null | undefined;
-  label?: string | undefined;
-}) {
-  const { t } = useT();
-  return (
-    <div
-      data-testid="watch-poster-skeleton"
-      role="status"
-      aria-label={label || t("common.loading")}
-      className="relative flex size-full flex-col items-center justify-center overflow-hidden bg-scrim p-4 text-center"
-    >
-      {poster && (
-        <img
-          src={poster}
-          alt=""
-          aria-hidden="true"
-          className="absolute inset-0 size-full object-cover opacity-35 blur-sm"
-        />
-      )}
-      <div className="absolute inset-0 bg-gradient-to-t from-scrim via-scrim/60 to-scrim/40" />
-      <div className="relative z-10 flex items-center justify-center">
-        <Loader2
-          data-testid="watch-loading-spinner"
-          className="size-10 animate-spin text-cerulean sm:size-12"
-          aria-hidden="true"
-        />
-      </div>
-    </div>
-  );
-}
-
-function NativePlayerSlot({
-  session,
-  callbacks,
-}: {
-  session: PlaybackSessionInput;
-  callbacks: PlaybackCallbacks;
-}) {
-  const playback = usePlayback();
-
-  useEffect(() => {
-    if (!playback) return;
-    playback.activateSession(session, callbacks);
-  }, [playback, session, callbacks]);
-
-  if (!playback) {
-    return (
-      <Suspense fallback={<WatchPosterSkeleton poster={session.poster} />}>
-        <LazyVideoPlayer
-          key={session.sessionKey}
-          stream={session.stream}
-          title={session.title}
-          subtitle={session.subtitle}
-          poster={session.poster}
-          initialTime={session.initialTime}
-          onTimeProgress={callbacks.onTimeProgress}
-          onBack={callbacks.onBack}
-          onPrev={callbacks.onPrev}
-          onNext={callbacks.onNext}
-          nextLabel={session.nextLabel}
-          onSwitchEmbed={callbacks.onSwitchEmbed}
-          selectedSourceIndex={session.selectedSourceIndex}
-          onSelectSourceIndex={callbacks.onSelectSourceIndex}
-          skipIntroSeconds={session.skipIntroSeconds}
-          preferSubtitles={session.preferSubtitles}
-          preferredAudioLang={session.preferredAudioLang}
-          hideTopBar={session.hideTopBar}
-          topRight={session.topRight}
-          persistLandscapeScope={session.persistLandscapeScope}
-          active
-          preload="auto"
-        />
-      </Suspense>
-    );
-  }
-
-  return <WatchPlayerStageSlot className="size-full" />;
-}
-
-function EmbedModeSync() {
-  const playback = usePlayback();
-  useEffect(() => {
-    playback?.stop();
-  }, [playback]);
-  return null;
-}
-
-function AudioToggle({
-  value,
-  onChange,
-}: {
-  value: AudioOption;
-  onChange: (next: AudioOption) => void;
-}) {
-  const { lang, t } = useT();
-  return (
-    <div
-      role="group"
-      aria-label={t("watch.audioTrack")}
-      className="inline-flex min-h-[44px] items-center rounded-full border border-foreground/15 bg-scrim/75 p-0.5 backdrop-blur-md sm:min-h-9"
-    >
-      {(["sub", "dub"] as const).map((opt) => (
-        <button
-          key={opt}
-          type="button"
-          onClick={() => onChange(opt)}
-          title={
-            lang === "fr"
-              ? opt === "sub"
-                ? "Audio japonais avec sous-titres français (VOSTFR)"
-                : "Version française (VF)"
-              : opt === "sub"
-                ? "Japanese audio with English subtitles"
-                : "English dubbed audio"
-          }
-          className={cn(
-            "min-h-[38px] rounded-full px-3 py-1 text-[11px] font-bold uppercase tracking-wider transition sm:min-h-0",
-            value === opt
-              ? "bg-brand-gradient text-primary-foreground shadow-sm"
-              : "text-foreground/75 hover:text-foreground",
-          )}
-        >
-          {opt === "sub"
-            ? lang === "fr"
-              ? "SUB · VOSTFR"
-              : "SUB · JP"
-            : lang === "fr"
-              ? "DUB · VF"
-              : "DUB · EN"}
-        </button>
-      ))}
-    </div>
-  );
-}
 
 export interface WatchPageProps {
   source: Source;
@@ -1373,173 +1109,7 @@ export function WatchPage({
 
     const rawServerList: AnimeServerOption[] = aniStream.data?.servers?.length
       ? aniStream.data.servers
-      : lang === "fr"
-        ? [
-            {
-              id: "server-1",
-              label: "Serveur 1 (Par défaut)",
-              provider: aniStream.data?.provider || "SHADOW Server 1",
-              kind: aniStream.data?.streamUrl ? "stream" : "embed",
-              streamUrl: aniStream.data?.streamUrl ?? null,
-              streamType: aniStream.data?.type ?? "hls",
-              subtitles: aniStream.data?.subtitles ?? [],
-              embedUrl: fallbackEmbedPool[0]?.url ?? aniStream.data?.embedUrl ?? null,
-              embedFallbacks: fallbackEmbedPool,
-              downloadUrl: aniStream.data?.streamUrl ?? null,
-              downloadType: aniStream.data?.type ?? "hls",
-              available: Boolean(
-                aniStream.data?.streamUrl ||
-                fallbackEmbedPool.length > 0 ||
-                aniStream.data?.embedUrl,
-              ),
-            },
-            {
-              id: "anime-sama",
-              label: "Serveur 2 (Secours · Anime-Sama)",
-              provider: "Anime-Sama",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "vostfree",
-              label: "Serveur 3 (Secours · Vostfree)",
-              provider: "Vostfree",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "voiranime",
-              label: "Serveur 4 (Rapide · Voiranime)",
-              provider: "Voiranime",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "french-anime",
-              label: "Serveur 5 (Secours · French-Anime)",
-              provider: "French-Anime",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "fr-mirror",
-              label: "Serveur 6 (Miroir · Multi-FR)",
-              provider: "Multi-FR",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "fr-onyx",
-              label: "Serveur 7 (Turbo · Onyx FR)",
-              provider: "SHADOW Onyx FR",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "fr-plus",
-              label: "Serveur 8 (Secours · Lecteur Plus)",
-              provider: "SHADOW Plus FR",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-          ]
-        : [
-            {
-              id: "server-1",
-              label: "Server 1 (Default)",
-              provider: aniStream.data?.provider || "SHADOW Server 1",
-              kind: aniStream.data?.streamUrl ? "stream" : "embed",
-              streamUrl: aniStream.data?.streamUrl ?? null,
-              streamType: aniStream.data?.type ?? "hls",
-              subtitles: aniStream.data?.subtitles ?? [],
-              embedUrl: fallbackEmbedPool[0]?.url ?? aniStream.data?.embedUrl ?? null,
-              embedFallbacks: fallbackEmbedPool,
-              downloadUrl: aniStream.data?.streamUrl ?? null,
-              downloadType: aniStream.data?.type ?? "hls",
-              available: Boolean(
-                aniStream.data?.streamUrl ||
-                fallbackEmbedPool.length > 0 ||
-                aniStream.data?.embedUrl,
-              ),
-            },
-            {
-              id: "animepahe",
-              label: "Server 2 (Backup · Nova)",
-              provider: "SHADOW Nova",
-              kind: "stream",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "hianime-allanime",
-              label: "Server 3 (Fast · Pulse)",
-              provider: "SHADOW Pulse",
-              kind: "stream",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "animekai",
-              label: "Server 4 (HD · Kai)",
-              provider: "SHADOW Kai",
-              kind: "stream",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "aurora",
-              label: "Server 5 (Backup · Aurora)",
-              provider: "SHADOW Aurora",
-              kind: "stream",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "zenith",
-              label: "Server 6 (Mirror · Zenith)",
-              provider: "SHADOW Zenith",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "onyx",
-              label: "Server 7 (Turbo · Onyx)",
-              provider: "SHADOW Onyx",
-              kind: "stream",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-            {
-              id: "titan",
-              label: "Server 8 (Ultra · Titan)",
-              provider: "SHADOW Titan",
-              kind: "embed",
-              streamUrl: null,
-              downloadUrl: null,
-              available: false,
-            },
-          ];
+      : buildFallbackAnimeServers(lang, aniStream.data, fallbackEmbedPool);
 
     const serverList: AnimeServerOption[] = rawServerList.map(normalizeAnimeServerOption);
 
@@ -1867,171 +1437,38 @@ export function WatchPage({
     };
 
     const episodeDrawer = episodesOpen && (
-      <aside
-        aria-label={t("watch.episodeSelector")}
-        className="fixed inset-y-0 right-0 z-[55] flex w-80 max-w-full flex-col border-l border-foreground/10 bg-popover/95 shadow-card backdrop-blur-xl"
-      >
-        <div className="flex items-center justify-between border-b border-foreground/10 px-4 py-3">
-          <div>
-            <p className="font-display text-sm font-semibold">{t("detail.episodes")}</p>
-            <p className="text-xs text-muted-foreground">
-              Audio: {lang === "fr" ? (audio === "dub" ? "VF" : "VOSTFR") : audio.toUpperCase()} ·{" "}
-              {episodes.length || ep} {t("watch.available")}
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="button"
-              variant={drawerBatchMode ? "brand" : "glass"}
-              size="sm"
-              className="min-h-[44px] rounded-full px-3 text-xs sm:h-8 sm:min-h-0"
-              onClick={() => {
-                setDrawerBatchMode((prev) => {
-                  if (prev) setDrawerSelectedEps([]);
-                  return !prev;
-                });
-              }}
-            >
-              {drawerBatchMode ? t("detail.cancelSelect") : t("detail.selectEpisodes")}
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="round"
-              className="min-h-[44px] min-w-[44px] sm:size-8 sm:min-h-0 sm:min-w-0"
-              aria-label={t("watch.closeEpisodes")}
-              onClick={() => {
-                setEpisodesOpen(false);
-                setDrawerBatchMode(false);
-                setDrawerSelectedEps([]);
-              }}
-            >
-              <X className="size-4" />
-            </Button>
-          </div>
-        </div>
-        {drawerBatchMode && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-foreground/10 bg-surface/60 px-3 py-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setDrawerSelectedEps(drawerEpisodesList.map((item) => item.number))}
-                className="min-h-[36px] rounded-md border border-foreground/15 bg-surface px-2.5 py-1 text-xs font-medium text-foreground transition hover:border-cerulean/50 sm:min-h-0"
-              >
-                {t("detail.selectAll")}
-              </button>
-              <button
-                type="button"
-                disabled={drawerSelectedEps.length === 0}
-                onClick={() => setDrawerSelectedEps([])}
-                className="min-h-[36px] rounded-md border border-foreground/15 bg-surface px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground disabled:opacity-40 sm:min-h-0"
-              >
-                {t("detail.clearSelection")}
-              </button>
-            </div>
-            <Button
-              type="button"
-              variant="brand"
-              size="sm"
-              disabled={drawerSelectedEps.length === 0}
-              onClick={startDrawerBatchDownload}
-              className="min-h-[36px] gap-1.5 px-3 text-xs sm:min-h-0"
-            >
-              <Download className="size-3.5" />
-              <span>
-                {t("detail.downloadSelected").replace("{count}", String(drawerSelectedEps.length))}
-              </span>
-            </Button>
-          </div>
-        )}
-        {relations.length > 0 && (
-          <div className="border-b border-foreground/10 p-3">
-            <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              <Layers className="size-3.5 text-cerulean" /> {t("watch.allSeasonsRelated")}
-            </p>
-            <div className="flex max-h-36 flex-col gap-1 overflow-y-auto">
-              {relations.map((rel) => (
-                <button
-                  key={rel.id}
-                  type="button"
-                  onClick={() => switchAnimeSeason(rel.id)}
-                  className="flex min-h-[44px] items-center justify-between gap-2 rounded-lg border border-foreground/10 bg-surface/60 px-2.5 py-1.5 text-left text-xs transition hover:border-cerulean/50 hover:bg-surface sm:min-h-0"
-                >
-                  <span className="line-clamp-1 font-medium">{rel.title}</span>
-                  <span className="shrink-0 text-[10px] font-bold uppercase text-cerulean">
-                    {rel.relationType}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-        <div className="flex-1 overflow-y-auto p-2">
-          <ol className="flex flex-col gap-1">
-            {drawerEpisodesList.map((item) => {
-              const active = item.number === ep;
-              const checked = drawerSelectedEps.includes(item.number);
-              return (
-                <li
-                  key={item.id}
-                  className={cn(
-                    "flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 transition",
-                    drawerBatchMode && checked
-                      ? "bg-cerulean/15 ring-1 ring-cerulean/50"
-                      : active
-                        ? "bg-cerulean/15 ring-1 ring-cerulean/40"
-                        : "hover:bg-surface",
-                  )}
-                >
-                  {drawerBatchMode ? (
-                    <button
-                      type="button"
-                      role="checkbox"
-                      aria-checked={checked}
-                      aria-label={t("detail.selectEpisodeAria").replace(
-                        "{ep}",
-                        String(item.number),
-                      )}
-                      onClick={() => toggleDrawerEp(item.number)}
-                      className="flex min-h-[44px] flex-1 items-center gap-2.5 text-left font-display text-sm font-semibold tabular-nums sm:min-h-0"
-                    >
-                      {checked ? (
-                        <CheckSquare className="size-4 shrink-0 text-cerulean" />
-                      ) : (
-                        <Square className="size-4 shrink-0 text-muted-foreground" />
-                      )}
-                      <span>
-                        {t("detail.episode")} {item.number}
-                      </span>
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => switchEpisode(item.number)}
-                        className="flex min-h-[44px] flex-1 items-center gap-2 text-left font-display text-sm font-semibold tabular-nums sm:min-h-0"
-                      >
-                        {active && <Play className="size-3.5 fill-current text-cerulean" />}
-                        <span>{item.number}</span>
-                      </button>
-                      <DownloadButton
-                        item={downloadItem}
-                        season={source === "anilist" ? 1 : season}
-                        episode={item.number}
-                        audio={audio}
-                        includeSubtitles={includeSubtitles}
-                        anilistId={canonicalAnilistId}
-                        variant="icon"
-                        compact
-                      />
-                    </>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      </aside>
+      <AnimeEpisodeDrawer
+        lang={lang}
+        audio={audio}
+        episodesCount={episodes.length}
+        ep={ep}
+        season={season}
+        source={source}
+        includeSubtitles={includeSubtitles}
+        canonicalAnilistId={canonicalAnilistId}
+        downloadItem={downloadItem}
+        drawerBatchMode={drawerBatchMode}
+        drawerSelectedEps={drawerSelectedEps}
+        drawerEpisodesList={drawerEpisodesList}
+        relations={relations}
+        onToggleBatchMode={() => {
+          setDrawerBatchMode((prev) => {
+            if (prev) setDrawerSelectedEps([]);
+            return !prev;
+          });
+        }}
+        onClose={() => {
+          setEpisodesOpen(false);
+          setDrawerBatchMode(false);
+          setDrawerSelectedEps([]);
+        }}
+        onSelectAll={() => setDrawerSelectedEps(drawerEpisodesList.map((item) => item.number))}
+        onClearSelection={() => setDrawerSelectedEps([])}
+        onStartBatchDownload={startDrawerBatchDownload}
+        onToggleEp={toggleDrawerEp}
+        onSwitchAnimeSeason={switchAnimeSeason}
+        onSwitchEpisode={(epNum) => switchEpisode(epNum)}
+      />
     );
 
     const subtitleLabel = `${t("detail.episode")} ${ep} · ${aniAudioBadge}${
@@ -2321,178 +1758,62 @@ export function WatchPage({
             );
           })()}
 
-          {/* Sleek Dark Player Control Bar: 4 Language Tabs + Server Dropdown + Dynamic Download Button */}
-          <div
-            data-testid="player-control-bar"
-            className="flex w-full flex-col gap-2.5 rounded-xl border border-foreground/10 bg-surface/90 p-2.5 shadow-card backdrop-blur-md lg:flex-row lg:items-center lg:justify-between lg:px-4 lg:py-3"
-          >
-            <div
-              role="tablist"
-              aria-label={t("watch.audioTrack")}
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {languageTabs.map((tab) => {
-                const isSelected = lang === tab.lang && audio === tab.audio;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    data-testid={`lang-tab-${tab.id}`}
-                    onClick={() => switchLanguageTrack(tab.lang, tab.audio)}
-                    className={cn(
-                      "min-h-[38px] rounded-lg border px-3 py-1.5 text-xs font-semibold transition sm:min-h-[36px]",
-                      isSelected
-                        ? "border-cerulean bg-brand-gradient text-primary-foreground shadow-sm"
-                        : "border-foreground/10 bg-scrim/70 text-foreground/80 hover:border-foreground/25 hover:text-foreground",
-                    )}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 lg:justify-end">
-              <div className="flex items-center gap-2">
-                <label
-                  htmlFor="anime-server-select"
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"
-                >
-                  <Server className="size-3.5 text-cerulean" aria-hidden="true" />
-                  <span>{t("watch.serverLabel")}</span>
-                </label>
-                <select
-                  id="anime-server-select"
-                  data-testid="server-select"
-                  value={effectiveAutoServer ? "auto" : (activeServer?.id ?? "auto")}
-                  onChange={(e) => handleSelectServer(e.target.value)}
-                  className="min-h-[40px] max-w-[230px] rounded-lg border border-foreground/15 bg-scrim px-3 py-1.5 text-xs font-semibold text-foreground outline-none transition hover:border-cerulean/50 focus:border-cerulean sm:min-h-[36px] sm:max-w-[280px]"
-                >
-                  <option value="auto">
-                    {t("watch.serverAuto")}
-                    {activeServer ? ` · ${activeServer.label}` : ""}
-                  </option>
-                  {serverList.map((srv) => {
-                    const isDisabled = !srv.available && srv.id !== activeServer?.id;
-                    return (
-                      <option key={srv.id} value={srv.id} disabled={isDisabled}>
-                        {srv.label}
-                        {!srv.available ? ` (${t("watch.serverUnavailableTag")})` : ""}
-                      </option>
-                    );
-                  })}
-                </select>
-              </div>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="watch-download-subs-toggle"
-                  onClick={() => {
-                    const next = !includeSubtitles;
-                    setIncludeSubtitles(next);
-                    userSettings.update({ downloadIncludeSubtitles: next });
-                  }}
-                  title={t("detail.subsToggleHint")}
-                  className={cn(
-                    "inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-xs font-semibold transition sm:min-h-[36px]",
-                    includeSubtitles
-                      ? "border-cerulean/50 bg-cerulean/15 text-foreground"
-                      : "border-foreground/15 bg-scrim/70 text-foreground/85 hover:text-foreground",
-                  )}
-                >
-                  {includeSubtitles ? (
-                    <>
-                      <Subtitles className="size-3.5 text-cerulean" />
-                      <span>{t("watch.plusSubs")}</span>
-                    </>
-                  ) : (
-                    <>
-                      <CaptionsOff className="size-3.5 text-gold" />
-                      <span>{t("watch.noSubs")}</span>
-                    </>
-                  )}
-                </button>
-                <DownloadButton
-                  item={downloadItem}
-                  season={source === "anilist" ? 1 : season}
-                  episode={ep}
-                  audio={audio}
-                  includeSubtitles={includeSubtitles}
-                  anilistId={canonicalAnilistId}
-                  serverId={
-                    activePreferredStream
-                      ? activeServerStreamSource
-                        ? activeServer?.id
-                        : fallbackDownloadSource?.serverId
-                      : undefined
-                  }
-                  serverLabel={
-                    activePreferredStream
-                      ? activeServerStreamSource
-                        ? activeServer?.label
-                        : fallbackDownloadSource?.label
-                      : undefined
-                  }
-                  preferredStream={activePreferredStream ?? undefined}
-                  streamAvailable={animeDownloadAvailable}
-                  className="min-h-[40px] rounded-lg px-3.5 text-xs sm:h-9 sm:min-h-0 [&_svg]:size-3.5"
-                />
-              </div>
-            </div>
-          </div>
+          <AnimeControlBar
+            languageTabs={languageTabs}
+            lang={lang}
+            audio={audio}
+            onSelectLanguageTrack={switchLanguageTrack}
+            effectiveAutoServer={effectiveAutoServer}
+            activeServer={activeServer}
+            serverList={serverList}
+            onSelectServer={handleSelectServer}
+            includeSubtitles={includeSubtitles}
+            onToggleIncludeSubtitles={() => {
+              const next = !includeSubtitles;
+              setIncludeSubtitles(next);
+              userSettings.update({ downloadIncludeSubtitles: next });
+            }}
+            downloadItem={downloadItem}
+            source={source}
+            season={season}
+            ep={ep}
+            canonicalAnilistId={canonicalAnilistId}
+            activePreferredStream={activePreferredStream}
+            downloadServerId={
+              activePreferredStream
+                ? activeServerStreamSource
+                  ? activeServer?.id
+                  : fallbackDownloadSource?.serverId
+                : undefined
+            }
+            downloadServerLabel={
+              activePreferredStream
+                ? activeServerStreamSource
+                  ? activeServer?.label
+                  : fallbackDownloadSource?.label
+                : undefined
+            }
+            animeDownloadAvailable={animeDownloadAvailable}
+          />
 
           {(autoFallbackActiveNote ||
             (!(detail.isLoading && !effectiveDetailItem) &&
               !waitingForAnimeResolve &&
               !showAniNative &&
               activeEmbeds.length > 0)) && (
-            <div className="flex w-full flex-col gap-1.5 rounded-xl border border-foreground/10 bg-background/60 px-3 py-2 text-xs sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-              <span className="truncate text-[11px] text-muted-foreground sm:text-xs">
-                {autoFallbackActiveNote ?? t("watch.embedNotice")}
-              </span>
-              {!showAniNative && activeEmbeds.length > 0 && (
-                <div className="flex w-full min-w-0 flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:flex-wrap sm:overflow-visible sm:pb-0">
-                  {activeEmbeds.map((fb, idx) => (
-                    <button
-                      key={fb.url}
-                      type="button"
-                      onClick={() => {
-                        setIframeLoaded(false);
-                        setEmbedIndex(idx);
-                      }}
-                      className={cn(
-                        "inline-flex min-h-[36px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold transition sm:min-h-8",
-                        idx === safeAniEmbedIdx
-                          ? "border-cerulean bg-brand-gradient text-primary-foreground"
-                          : "border-foreground/15 bg-surface/80 text-muted-foreground hover:text-foreground",
-                      )}
-                    >
-                      {fb.available !== false && (
-                        <span
-                          className={cn(
-                            "size-1.5 rounded-full",
-                            idx === safeAniEmbedIdx ? "bg-primary-foreground" : "bg-emerald-400",
-                          )}
-                        />
-                      )}
-                      <span>{fb.label}</span>
-                    </button>
-                  ))}
-                  {activeEmbeds.length > 1 && aniEmbedUrl && (
-                    <button
-                      type="button"
-                      onClick={() => advanceEmbedServer(aniEmbedUrl, activeEmbeds)}
-                      className="min-h-[36px] whitespace-nowrap rounded-lg border border-foreground/15 bg-surface/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground sm:min-h-8"
-                    >
-                      {t("watch.nextServer")} →
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+            <EmbedFallbackStrip
+              variant="anime"
+              noticeText={autoFallbackActiveNote ?? t("watch.embedNotice")}
+              showEmbedPills={!showAniNative}
+              embeds={activeEmbeds}
+              safeEmbedIdx={safeAniEmbedIdx}
+              activeEmbedUrl={aniEmbedUrl}
+              onSelectEmbedIdx={(idx) => {
+                setIframeLoaded(false);
+                setEmbedIndex(idx);
+              }}
+              onAdvanceEmbed={(badUrl) => advanceEmbedServer(badUrl, activeEmbeds)}
+            />
           )}
         </main>
 
@@ -2637,55 +1958,22 @@ export function WatchPage({
 
     const mediaServerSwitcher = !waitingDetailClassification &&
       (canUseNative || embedFallbacks.length > 0) && (
-        <div
-          role="group"
-          aria-label={t("player.streamServers")}
-          className="inline-flex min-h-[44px] items-center rounded-lg border border-foreground/15 bg-scrim/75 p-0.5 backdrop-blur-md sm:min-h-9"
-        >
-          {canUseNative &&
-            (mediaSources.length > 0
-              ? mediaSources.slice(0, 2)
-              : [
-                  {
-                    url: mediaStream.data!.streamUrl!,
-                    type: mediaStream.data!.type,
-                    label: t("watch.server1"),
-                  },
-                ]
-            ).map((_, idx) => (
-              <button
-                key={`media-srv-${idx}`}
-                type="button"
-                onClick={() => {
-                  setSelectedSourceIndex(idx);
-                  setPlayerMode("native");
-                }}
-                className={cn(
-                  "min-h-[38px] whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:min-h-0",
-                  showNative && selectedSourceIndex === idx
-                    ? "bg-brand-gradient text-primary-foreground shadow-sm"
-                    : "text-foreground/75 hover:text-foreground",
-                )}
-              >
-                {idx === 0 ? t("watch.server1") : t("watch.server2")}
-              </button>
-            ))}
-          {embedFallbacks.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setPlayerMode("embed")}
-              className={cn(
-                "inline-flex min-h-[38px] items-center gap-1 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-semibold transition sm:min-h-0",
-                !showNative && (playerMode === "embed" || (!canUseNative && !mediaStream.isPending))
-                  ? "bg-brand-gradient text-primary-foreground shadow-sm"
-                  : "text-foreground/75 hover:text-foreground",
-              )}
-            >
-              <MonitorPlay className="size-3.5" />
-              <span>{t("watch.server3Embed")}</span>
-            </button>
-          )}
-        </div>
+        <MediaServerSwitcher
+          canUseNative={canUseNative}
+          mediaSources={mediaSources}
+          fallbackStreamUrl={mediaStream.data?.streamUrl}
+          fallbackStreamType={mediaStream.data?.type}
+          showNative={showNative}
+          playerMode={playerMode}
+          isPending={mediaStream.isPending}
+          selectedSourceIndex={selectedSourceIndex}
+          embedCount={embedFallbacks.length}
+          onSelectNativeSource={(idx) => {
+            setSelectedSourceIndex(idx);
+            setPlayerMode("native");
+          }}
+          onSelectEmbedMode={() => setPlayerMode("embed")}
+        />
       );
 
     const mediaControls = (
@@ -2753,102 +2041,19 @@ export function WatchPage({
     );
 
     const mediaDrawer = !isMovie && episodesOpen && (
-      <aside
-        aria-label={t("watch.episodeSelector")}
-        className="fixed inset-y-0 right-0 z-[55] flex w-80 max-w-full flex-col border-l border-foreground/10 bg-popover/95 shadow-card backdrop-blur-xl"
-      >
-        <div className="flex items-center justify-between border-b border-foreground/10 px-4 py-3">
-          <div>
-            <p className="font-display text-sm font-semibold">{t("detail.episodes")}</p>
-            <p className="text-xs text-muted-foreground">
-              {seasons.length > 1
-                ? `${t("detail.season")} ${drawerSeason} · ${drawerEpisodes.length} ${t("watch.episodesLower")}`
-                : `${drawerEpisodes.length || ep} ${t("watch.available")}`}
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="round"
-            className="min-h-[44px] min-w-[44px] sm:size-8 sm:min-h-0 sm:min-w-0"
-            aria-label={t("watch.closeEpisodes")}
-            onClick={() => setEpisodesOpen(false)}
-          >
-            <X className="size-4" />
-          </Button>
-        </div>
-        {seasons.length > 1 && (
-          <div className="flex flex-wrap gap-1.5 border-b border-foreground/10 p-3">
-            {seasons.map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setDrawerSeason(s)}
-                className={cn(
-                  "min-h-[44px] rounded-full border px-3 py-1 text-xs font-semibold transition sm:min-h-0",
-                  drawerSeason === s
-                    ? "border-cerulean bg-brand-gradient text-primary-foreground"
-                    : "border-foreground/10 bg-surface text-muted-foreground hover:text-foreground",
-                )}
-              >
-                S{s}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="flex-1 overflow-y-auto p-2">
-          <ol className="flex flex-col gap-1">
-            {(drawerEpisodes.length
-              ? drawerEpisodes
-              : Array.from({ length: Math.max(ep + 5, 12) }, (_, i) => ({
-                  id: `${id}-${drawerSeason}-${i + 1}`,
-                  number: i + 1,
-                  season: drawerSeason,
-                  title: `Episode ${i + 1}`,
-                }))
-            ).map((item) => {
-              const itemSeason = item.season ?? drawerSeason;
-              const active = itemSeason === season && item.number === ep;
-              const cleaned = item.title?.replace(/^S\d+·E\d+\s*[—–-]\s*/i, "").trim();
-              const subLabel =
-                cleaned && !new RegExp(`^Episode\\s*${item.number}$`, "i").test(cleaned)
-                  ? cleaned
-                  : null;
-              return (
-                <li
-                  key={item.id}
-                  className={cn(
-                    "flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 transition",
-                    active ? "bg-cerulean/15 ring-1 ring-cerulean/40" : "hover:bg-surface",
-                  )}
-                >
-                  <button
-                    type="button"
-                    onClick={() => switchEpisode(item.number, itemSeason)}
-                    className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 text-left font-display text-sm font-semibold tabular-nums sm:min-h-0"
-                  >
-                    {active && <Play className="size-3.5 shrink-0 fill-current text-cerulean" />}
-                    <span>{item.number}</span>
-                    {subLabel && (
-                      <span className="truncate font-sans text-xs font-normal text-muted-foreground">
-                        {subLabel}
-                      </span>
-                    )}
-                  </button>
-                  <DownloadButton
-                    item={downloadItem}
-                    season={itemSeason}
-                    episode={item.number}
-                    includeSubtitles={includeSubtitles}
-                    variant="icon"
-                    compact
-                  />
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      </aside>
+      <MediaEpisodeDrawer
+        id={id}
+        season={season}
+        ep={ep}
+        seasons={seasons}
+        drawerSeason={drawerSeason}
+        drawerEpisodes={drawerEpisodes}
+        includeSubtitles={includeSubtitles}
+        downloadItem={downloadItem}
+        onSelectSeason={setDrawerSeason}
+        onSwitchEpisode={(epNum, itemSeason) => switchEpisode(epNum, itemSeason)}
+        onClose={() => setEpisodesOpen(false)}
+      />
     );
 
     if (showNative && mediaStream.data?.streamUrl) {
@@ -2944,48 +2149,19 @@ export function WatchPage({
           !(!mediaEmbedUrl && mediaStream.isPending) &&
           !(playerMode === "native" && mediaStream.isPending) &&
           embedFallbacks.length > 0 && (
-            <div className="flex shrink-0 flex-col gap-1.5 border-b border-foreground/5 bg-background/60 px-2.5 py-1.5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-2 sm:px-3">
-              <span className="truncate text-[11px] text-muted-foreground sm:text-xs">
-                {autoSwitchNote ?? t("watch.embedNotice")}
-              </span>
-              <div className="flex w-full min-w-0 flex-nowrap items-center justify-start gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none] [&>*]:shrink-0 [&::-webkit-scrollbar]:hidden sm:w-auto sm:flex-wrap sm:justify-center sm:overflow-visible sm:pb-0">
-                {embedFallbacks.map((fb, idx) => (
-                  <button
-                    key={fb.url}
-                    type="button"
-                    onClick={() => {
-                      setIframeLoaded(false);
-                      setEmbedIndex(idx);
-                    }}
-                    className={cn(
-                      "inline-flex min-h-[40px] items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 py-1 text-xs font-semibold transition sm:min-h-8",
-                      idx === safeEmbedIdx
-                        ? "border-cerulean bg-brand-gradient text-primary-foreground"
-                        : "border-foreground/15 bg-surface/80 text-muted-foreground hover:text-foreground",
-                    )}
-                  >
-                    {fb.available !== false && (
-                      <span
-                        className={cn(
-                          "size-1.5 rounded-full",
-                          idx === safeEmbedIdx ? "bg-primary-foreground" : "bg-emerald-400",
-                        )}
-                      />
-                    )}
-                    <span>{fb.label}</span>
-                  </button>
-                ))}
-                {embedFallbacks.length > 1 && mediaEmbedUrl && (
-                  <button
-                    type="button"
-                    onClick={() => advanceEmbedServer(mediaEmbedUrl, embedFallbacks)}
-                    className="min-h-[40px] whitespace-nowrap rounded-lg border border-foreground/15 bg-surface/60 px-2.5 py-1 text-xs font-medium text-muted-foreground transition hover:text-foreground sm:min-h-8"
-                  >
-                    {t("watch.nextServer")} →
-                  </button>
-                )}
-              </div>
-            </div>
+            <EmbedFallbackStrip
+              variant="media"
+              noticeText={autoSwitchNote ?? t("watch.embedNotice")}
+              showEmbedPills
+              embeds={embedFallbacks}
+              safeEmbedIdx={safeEmbedIdx}
+              activeEmbedUrl={mediaEmbedUrl}
+              onSelectEmbedIdx={(idx) => {
+                setIframeLoaded(false);
+                setEmbedIndex(idx);
+              }}
+              onAdvanceEmbed={(badUrl) => advanceEmbedServer(badUrl, embedFallbacks)}
+            />
           )}
         <div className="flex min-h-[280px] flex-1 items-stretch justify-center p-1.5 sm:min-h-0 sm:p-4">
           {waitingDetailClassification ||

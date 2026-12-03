@@ -20,6 +20,7 @@ import { WatchNavigationProvider } from "../components/player/WatchNavigation";
 import { Toaster } from "../components/ui/sonner";
 import { LanguageProvider, useT } from "../lib/i18n";
 import { downloads } from "../lib/download/store";
+import { registerDownloadServiceWorker } from "../lib/download/sw-client";
 
 import { ChristmasTheme } from "../components/holiday/ChristmasTheme";
 
@@ -95,6 +96,10 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       { charSet: "utf-8" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { name: "theme-color", content: "#141418" },
+      { name: "mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-capable", content: "yes" },
+      { name: "apple-mobile-web-app-status-bar-style", content: "black-translucent" },
+      { name: "apple-mobile-web-app-title", content: "SHADOW" },
       { title: "SHADOW — Stream anime, K-dramas, Hollywood & more" },
       {
         name: "description",
@@ -118,7 +123,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: "https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@500;600;700;800&display=swap",
       },
       ...(appCss ? [{ rel: "stylesheet", href: appCss }] : []),
+      { rel: "manifest", href: "/manifest.webmanifest" },
       { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "apple-touch-icon", href: "/apple-touch-icon.png" },
     ],
   }),
   shellComponent: RootShell,
@@ -149,6 +156,7 @@ function RootComponent() {
 
   useEffect(() => {
     void downloads.hydrate();
+    void registerDownloadServiceWorker();
   }, []);
 
   return (

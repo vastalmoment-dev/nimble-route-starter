@@ -27,7 +27,7 @@ function resolveBackLabel(pathname: string | undefined, t: ReturnType<typeof use
     "/cartoons": t("nav.cartoons"),
     "/manga": t("nav.manga"),
     "/get-app": t("nav.getApp"),
-    "/mood": t("nav.getApp"),
+    "/mood": t("nav.discoverMood"),
     "/watchlist": t("nav.watchlist"),
     "/search": t("nav.search"),
   };

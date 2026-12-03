@@ -1,8 +1,9 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Bell, BellRing, Check, Smartphone, Tv } from "lucide-react";
+import { ArrowRight, Bell, BellRing, Check, Download, Smartphone, Tv } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
+import { usePwaInstall } from "@/lib/pwa/install";
 import { cn } from "@/lib/utils";
 
 const NOTIFY_STORAGE_KEY_PREFIX = "shadow_app_notify_";
@@ -57,6 +58,7 @@ export function GetAppPage() {
   const { t } = useT();
   const iosReminder = useReleaseReminder("ios");
   const androidReminder = useReleaseReminder("android");
+  const pwa = usePwaInstall();
 
   return (
     <div className="mx-auto max-w-5xl px-4 pb-20 pt-24 md:px-8">
@@ -72,7 +74,49 @@ export function GetAppPage() {
         </p>
       </header>
 
-      <div className="mt-10 grid gap-6 md:grid-cols-2">
+      <section
+        data-testid="pwa-install-card"
+        className="mt-10 flex flex-col justify-between gap-5 rounded-2xl border border-cerulean/25 bg-surface/90 p-6 sm:flex-row sm:items-center sm:p-8"
+      >
+        <div className="max-w-2xl space-y-2">
+          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-cerulean">
+            {t("getApp.pwaKicker")}
+          </p>
+          <h2 className="font-display text-xl font-bold tracking-tight text-foreground sm:text-2xl">
+            {t("getApp.pwaTitle")}
+          </h2>
+          <p className="text-sm leading-relaxed text-muted-foreground">{t("getApp.pwaDesc")}</p>
+          {pwa.isIosSafari && !pwa.isInstalled && (
+            <p className="text-xs font-medium text-cerulean">{t("getApp.pwaIosHint")}</p>
+          )}
+          {!pwa.canInstall && !pwa.isInstalled && !pwa.isIosSafari && (
+            <p className="text-xs text-muted-foreground">{t("getApp.pwaBrowserHint")}</p>
+          )}
+        </div>
+
+        <div className="shrink-0">
+          {pwa.isInstalled ? (
+            <div className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-emerald-400/35 bg-emerald-400/10 px-4 py-2 text-sm font-semibold text-emerald-300">
+              <Check className="size-4" />
+              <span>{t("getApp.pwaInstalled")}</span>
+            </div>
+          ) : pwa.canInstall ? (
+            <Button
+              type="button"
+              variant="hero"
+              size="lg"
+              data-testid="pwa-install-button"
+              onClick={() => void pwa.promptInstall()}
+              className="min-h-[44px] gap-2"
+            >
+              <Download className="size-4" />
+              <span>{t("getApp.pwaInstallBtn")}</span>
+            </Button>
+          ) : null}
+        </div>
+      </section>
+
+      <div className="mt-8 grid gap-6 md:grid-cols-2">
         <article className="flex flex-col justify-between rounded-2xl border border-foreground/10 bg-surface/80 p-6 sm:p-8">
           <div>
             <div className="flex items-start justify-between gap-4">

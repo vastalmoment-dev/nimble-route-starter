@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "SHADOW",
+  "short_name": "SHADOW",
+  "description": "Stream anime, K-dramas, Hollywood, Bollywood, Tollywood, Nollywood, cartoons, and manga with offline playback.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#141418",
+  "theme_color": "#141418",
+  "categories": ["entertainment", "video"],
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

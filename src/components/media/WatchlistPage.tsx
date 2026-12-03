@@ -28,6 +28,15 @@ import { useT, type TranslationKey } from "@/lib/i18n";
 import { formatPlaybackClock, playbackProgress, useContinueWatching } from "@/lib/player/progress";
 import { resolvePreferredAnimeAudio, useUserSettings } from "@/lib/settings/store";
 import { cn } from "@/lib/utils";
+import {
+  importFromAniList,
+  importFromMyAnimeList,
+  loadExternalSyncProfile,
+  pushProgressToAniList,
+  pushProgressToMyAnimeList,
+  saveExternalSyncProfile,
+  type ExternalSyncProvider,
+} from "@/lib/watchlist/external-sync";
 import { useWatchlist, watchlist } from "@/lib/watchlist/store";
 
 export type WatchlistFilter =
@@ -58,10 +67,83 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
   const downloadJobs = useDownloads();
   const offlineEntries = useOfflineLibrary();
   const [filter, setFilter] = useState<WatchlistFilter>(initialTab ?? "all");
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [syncProvider, setSyncProvider] = useState<ExternalSyncProvider>("anilist");
+  const [syncUsername, setSyncUsername] = useState("");
+  const [syncToken, setSyncToken] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncMessage, setSyncMessage] = useState<string | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
 
   useEffect(() => {
     if (initialTab) setFilter(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    const saved = loadExternalSyncProfile();
+    if (saved) {
+      setSyncProvider(saved.provider);
+      setSyncUsername(saved.username);
+      setSyncToken(saved.accessToken ?? "");
+      setLastSyncedAt(saved.lastSyncedAt ?? null);
+    }
+  }, []);
+
+  const handleImportSync = async () => {
+    setSyncBusy(true);
+    setSyncError(null);
+    setSyncMessage(null);
+    try {
+      const res =
+        syncProvider === "anilist"
+          ? await importFromAniList({ username: syncUsername, accessToken: syncToken })
+          : await importFromMyAnimeList({ username: syncUsername, accessToken: syncToken });
+      setLastSyncedAt(res.syncedAt);
+      setSyncMessage(
+        t("watchlist.syncDone")
+          .replace("{added}", String(res.added))
+          .replace("{updated}", String(res.updated))
+          .replace("{pushed}", String(res.pushed)),
+      );
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handlePushSync = async () => {
+    setSyncBusy(true);
+    setSyncError(null);
+    setSyncMessage(null);
+    try {
+      const res =
+        syncProvider === "anilist"
+          ? await pushProgressToAniList({ username: syncUsername, accessToken: syncToken })
+          : await pushProgressToMyAnimeList({ username: syncUsername, accessToken: syncToken });
+      setLastSyncedAt(res.syncedAt);
+      setSyncMessage(
+        t("watchlist.syncDone")
+          .replace("{added}", String(res.added))
+          .replace("{updated}", String(res.updated))
+          .replace("{pushed}", String(res.pushed)),
+      );
+    } catch (err) {
+      setSyncError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleClearSync = () => {
+    saveExternalSyncProfile(null);
+    setSyncUsername("");
+    setSyncToken("");
+    setLastSyncedAt(null);
+    setSyncMessage(null);
+    setSyncError(null);
+  };
 
   const filtered = useMemo(() => {
     const items = entries.map((e) => e.item);
@@ -128,58 +210,189 @@ export function WatchlistPage({ initialTab }: { initialTab?: WatchlistFilter | u
                       } ${t("watchlist.savedCountSuffix")}`}
           </p>
         </div>
-        {filter === "history"
-          ? historyEntries.length > 0 && (
-              <Button
-                type="button"
-                variant="glass"
-                size="sm"
-                onClick={() => playbackProgress.clearHistory("all")}
-                className="rounded-full px-4 text-xs text-muted-foreground hover:text-destructive"
-              >
-                <Trash2 className="size-3.5" />
-                <span>{t("continue.clearHistory")}</span>
-              </Button>
-            )
-          : filter === "downloads"
-            ? finishedJobsCount > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant={syncOpen ? "brand" : "glass"}
+            size="sm"
+            data-testid="watchlist-sync-toggle"
+            aria-expanded={syncOpen}
+            onClick={() => setSyncOpen((v) => !v)}
+            className="rounded-full px-4 text-xs"
+          >
+            <RefreshCw className={cn("size-3.5", syncBusy && "animate-spin")} />
+            <span>{t("watchlist.syncBtn")}</span>
+          </Button>
+          {filter === "history"
+            ? historyEntries.length > 0 && (
                 <Button
                   type="button"
                   variant="glass"
                   size="sm"
-                  onClick={() => downloads.clearFinished()}
-                  className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => playbackProgress.clearHistory("all")}
+                  className="rounded-full px-4 text-xs text-muted-foreground hover:text-destructive"
                 >
                   <Trash2 className="size-3.5" />
-                  <span>{t("watchlist.downloadsClearDone")}</span>
+                  <span>{t("continue.clearHistory")}</span>
                 </Button>
               )
-            : filter === "offline"
-              ? offlineEntries.length > 0 && (
+            : filter === "downloads"
+              ? finishedJobsCount > 0 && (
                   <Button
                     type="button"
                     variant="glass"
                     size="sm"
-                    onClick={() => void offlineLibrary.clear()}
+                    onClick={() => downloads.clearFinished()}
                     className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
                   >
                     <Trash2 className="size-3.5" />
-                    <span>{t("watchlist.offlineClear")}</span>
+                    <span>{t("watchlist.downloadsClearDone")}</span>
                   </Button>
                 )
-              : entries.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="glass"
-                    size="sm"
-                    onClick={() => watchlist.clear()}
-                    className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
-                  >
-                    <Trash2 className="size-3.5" />
-                    <span>{t("watchlist.clear")}</span>
-                  </Button>
-                )}
+              : filter === "offline"
+                ? offlineEntries.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="glass"
+                      size="sm"
+                      onClick={() => void offlineLibrary.clear()}
+                      className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>{t("watchlist.offlineClear")}</span>
+                    </Button>
+                  )
+                : entries.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="glass"
+                      size="sm"
+                      onClick={() => watchlist.clear()}
+                      className="rounded-full px-4 text-xs text-muted-foreground hover:text-foreground"
+                    >
+                      <Trash2 className="size-3.5" />
+                      <span>{t("watchlist.clear")}</span>
+                    </Button>
+                  )}
+        </div>
       </div>
+
+      {syncOpen && (
+        <section
+          data-testid="watchlist-sync-panel"
+          className="mt-6 rounded-2xl border border-cerulean/25 bg-surface/85 p-5 sm:p-6"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="font-display text-lg font-semibold text-foreground">
+                {t("watchlist.syncTitle")}
+              </h2>
+              <p className="mt-1 text-xs text-muted-foreground">{t("watchlist.syncDesc")}</p>
+            </div>
+            <div className="flex gap-1.5 rounded-full border border-foreground/10 bg-background/70 p-1">
+              {(["anilist", "mal"] as ExternalSyncProvider[]).map((prov) => (
+                <button
+                  key={prov}
+                  type="button"
+                  aria-pressed={syncProvider === prov}
+                  onClick={() => setSyncProvider(prov)}
+                  className={cn(
+                    "rounded-full px-3 py-1 text-xs font-semibold transition",
+                    syncProvider === prov
+                      ? "bg-brand-gradient text-primary-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {prov === "anilist"
+                    ? t("watchlist.syncProviderAniList")
+                    : t("watchlist.syncProviderMal")}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-muted-foreground">
+                {t("watchlist.syncUsernameLabel")}
+              </span>
+              <input
+                type="text"
+                value={syncUsername}
+                onChange={(e) => setSyncUsername(e.target.value)}
+                placeholder={t("watchlist.syncUsernamePlaceholder")}
+                className="w-full rounded-xl border border-foreground/15 bg-background/80 px-3 py-2 text-sm text-foreground outline-none transition focus:border-cerulean"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="text-xs font-medium text-muted-foreground">
+                {t("watchlist.syncTokenLabel")}
+              </span>
+              <input
+                type="password"
+                value={syncToken}
+                onChange={(e) => setSyncToken(e.target.value)}
+                placeholder={t("watchlist.syncTokenPlaceholder")}
+                className="w-full rounded-xl border border-foreground/15 bg-background/80 px-3 py-2 text-sm text-foreground outline-none transition focus:border-cerulean"
+              />
+            </label>
+          </div>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2.5">
+            <Button
+              type="button"
+              variant="brand"
+              size="sm"
+              disabled={syncBusy}
+              onClick={() => void handleImportSync()}
+              className="rounded-full px-4 text-xs"
+            >
+              <RefreshCw className={cn("size-3.5", syncBusy && "animate-spin")} />
+              <span>{syncBusy ? t("watchlist.syncImporting") : t("watchlist.syncImportBtn")}</span>
+            </Button>
+            {syncToken.trim() && (
+              <Button
+                type="button"
+                variant="glass"
+                size="sm"
+                disabled={syncBusy}
+                onClick={() => void handlePushSync()}
+                className="rounded-full px-4 text-xs"
+              >
+                <span>{t("watchlist.syncPushBtn")}</span>
+              </Button>
+            )}
+            {(syncUsername || syncToken || lastSyncedAt) && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={syncBusy}
+                onClick={handleClearSync}
+                className="rounded-full px-3 text-xs text-muted-foreground hover:text-destructive"
+              >
+                <span>{t("watchlist.syncDisconnect")}</span>
+              </Button>
+            )}
+            {lastSyncedAt && (
+              <span className="ml-auto text-xs text-muted-foreground">
+                {t("watchlist.syncLastAt")}: {new Date(lastSyncedAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+
+          {syncMessage && (
+            <p className="mt-3 text-xs font-medium text-emerald-400" role="status">
+              {syncMessage}
+            </p>
+          )}
+          {syncError && (
+            <p className="mt-3 text-xs font-medium text-destructive" role="alert">
+              {syncError}
+            </p>
+          )}
+        </section>
+      )}
 
       {showTabs && (
         <div

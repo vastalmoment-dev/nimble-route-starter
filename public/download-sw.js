@@ -1,15 +1,137 @@
-/* SHADOW Offline Background Fetch Service Worker (no fetch interception) */
+/* SHADOW Offline Background Fetch & PWA App Shell Service Worker */
 const DB_NAME = "shadow-offline-library";
 const DB_VERSION = 3;
 const EPISODES_STORE = "episodes";
 const QUEUE_STORE = "queue";
+const APP_SHELL_CACHE = "shadow-app-shell-v1";
+const APP_SHELL_ASSETS = [
+  "/",
+  "/watchlist",
+  "/manifest.webmanifest",
+  "/favicon.svg",
+  "/pwa-192x192.png",
+  "/pwa-512x512.png",
+  "/apple-touch-icon.png",
+];
+
+function isCacheableAppRequest(request) {
+  if (!request || request.method !== "GET") return false;
+  if (request.headers && request.headers.has("range")) return false;
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return false;
+  }
+  if (url.origin !== self.location.origin) return false;
+  const path = url.pathname;
+  if (
+    path.startsWith("/api/") ||
+    path.startsWith("/_serverFn/") ||
+    path.startsWith("/__l5e/") ||
+    path === "/download-sw.js"
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isStaticAssetPath(pathname) {
+  return (
+    pathname.startsWith("/assets/") ||
+    /\.(?:js|mjs|css|png|svg|webp|ico|woff2?|webmanifest)$/i.test(pathname)
+  );
+}
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(self.skipWaiting());
+  event.waitUntil(
+    (async () => {
+      try {
+        const cache = await caches.open(APP_SHELL_CACHE);
+        await Promise.allSettled(APP_SHELL_ASSETS.map((asset) => cache.add(asset)));
+      } catch {
+        /* ignore offline/precache failure during install */
+      }
+      await self.skipWaiting();
+    })(),
+  );
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(self.clients.claim());
+  event.waitUntil(
+    (async () => {
+      try {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys
+            .filter((key) => key.startsWith("shadow-app-shell-") && key !== APP_SHELL_CACHE)
+            .map((key) => caches.delete(key)),
+        );
+      } catch {
+        /* ignore cache cleanup failure */
+      }
+      await self.clients.claim();
+    })(),
+  );
+});
+
+self.addEventListener("fetch", (event) => {
+  const { request } = event;
+  if (!isCacheableAppRequest(request)) return;
+  const url = new URL(request.url);
+
+  if (request.mode === "navigate") {
+    event.respondWith(
+      (async () => {
+        try {
+          const networkRes = await fetch(request);
+          if (networkRes && networkRes.ok && networkRes.type === "basic") {
+            const cache = await caches.open(APP_SHELL_CACHE);
+            void cache.put(request, networkRes.clone());
+          }
+          return networkRes;
+        } catch {
+          const cache = await caches.open(APP_SHELL_CACHE);
+          const cached =
+            (await cache.match(request)) ||
+            (await cache.match("/watchlist")) ||
+            (await cache.match("/"));
+          return (
+            cached ||
+            new Response("Offline", {
+              status: 503,
+              statusText: "Service Unavailable",
+              headers: { "Content-Type": "text/plain" },
+            })
+          );
+        }
+      })(),
+    );
+    return;
+  }
+
+  if (isStaticAssetPath(url.pathname)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(APP_SHELL_CACHE);
+        const cached = await cache.match(request);
+        const networkPromise = fetch(request)
+          .then((res) => {
+            if (res && res.ok && res.type === "basic") {
+              void cache.put(request, res.clone());
+            }
+            return res;
+          })
+          .catch(() => null);
+        if (cached) {
+          event.waitUntil(networkPromise);
+          return cached;
+        }
+        const netRes = await networkPromise;
+        return netRes || new Response("", { status: 504 });
+      })(),
+    );
+  }
 });
 
 function openOfflineDb() {

@@ -15,7 +15,7 @@ const CHUNK_LOADERS: Record<string, (() => Promise<unknown>)[]> = {
   "/cartoons": [() => import("@/components/media/SectionPage")],
   "/manga": [() => import("@/components/media/MangaPage")],
   "/get-app": [() => import("@/components/media/GetAppPage")],
-  "/mood": [() => import("@/components/media/GetAppPage")],
+  "/mood": [() => import("@/components/media/MoodPage")],
   "/watchlist": [() => import("@/components/media/WatchlistPage")],
   "/search": [() => import("@/components/media/SearchPage")],
   "/settings": [() => import("@/components/settings/SettingsPage")],
