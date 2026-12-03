@@ -31,6 +31,7 @@ import { computeBufferAheadSeconds, playbackBufferMonitor } from "@/lib/player/b
 import {
   exitLandscapeFullscreen,
   getFullscreenElement,
+  isMobileDeviceViewport,
   useLandscapeFullscreen,
 } from "@/lib/player/fullscreen";
 import { activeCueText, parseVtt, type SubtitleCue } from "@/lib/player/subtitles";
@@ -357,6 +358,14 @@ export default function VideoPlayer({
     toggleOrientation: runToggleOrientation,
   } = useLandscapeFullscreen(containerRef, videoRef, { persistScope: persistLandscapeScope });
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [revealGuard, setRevealGuard] = useState(false);
+  const revealGuardRef = useRef(false);
+  const controlsHiddenOnGestureRef = useRef(false);
+  const lastTouchTimeRef = useRef(0);
+  const revealGuardTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const topBarRef = useRef<HTMLDivElement>(null);
+  const bottomControlsRef = useRef<HTMLDivElement>(null);
+  const [controlsBounds, setControlsBounds] = useState({ topH: 0, bottomH: 0 });
   const [menu, setMenu] = useState<null | "settings" | "servers">(null);
   const menuRef = useRef(menu);
   menuRef.current = menu;
@@ -381,6 +390,26 @@ export default function VideoPlayer({
     null,
   );
   const pulseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const activateRevealGuard = useCallback((ms = 360) => {
+    revealGuardRef.current = true;
+    setRevealGuard(true);
+    if (revealGuardTimerRef.current) clearTimeout(revealGuardTimerRef.current);
+    revealGuardTimerRef.current = setTimeout(() => {
+      revealGuardRef.current = false;
+      controlsHiddenOnGestureRef.current = false;
+      setRevealGuard(false);
+    }, ms);
+  }, []);
+
+  const clearRevealGuardSoon = useCallback((ms = 0) => {
+    if (revealGuardTimerRef.current) clearTimeout(revealGuardTimerRef.current);
+    revealGuardTimerRef.current = setTimeout(() => {
+      revealGuardRef.current = false;
+      controlsHiddenOnGestureRef.current = false;
+      setRevealGuard(false);
+    }, ms);
+  }, []);
 
   const triggerCenterPulse = useCallback((kind: "play" | "pause") => {
     setCenterPulse({ kind, key: Date.now() + Math.random() });
@@ -620,18 +649,25 @@ export default function VideoPlayer({
   const triggerFallbackRef = useRef(triggerFallback);
   triggerFallbackRef.current = triggerFallback;
 
-  // Measure the viewport container so the video frame box + bottom-of-video subtitles stay exact.
+  // Measure the viewport container and control bars so the video frame box, subtitles, and center Play/Pause never collide.
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const measure = () => {
       setContainerSize({ width: el.clientWidth, height: el.clientHeight });
+      const topH = topBarRef.current?.offsetHeight ?? 0;
+      const bottomH = bottomControlsRef.current?.offsetHeight ?? 0;
+      setControlsBounds((prev) =>
+        prev.topH === topH && prev.bottomH === bottomH ? prev : { topH, bottomH },
+      );
     };
     measure();
     const rafId = requestAnimationFrame(measure);
     if (typeof ResizeObserver !== "undefined") {
       const ro = new ResizeObserver(measure);
       ro.observe(el);
+      if (topBarRef.current) ro.observe(topBarRef.current);
+      if (bottomControlsRef.current) ro.observe(bottomControlsRef.current);
       return () => {
         cancelAnimationFrame(rafId);
         ro.disconnect();
@@ -642,7 +678,15 @@ export default function VideoPlayer({
       cancelAnimationFrame(rafId);
       window.removeEventListener("resize", measure);
     };
-  }, [cssLandscapeForced, pseudoFullscreen, fullscreen]);
+  }, [
+    cssLandscapeForced,
+    pseudoFullscreen,
+    fullscreen,
+    isLandscape,
+    hideTopBar,
+    controlsVisible,
+    playing,
+  ]);
 
   const applyInitialSeek = useCallback(
     (video: HTMLVideoElement, markApplied = true) => {
@@ -1527,6 +1571,7 @@ export default function VideoPlayer({
       if (hideTimer.current) clearTimeout(hideTimer.current);
       if (osdTimer.current) clearTimeout(osdTimer.current);
       if (pulseTimerRef.current) clearTimeout(pulseTimerRef.current);
+      if (revealGuardTimerRef.current) clearTimeout(revealGuardTimerRef.current);
     },
     [],
   );
@@ -1578,8 +1623,29 @@ export default function VideoPlayer({
         ? levelLabel(levels[level]!)
         : t("player.auto");
 
-  const videoBox = fitAspectBox(containerSize.width, containerSize.height, videoAspect);
-  const controlsTouchBottom = !videoBox || containerSize.height - videoBox.height < 140;
+  const mobileViewport = isMobileDeviceViewport();
+  const mobileLandscapeFill = !compact && isLandscape && (cssLandscapeForced || mobileViewport);
+  const videoBox = mobileLandscapeFill
+    ? null
+    : fitAspectBox(containerSize.width, containerSize.height, videoAspect);
+  const controlsTouchBottom =
+    mobileLandscapeFill || !videoBox || containerSize.height - videoBox.height < 140;
+  const showTopBar =
+    !compact && (!hideTopBar || fullscreen || cssLandscapeForced || mobileLandscapeFill);
+  const isCompactStage =
+    containerSize.width > 0
+      ? containerSize.width < 640 || containerSize.height < 460
+      : mobileViewport;
+  const centerTopStyle = (() => {
+    if (!showUi || containerSize.height <= 0 || !isCompactStage) return undefined;
+    const effectiveTop = showTopBar ? controlsBounds.topH : 0;
+    const effectiveBottom =
+      controlsBounds.bottomH > 0 ? controlsBounds.bottomH : containerSize.width < 640 ? 64 : 68;
+    const availHeight = containerSize.height - effectiveTop - effectiveBottom;
+    if (availHeight <= 24) return undefined;
+    return { top: `${Math.round(effectiveTop + availHeight / 2)}px` };
+  })();
+  const centerOffsetClass = showUi && isCompactStage ? "top-[calc(50%-24px)]" : "top-1/2";
   const captionText =
     subTrack >= 0
       ? vttCues.length > 0
@@ -1590,21 +1656,77 @@ export default function VideoPlayer({
       : "";
   const hasServerMenu = activeSources.length > 1 || Boolean(onSwitchEmbed);
 
+  const handleVideoSurfaceClick = () => {
+    const wasHidden = !showUi || controlsHiddenOnGestureRef.current || revealGuardRef.current;
+    const recentTouch = Date.now() - lastTouchTimeRef.current < 1500;
+    const isTouchOrMobile = recentTouch || mobileViewport;
+    if (wasHidden) {
+      poke();
+      clearRevealGuardSoon(0);
+      return;
+    }
+    if (isTouchOrMobile && playing) {
+      setControlsVisible((visible) => {
+        const next = !visible;
+        if (next) {
+          poke();
+        } else if (hideTimer.current) {
+          clearTimeout(hideTimer.current);
+        }
+        return next;
+      });
+      return;
+    }
+    togglePlay();
+  };
+
   return (
     <div
       ref={containerRef}
       data-landscape={isLandscape ? "true" : "false"}
+      data-fill-landscape={mobileLandscapeFill ? "true" : "false"}
       className={cn(
         "flex select-none items-center justify-center overflow-hidden bg-scrim",
         cssLandscapeForced
           ? "fixed left-1/2 top-1/2 z-[9999] h-[100vw] w-[100dvh] -translate-x-1/2 -translate-y-1/2 rotate-90"
-          : pseudoFullscreen
+          : pseudoFullscreen || mobileLandscapeFill
             ? "fixed inset-0 z-[9999] h-[100dvh] w-screen"
             : "relative size-full",
         !showUi && "cursor-none",
       )}
-      onMouseMove={poke}
-      onTouchStart={poke}
+      onMouseMove={() => {
+        if (Date.now() - lastTouchTimeRef.current < 650) return;
+        poke();
+      }}
+      onPointerDownCapture={(e) => {
+        if (e.pointerType === "touch") {
+          lastTouchTimeRef.current = Date.now();
+        }
+        if (!showUi) {
+          controlsHiddenOnGestureRef.current = true;
+          activateRevealGuard(420);
+          poke();
+        }
+      }}
+      onTouchStart={() => {
+        lastTouchTimeRef.current = Date.now();
+        if (!showUi) {
+          controlsHiddenOnGestureRef.current = true;
+          activateRevealGuard(420);
+        }
+        poke();
+      }}
+      onTouchEnd={() => {
+        lastTouchTimeRef.current = Date.now();
+        if (controlsHiddenOnGestureRef.current) {
+          activateRevealGuard(180);
+        }
+      }}
+      onClickCapture={() => {
+        if (controlsHiddenOnGestureRef.current || revealGuardRef.current) {
+          clearRevealGuardSoon(0);
+        }
+      }}
     >
       <div
         data-testid="video-frame"
@@ -1617,11 +1739,14 @@ export default function VideoPlayer({
       >
         <video
           ref={videoRef}
-          className="relative z-[1] size-full object-contain"
+          className={cn(
+            "relative z-[1] size-full",
+            mobileLandscapeFill ? "object-cover" : "object-contain",
+          )}
           playsInline
           preload={effectivePreload}
           {...(poster ? { poster } : {})}
-          onClick={compact ? undefined : togglePlay}
+          onClick={compact ? undefined : handleVideoSurfaceClick}
           onDoubleClick={compact ? undefined : () => void toggleFullscreen()}
           onTouchEnd={
             compact
@@ -1917,7 +2042,7 @@ export default function VideoPlayer({
           }}
           className={cn(
             "absolute right-2.5 z-20 inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-foreground/20 bg-scrim/80 px-2.5 py-1 font-display text-[11px] font-semibold leading-none text-foreground shadow-card backdrop-blur-md transition-[bottom,background-color,border-color] duration-200 hover:border-cerulean hover:bg-brand-gradient hover:text-primary-foreground before:absolute before:-inset-1.5 before:content-[''] sm:right-5 sm:gap-1.5 sm:px-3 sm:py-1.5 sm:text-xs",
-            showUi && controlsTouchBottom ? "bottom-14 sm:bottom-20" : "bottom-3 sm:bottom-5",
+            showUi && controlsTouchBottom ? "bottom-[4.5rem] sm:bottom-20" : "bottom-3 sm:bottom-5",
           )}
         >
           <FastForward className="size-3 shrink-0 sm:size-3.5" />
@@ -2049,12 +2174,17 @@ export default function VideoPlayer({
       )}
 
       {/* Top bar */}
-      {!compact && (!hideTopBar || fullscreen || cssLandscapeForced) && (
+      {showTopBar && (
         <div
+          ref={topBarRef}
           className={cn(
             "absolute inset-x-0 top-0 z-10 flex flex-wrap items-center gap-2 bg-player-top px-3 py-2.5 transition-opacity duration-300 sm:gap-3 sm:p-6 [@media(max-height:500px)]:py-2",
             cssLandscapeForced && "py-2",
-            showUi ? "opacity-100" : "pointer-events-none opacity-0",
+            showUi && !revealGuard
+              ? "opacity-100"
+              : showUi
+                ? "pointer-events-none opacity-100"
+                : "pointer-events-none opacity-0",
           )}
         >
           <button
@@ -2096,12 +2226,22 @@ export default function VideoPlayer({
           key={centerPulse.key}
           data-testid="center-play-pause-pulse"
           aria-hidden="true"
-          className="player-center-pulse pointer-events-none absolute left-1/2 top-1/2 z-20 flex size-16 items-center justify-center rounded-full border border-foreground/20 bg-scrim/70 text-foreground shadow-card backdrop-blur-md sm:size-20"
+          style={centerTopStyle}
+          className={cn(
+            "player-center-pulse pointer-events-none absolute left-1/2 z-20 flex items-center justify-center rounded-full border border-foreground/20 bg-scrim/70 text-foreground shadow-card backdrop-blur-md",
+            isCompactStage ? "size-11" : "size-14 sm:size-20",
+            centerOffsetClass,
+          )}
         >
           {centerPulse.kind === "play" ? (
-            <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
+            <Play
+              className={cn(
+                "translate-x-0.5 fill-current",
+                isCompactStage ? "size-5" : "size-6 sm:size-8",
+              )}
+            />
           ) : (
-            <Pause className="size-7 fill-current sm:size-8" />
+            <Pause className={cn("fill-current", isCompactStage ? "size-5" : "size-6 sm:size-8")} />
           )}
         </div>
       )}
@@ -2111,26 +2251,70 @@ export default function VideoPlayer({
         <button
           type="button"
           data-testid="center-play-button"
-          onClick={togglePlay}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (revealGuardRef.current || controlsHiddenOnGestureRef.current) return;
+            togglePlay();
+          }}
           aria-label={t("player.play")}
-          className="absolute left-1/2 top-1/2 z-[12] flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-brand-gradient shadow-glow transition hover:scale-105 sm:size-20"
+          style={centerTopStyle}
+          className={cn(
+            "absolute left-1/2 z-[12] flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-brand-gradient shadow-glow transition hover:scale-105",
+            isCompactStage ? "size-11" : "size-14 sm:size-20",
+            centerOffsetClass,
+            revealGuard && "pointer-events-none",
+          )}
         >
-          <Play className="size-7 translate-x-0.5 fill-current sm:size-8" />
+          <Play
+            className={cn(
+              "translate-x-0.5 fill-current",
+              isCompactStage ? "size-5" : "size-6 sm:size-8",
+            )}
+          />
+        </button>
+      )}
+
+      {/* Center pause (visible with HUD while playing so mobile/touch users see current state & tap directly to pause) */}
+      {!compact && playing && showUi && !waiting && !error && !centerPulse && (
+        <button
+          type="button"
+          data-testid="center-pause-button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (revealGuardRef.current || controlsHiddenOnGestureRef.current) return;
+            togglePlay();
+          }}
+          aria-label={t("player.pause")}
+          style={centerTopStyle}
+          className={cn(
+            "absolute left-1/2 z-[12] flex -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-foreground/25 bg-scrim/70 text-foreground shadow-card backdrop-blur-md transition hover:scale-105 hover:border-cerulean/70",
+            isCompactStage ? "size-11" : "size-14 sm:size-20",
+            centerOffsetClass,
+            revealGuard && "pointer-events-none",
+          )}
+        >
+          <Pause className={cn("fill-current", isCompactStage ? "size-5" : "size-6 sm:size-8")} />
         </button>
       )}
 
       {/* Bottom controls */}
       {!compact && (
         <div
+          ref={bottomControlsRef}
           data-testid="player-bottom-controls"
+          aria-hidden={!showUi}
           onClick={(e) => e.stopPropagation()}
           className={cn(
-            "absolute inset-x-0 bottom-0 z-10 space-y-1 bg-player-bottom px-2 pb-1.5 pt-2 transition-opacity duration-300 sm:space-y-2 sm:px-6 sm:pb-4 sm:pt-16 [@media(max-height:500px)]:pb-1.5 [@media(max-height:500px)]:pt-2",
-            cssLandscapeForced && "pb-1.5 pt-2",
-            showUi ? "opacity-100" : "pointer-events-none opacity-0",
+            "absolute inset-x-0 bottom-0 z-10 space-y-0.5 bg-player-bottom px-2 pb-1 pt-2 transition-opacity duration-300 sm:space-y-2 sm:px-6 sm:pb-4 sm:pt-16 [@media(max-height:500px)]:space-y-0.5 [@media(max-height:500px)]:pb-1 [@media(max-height:500px)]:pt-2",
+            cssLandscapeForced && "space-y-0.5 pb-1 pt-2",
+            showUi && !revealGuard
+              ? "opacity-100"
+              : showUi
+                ? "pointer-events-none opacity-100"
+                : "pointer-events-none opacity-0",
           )}
         >
-          <div className="group/seek relative flex h-5 items-center sm:h-6">
+          <div className="group/seek relative flex h-4 items-center sm:h-6">
             <div className="pointer-events-none absolute inset-x-0 h-1 rounded-full bg-foreground/20">
               <div
                 className="h-full rounded-full bg-foreground/25"
@@ -2144,7 +2328,12 @@ export default function VideoPlayer({
               step={0.1}
               value={current}
               aria-label={t("player.seek")}
+              tabIndex={showUi ? 0 : -1}
               onChange={(e) => {
+                if (!showUi || controlsHiddenOnGestureRef.current || revealGuardRef.current) {
+                  poke();
+                  return;
+                }
                 const next = Number(e.target.value);
                 const v = videoRef.current;
                 if (v) v.currentTime = next;
@@ -2631,8 +2820,8 @@ function CtrlButton({
         onClick();
       }}
       className={cn(
-        "flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-full transition hover:bg-foreground/15 [&_svg]:size-4 sm:min-h-[44px] sm:[&_svg]:size-5",
-        wide ? "px-2.5 sm:px-3" : "min-w-[40px] sm:size-11 sm:min-w-[44px]",
+        "flex min-h-[38px] shrink-0 items-center justify-center gap-1 rounded-full transition hover:bg-foreground/15 [&_svg]:size-4 sm:min-h-[44px] sm:[&_svg]:size-5",
+        wide ? "px-2 sm:px-3" : "min-w-[34px] sm:size-11 sm:min-w-[44px]",
       )}
     >
       {children}

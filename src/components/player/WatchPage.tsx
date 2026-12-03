@@ -46,6 +46,7 @@ import { downloads } from "@/lib/download/store";
 import { useT } from "@/lib/i18n";
 import {
   clearPersistedLandscape,
+  isMobileDeviceViewport,
   useLandscapeFullscreen,
   usePersistedLandscape,
 } from "@/lib/player/fullscreen";
@@ -99,6 +100,7 @@ function EmbedPlayerFrame({
   const containerRef = useRef<HTMLDivElement>(null);
   const { fullscreen, isLandscape, cssLandscapeForced, toggleFullscreen, toggleOrientation } =
     useLandscapeFullscreen(containerRef, undefined, { persistScope });
+  const mobileLandscapeFill = isLandscape && isMobileDeviceViewport();
 
   return (
     <div
@@ -109,7 +111,7 @@ function EmbedPlayerFrame({
         "group/embed relative flex min-h-[60vh] w-full flex-col overflow-hidden rounded-xl border border-foreground/10 bg-background sm:min-h-[min(72vh,680px)]",
         cssLandscapeForced
           ? "fixed left-1/2 top-1/2 z-[9999] h-[100vw] min-h-0 w-[100dvh] max-w-none -translate-x-1/2 -translate-y-1/2 rotate-90 rounded-none border-0"
-          : fullscreen
+          : fullscreen || mobileLandscapeFill
             ? "fixed inset-0 z-[9999] h-[100dvh] min-h-0 w-full max-w-none rounded-none border-0"
             : className,
       )}
