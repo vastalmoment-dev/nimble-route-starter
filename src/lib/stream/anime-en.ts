@@ -1808,6 +1808,8 @@ export async function resolveOnyxServer(params: {
           if (!iframeSrc) continue;
           if (iframeSrc.startsWith("//")) iframeSrc = `https:${iframeSrc}`;
           if (!/^https?:\/\//i.test(iframeSrc)) continue;
+          if (params.audio === "sub" && /\/dub(?:\?|$)/i.test(iframeSrc)) continue;
+          if (params.audio === "dub" && /\/sub(?:\?|$)/i.test(iframeSrc)) continue;
 
           if (/gogoanime\.me\.uk\/newplayer\.php/i.test(iframeSrc)) {
             const innerRes = await fetch(iframeSrc, {
@@ -1822,6 +1824,8 @@ export async function resolveOnyxServer(params: {
               }
             }
           }
+          if (params.audio === "sub" && /\/dub(?:\?|$)/i.test(iframeSrc)) continue;
+          if (params.audio === "dub" && /\/sub(?:\?|$)/i.test(iframeSrc)) continue;
 
           if (/megaplay\.buzz|vidtube\.site/i.test(iframeSrc)) {
             const mp = await extractMegaplayDirectStream(iframeSrc, {

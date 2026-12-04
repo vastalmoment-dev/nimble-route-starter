@@ -366,6 +366,18 @@ function buildFrenchServersList(params: {
           mergedOnyxSubs.unshift(ps);
         }
       }
+      const hasFrOnyxSub = mergedOnyxSubs.some(isFrenchTrack);
+      const spareFr = !hasFrOnyxSub && allFrDirect.length > 0 ? takeSpareFrDirect() : [];
+      if (spareFr.length > 0) {
+        return buildFrenchServerEntry({
+          id: opts.id,
+          label: opts.label,
+          provider: opts.provider,
+          embeds: allFrEmbeds,
+          directSources: spareFr,
+          ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+        });
+      }
       return buildFrenchServerEntry({
         id: opts.id,
         label: opts.label,

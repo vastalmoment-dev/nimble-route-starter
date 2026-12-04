@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { searchLiveMediaCatalog } from "@/lib/catalog/live-catalog";
 import { resolveAnimeStream } from "@/lib/stream/anilast.server";
-import { extractDirectStreamsFromEmbeds, resolveAnimeSamaEmbeds } from "@/lib/stream/anime-fr";
+import {
+  extractDirectStreamsFromEmbeds,
+  resolveAnimeSamaEmbeds,
+  resolveFrenchAnimeProviders,
+  resolveNekoSamaFrEmbeds,
+  resolveVoiranimeEmbeds,
+} from "@/lib/stream/anime-fr";
 import { resolveMediaStream } from "@/lib/stream/media.functions";
 
 function requestUrl(input: RequestInfo | URL): string {
@@ -524,5 +530,239 @@ describe("French Anime Servers, Subtitle Matching, and French Movie Discovery & 
         }
       ).u ?? "";
     expect(samaUp).toContain("real-frieren-vostfr.mp4");
+  });
+
+  it("extracts VOE obfuscated JSON streams, vidara.to API streams, and redirect-aware callistanise HLS", async () => {
+    // Build a valid VOE-encoded payload using the exact inverse transform:
+    // json -> base64 -> reverse -> +3 charCode shift -> insert @_ marker -> rot13
+    const encodeVoe = (obj: Record<string, unknown>): string => {
+      const b64 = Buffer.from(JSON.stringify(obj), "utf8").toString("base64");
+      const rev = b64.split("").reverse().join("");
+      let shifted = "";
+      for (let i = 0; i < rev.length; i++) {
+        shifted += String.fromCharCode(rev.charCodeAt(i) + 3);
+      }
+      const b64Outer = Buffer.from(shifted, "utf8").toString("base64");
+      return b64Outer.replace(/[a-zA-Z]/g, (c) => {
+        const base = c <= "Z" ? 65 : 97;
+        return String.fromCharCode(((c.charCodeAt(0) - base + 13) % 26) + base);
+      });
+    };
+    const voeEncodedPayload = encodeVoe({
+      source: "https://cdn.voe.test/hls/master.m3u8",
+      direct_access_url: "https://cdn.voe.test/video.mp4",
+    });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = requestUrl(input);
+      const headers = new Headers(
+        init?.headers ?? (input instanceof Request ? input.headers : undefined),
+      );
+
+      // 1. VOE primary host returns DDoS-Guard 403 -> should replay on loritrainingstate.com
+      if (url === "https://voe.sx/e/abc123def456") {
+        return new Response("DDoS-Guard", { status: 403 });
+      }
+      if (url === "https://loritrainingstate.com/e/abc123def456") {
+        return new Response(
+          `<video src="https://test-videos.co.uk/Big_Buck_Bunny.mp4"></video>
+           <script type="application/json">["${voeEncodedPayload}"]</script>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://cdn.voe.test/hls/master.m3u8") {
+        return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1500000\nseg.m3u8\n", {
+          status: 200,
+        });
+      }
+
+      // 2. vidara.to API extractor
+      if (url === "https://vidara.to/api/stream?filecode=vidcode77" && init?.method === "POST") {
+        return new Response(
+          JSON.stringify({
+            streaming_url: "https://cdn.vidara.test/stream/master.m3u8",
+            subtitles: [
+              { url: "https://cdn.vidara.test/subs/fr.vtt", lang: "fr", label: "Français" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://cdn.vidara.test/stream/master.m3u8") {
+        return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000\n720.m3u8\n", {
+          status: 200,
+        });
+      }
+
+      // 3. minochinos.com redirected -> callistanise.com: verification MUST send callistanise Referer
+      if (url === "https://minochinos.com/embed/m998877") {
+        const redirected = new Response(
+          `<script>var links={"hls2":"https://cdn.callista.test/hls2/master.m3u8","hls4":"/stream/fallback.m3u8"};</script>`,
+          { status: 200 },
+        );
+        Object.defineProperty(redirected, "url", {
+          value: "https://callistanise.com/embed/m998877",
+        });
+        return redirected;
+      }
+      if (url === "https://cdn.callista.test/hls2/master.m3u8") {
+        if (headers.get("referer") !== "https://callistanise.com/") {
+          return new Response("Forbidden", { status: 403 });
+        }
+        return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1800000\n1080.m3u8\n", {
+          status: 200,
+        });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const extracted = await extractDirectStreamsFromEmbeds(
+      [
+        { label: "VOSTFR · VOE", url: "https://voe.sx/e/abc123def456", available: true },
+        { label: "VOSTFR · Vidara", url: "https://vidara.to/e/vidcode77", available: true },
+        {
+          label: "VOSTFR · Callista",
+          url: "https://minochinos.com/embed/m998877",
+          available: true,
+        },
+      ],
+      { langLabel: "VOSTFR", streamLang: "ja", serverId: "fr-mirror", provider: "Multi-FR" },
+    );
+
+    expect(extracted).toHaveLength(3);
+    const decodedUrls = extracted.map((s) => {
+      const tok = new URL(`https://local.test${s.url}`).searchParams.get("token") ?? "";
+      return (
+        JSON.parse(Buffer.from(tok.split(".")[0] ?? "", "base64url").toString("utf8")) as {
+          u?: string;
+        }
+      ).u;
+    });
+    expect(decodedUrls).toContain("https://cdn.voe.test/hls/master.m3u8");
+    expect(decodedUrls).toContain("https://cdn.vidara.test/stream/master.m3u8");
+    expect(decodedUrls).toContain("https://cdn.callista.test/hls2/master.m3u8");
+  });
+
+  it("parses voiranime.cx thisChapterSources, neko-sama-fr.com #js-seasons-data, and blocks Season 2->Season 1 fallback", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+
+      // Anime-Sama returns only Saison 1 for a show whose Season 2 isn't out yet
+      if (url.includes("anime-sama.to/template-php/defaut/fetch.php")) {
+        return new Response(
+          `<a href="https://anime-sama.to/catalogue/sword-reincarnation/">
+            <h3>Reincarnated as a Sword</h3>
+          </a>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://anime-sama.to/catalogue/sword-reincarnation/") {
+        return new Response(`<script>panneauAnime("Saison 1", "saison1/vostfr");</script>`, {
+          status: 200,
+        });
+      }
+
+      // voiranime.cx has Season 2 page with thisChapterSources JSON
+      if (url.includes("voiranime.cx/?s=")) {
+        return new Response(
+          `<a href="https://voiranime.cx/anime/sword-reincarnation/">Reincarnated as a Sword</a>
+           <a href="https://voiranime.cx/anime/dandadan-2-vf/">Dandadan 2 (VF)</a>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://voiranime.cx/anime/dandadan-2-vf/") {
+        return new Response(
+          `<a href="https://voiranime.cx/anime/dandadan-2-vf/dandadan-2-01-vf/">Episode 01</a>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://voiranime.cx/anime/dandadan-2-vf/dandadan-2-01-vf/") {
+        return new Response(
+          `<script>var thisChapterSources = {"LECTEUR VOE":"<iframe src=\\"https:\\/\\/voe.sx\\/e\\/dd2vf01abc\\"><\\/iframe>","LECTEUR MOON":"<iframe src=\\"https:\\/\\/mfw09.org\\/e\\/dd2moon01\\"><\\/iframe>"};</script>`,
+          { status: 200 },
+        );
+      }
+
+      // neko-sama-fr.com catalog & seasons JSON
+      if (url === "https://neko-sama-fr.com/fr/data/search.json") {
+        return new Response(
+          JSON.stringify([{ name: "DAN DA DAN", slug: "dan-da-dan", year: "2024" }]),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url === "https://neko-sama-fr.com/anime/dan-da-dan") {
+        return new Response(
+          `<script type="application/json" id="js-seasons-data">${JSON.stringify([
+            {
+              name: "Saison 1",
+              episods: {
+                vf: [{ num: 1, players: [{ src: "https://vidmoly.net/embed-dd-s1-vf.html" }] }],
+              },
+            },
+            {
+              name: "Saison 2",
+              episods: {
+                vf: [
+                  {
+                    num: 1,
+                    players: [
+                      { src: "https://teresapoliticallearn.com/e/dd2neko01abc" },
+                      { src: "https://ansembed.net/embed-dd2neko01.html" },
+                    ],
+                  },
+                ],
+              },
+            },
+          ])}</script>`,
+          { status: 200 },
+        );
+      }
+
+      if (
+        url.includes("voe.sx/e/") ||
+        url.includes("mfw09.org/e/") ||
+        url.includes("teresapoliticallearn.com/e/") ||
+        url.includes("ansembed.net/embed-")
+      ) {
+        return new Response(`<html><body><div id="p"></div>${"x".repeat(180)}</body></html>`, {
+          status: 200,
+        });
+      }
+
+      return new Response("Not Found", { status: 404 });
+    });
+
+    // 1. Season 2 query must NOT fall back to Season 1 on Anime-Sama or Voiranime
+    const s2Blocked = await resolveFrenchAnimeProviders({
+      titles: ["Reincarnated as a Sword Season 2"],
+      episode: 1,
+      season: 2,
+      variant: "vostfr",
+    });
+    expect(s2Blocked.animeSama).toEqual([]);
+    expect(s2Blocked.voiranime).toEqual([]);
+
+    // 2. voiranime.cx parses escaped thisChapterSources embeds for Dandadan 2 VF
+    const voirDd2 = await resolveVoiranimeEmbeds({
+      titles: ["DAN DA DAN Season 2", "Dandadan"],
+      episode: 1,
+      season: 2,
+      variant: "vf",
+    });
+    expect(voirDd2.some((e) => e.url === "https://voe.sx/e/dd2vf01abc")).toBe(true);
+    expect(voirDd2.some((e) => e.url === "https://mfw09.org/e/dd2moon01")).toBe(true);
+
+    // 3. neko-sama-fr.com selects Saison 2 VF without leaking Saison 1
+    const nekoDd2 = await resolveNekoSamaFrEmbeds({
+      titles: ["DAN DA DAN Season 2"],
+      episode: 1,
+      season: 2,
+      variant: "vf",
+    });
+    expect(nekoDd2.some((e) => e.url.includes("teresapoliticallearn.com/e/dd2neko01abc"))).toBe(
+      true,
+    );
+    expect(nekoDd2.some((e) => e.url.includes("embed-dd-s1-vf"))).toBe(false);
   });
 });
