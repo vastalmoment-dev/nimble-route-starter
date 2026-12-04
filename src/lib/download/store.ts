@@ -271,7 +271,7 @@ function resolveDownloadCategory(
 function isLikelyEmbedPageUrl(url: string): boolean {
   if (!url) return false;
   if (/\/api\/embed\b/i.test(url)) return true;
-  return /^https?:\/\/[^/]*(?:bingeapi\.|primesrc\.|vidcore\.|vidsrc\.|vidfast\.|vidnest\.|vidlink\.|frembed\.|fsapi\.|nontongo\.|youtube\.com|youtu\.be)/i.test(
+  return /^https?:\/\/[^/]*(?:bingeapi\.|primesrc\.|vidcore\.|vidsrc\.|vidfast\.|vidnest\.|vidlink\.|frembed\.|fsapi\.|youtube\.com|youtu\.be)/i.test(
     url,
   );
 }

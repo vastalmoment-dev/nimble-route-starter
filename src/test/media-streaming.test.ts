@@ -355,7 +355,7 @@ describe("Media streaming & live catalog helpers", () => {
     expect(labels).toContain("frembed.com · VF/VOSTFR");
     expect(labels).toContain("frembed.pics · VF/VOSTFR");
     expect(labels).toContain("fsapi.xyz · VF/Multi");
-    expect(labels).toContain("nontongo.win · VF/Multi");
+    expect(labels).not.toContain("nontongo.win · VF/Multi");
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : input instanceof Request ? input.url : "";

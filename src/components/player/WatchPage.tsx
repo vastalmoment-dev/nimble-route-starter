@@ -1302,7 +1302,12 @@ export function WatchPage({
       isFrenchSub &&
       activeServer?.id === "server-1" &&
       Boolean(aniStream.data) &&
-      !aniStream.data?.hasFrenchSubtitles &&
+      (!aniStream.data?.hasFrenchSubtitles ||
+        !(activeServer.subtitles ?? []).some(
+          (tr) =>
+            /^(fr|fre|fra)\b/i.test(tr.lang.trim()) ||
+            /\b(french|fran[cç]ais|vostfr)\b/i.test(`${tr.lang} ${tr.label}`),
+        )) &&
       activeEmbeds.length > 0 &&
       !aniSources.some((s) => s.label.includes("VOSTFR"));
 

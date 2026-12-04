@@ -113,7 +113,7 @@ export async function classifyEmbedProbe(url: string, timeoutMs = 2600): Promise
     if (looksPermanentlyUnavailableHtml(text)) return "unavailable";
     if (!res.ok) {
       if (
-        (res.status === 403 || res.status === 429 || res.status === 503) &&
+        (res.status === 403 || res.status === 503) &&
         (hasCloudflareHeaders(res) || looksLikeEdgeChallengeHtml(text))
       ) {
         return "cf_reachable";

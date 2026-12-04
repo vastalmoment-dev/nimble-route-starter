@@ -296,7 +296,7 @@ interface PanelSelection {
 }
 
 const KNOWN_WORKING_EMBED_HOSTS_RE =
-  /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|ok\.ru|vk\.com|iframedream\.|mp4upload\.|oneupload\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\.|lpayer\.|embed4me\.|smoothpre\.|movearnpre\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|voe\.|dood\.)/i;
+  /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|ok\.ru|vk\.com|iframedream\.|mp4upload\.|oneupload\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\.|lpayer\.|embed4me\.|smoothpre\.|movearnpre\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|voe\.|dood\.|savefiles\.|hgcloud\.|lplaygo\.|up4fun\.|vvide0\.|minochinos\.|teresapoliticallearn\.|megankiddifference\.|claireguessthousand\.|derricknationtop\.|jeremyparticipantanything\.)/i;
 
 async function verifyEmbedCandidates(
   urls: string[],
@@ -575,6 +575,13 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
     signal: AbortSignal.timeout(3500),
   });
   if (!epRes.ok) return [];
+  if (
+    /\/vf\d*(?:\/|$)/i.test(panel.path) &&
+    /\/vostfr\d*(?:\/|$)/i.test(epRes.url) &&
+    !/\/vf\d*(?:\/|$)/i.test(epRes.url)
+  ) {
+    return [];
+  }
   const cookie = epRes.headers.get("set-cookie");
   const epHtml = await epRes.text();
 
@@ -982,7 +989,7 @@ export async function resolveVoiranimeEmbeds(params: {
               Referer: `${origin}/`,
               Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             },
-            signal: AbortSignal.timeout(3500),
+            signal: AbortSignal.timeout(2000),
           });
           if (!res.ok) return [];
           const html = await res.text();
@@ -1045,7 +1052,7 @@ export async function resolveVoiranimeEmbeds(params: {
     const topOrigin = new URL(top.url).origin;
     const animeRes = await fetch(top.url, {
       headers: { "User-Agent": BROWSER_UA, Referer: `${topOrigin}/` },
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(2000),
     });
     if (!animeRes.ok) return [];
     const animeHtml = await animeRes.text();
@@ -1084,7 +1091,7 @@ export async function resolveVoiranimeEmbeds(params: {
 
     const epRes = await fetch(epTarget.url, {
       headers: { "User-Agent": BROWSER_UA, Referer: top.url },
-      signal: AbortSignal.timeout(3500),
+      signal: AbortSignal.timeout(2000),
     });
     if (!epRes.ok) return [];
     const epHtml = await epRes.text();
@@ -1147,8 +1154,9 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
     const seenUrls = new Set<string>();
 
     const searchOrigin = async (origin: string) => {
-      const settled = await Promise.allSettled(
-        searchTerms.slice(0, 5).map(async (term) => {
+      const collected: { url: string; title: string }[] = [];
+      for (const term of searchTerms.slice(0, 3)) {
+        try {
           const res = await fetch(`${origin}/`, {
             method: "POST",
             headers: {
@@ -1164,9 +1172,9 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
             }).toString(),
             signal: AbortSignal.timeout(3200),
           });
-          if (!res.ok) return [];
+          if (!res.ok) continue;
           const html = await res.text();
-          return [
+          const parsed = [
             ...html.matchAll(
               /href="(https?:\/\/(?:www\.)?french-anime\.com\/[^"?#]+\/\d+-[^"]+\.html)"[^>]*>([\s\S]*?)<\/a>/gi,
             ),
@@ -1177,9 +1185,13 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
               .replace(/\s+/g, " ")
               .trim(),
           }));
-        }),
-      );
-      return settled.flatMap((s) => (s.status === "fulfilled" ? s.value : []));
+          collected.push(...parsed);
+          if (parsed.length > 0) break;
+        } catch {
+          /* continue to next term */
+        }
+      }
+      return collected;
     };
 
     let rawHits = await searchOrigin(FRENCH_ANIME_ORIGINS[0]);
@@ -1190,7 +1202,14 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
     for (const hit of rawHits) {
       if (!hit.url || seenUrls.has(hit.url) || hit.title.length < 2) continue;
       seenUrls.add(hit.url);
-      const hay = `${hit.url} ${hit.title}`.toLowerCase();
+      let urlPath = hit.url;
+      try {
+        urlPath = new URL(hit.url).pathname;
+      } catch {
+        /* use raw url when relative */
+      }
+      // Match only against pathname + title so the `french-anime.com` hostname does not falsely trigger VF detection.
+      const hay = `${urlPath} ${hit.title}`.toLowerCase();
       const isVf = /-vf(?:[./-]|$)|\bvf\b|\bfrench\b|animes-vf/i.test(hay);
       const isVostfr = /-vostfr(?:[./-]|$)|\bvostfr\b|animes-vostfr/i.test(hay);
       if (params.variant === "vf" && !isVf && isVostfr) continue;
@@ -1624,11 +1643,19 @@ export async function extractMegaplayDirectStream(
   return task;
 }
 
+const DECOY_OR_SAMPLE_MEDIA_RE =
+  /(?:test-videos\.co\.uk|big_?buck_?bunny|sample-videos\.com|samplelib\.com|learningcontainer\.com|gtv-videos-bucket\/sample|commondatastorage\.googleapis\.com\/(?:gtv-videos|exoplayer-test-media)|file-examples\.com)/i;
+
+export function isDecoyOrSampleMediaUrl(url: string): boolean {
+  return DECOY_OR_SAMPLE_MEDIA_RE.test(url);
+}
+
 async function verifyDirectMediaUrl(
   rawUrl: string,
   referer: string,
   origin: string,
 ): Promise<{ ok: boolean; isMp4: boolean }> {
+  if (isDecoyOrSampleMediaUrl(rawUrl)) return { ok: false, isMp4: /\.mp4(\?|$)/i.test(rawUrl) };
   const isMp4 = /\.mp4(\?|$)/i.test(rawUrl);
   const headers: Record<string, string> = {
     "User-Agent": BROWSER_UA,
@@ -1659,6 +1686,13 @@ async function verifyDirectMediaUrl(
       void check.body?.cancel().catch(() => {});
       const ct = (check.headers.get("content-type") ?? "").toLowerCase();
       if (ct.includes("text/html")) return { ok: false, isMp4 };
+      const crMatch = /\/(\d+)\s*$/.exec((check.headers.get("content-range") ?? "").trim());
+      const contentLen = crMatch?.[1]
+        ? Number(crMatch[1])
+        : Number(check.headers.get("content-length") ?? 0);
+      if (Number.isFinite(contentLen) && contentLen > 0 && contentLen < 500_000) {
+        return { ok: false, isMp4 };
+      }
     }
     return { ok: true, isMp4 };
   } catch {
@@ -1719,7 +1753,7 @@ function extractHostSpecificMediaCandidates(embedUrl: string, html: string): str
   }
   const push = (raw: string | undefined, customOrigin = origin) => {
     const normalized = normalizeCandidateMediaUrl(raw, customOrigin);
-    if (normalized) out.push(normalized);
+    if (normalized && !isDecoyOrSampleMediaUrl(normalized)) out.push(normalized);
   };
 
   const unpackedBlocks = unpackDeanEdwards(html);
@@ -1735,7 +1769,7 @@ function extractHostSpecificMediaCandidates(embedUrl: string, html: string): str
     push(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i.exec(scanTarget)?.[1]);
   }
   if (
-    /vidmoly\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\./i.test(
+    /vidmoly\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\.|savefiles\.|hgcloud\.|lplaygo\.|teresapoliticallearn\.|megankiddifference\.|claireguessthousand\.|derricknationtop\.|jeremyparticipantanything\./i.test(
       embedUrl,
     )
   ) {
@@ -1782,7 +1816,7 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
   const limit = Math.max(1, opts?.maxCandidates ?? 8);
   const candidates = embeds
     .filter((e) =>
-      /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|iframedream\.|mp4upload\.|megaplay\.buzz|vidcore\.io|vidsrc\.su|vidnest\.fun|vidlink\.pro|ok\.ru|myvi\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\.)/i.test(
+      /(ansembed\.net|sibnet\.ru|sendvid\.com|vidmoly\.|uqload\.|iframedream\.|mp4upload\.|megaplay\.buzz|vidcore\.io|vidsrc\.su|vidnest\.fun|vidlink\.pro|ok\.ru|myvi\.|filemoon\.|streamwish\.|luluvdo\.|vidhide\.|smoothpre\.|movearnpre\.|dingtezuni\.|caseyseemavoid\.|loritrainingstate\.|playmogo\.|savefiles\.|hgcloud\.|lplaygo\.|teresapoliticallearn\.|megankiddifference\.|claireguessthousand\.|derricknationtop\.|jeremyparticipantanything\.)/i.test(
         e.url,
       ),
     )
@@ -1824,7 +1858,7 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
           return;
         }
 
-        const fetchUrl = emb.url.replace(/vidmoly\.to/gi, "vidmoly.net");
+        const fetchUrl = emb.url.replace(/vidmoly\.(?:to|org)/gi, "vidmoly.net");
         const origin = new URL(fetchUrl).origin;
         const referer = /sibnet\.ru/i.test(fetchUrl)
           ? "https://video.sibnet.ru/"
@@ -1882,7 +1916,7 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
         }
 
         for (const clean of matches.slice(0, 4)) {
-          if (seen.has(clean)) continue;
+          if (seen.has(clean) || isDecoyOrSampleMediaUrl(clean)) continue;
           seen.add(clean);
 
           const mediaReferer = /sibnet\.ru|uqload\.|mp4upload\./i.test(activeFetchUrl)

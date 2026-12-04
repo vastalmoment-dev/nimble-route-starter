@@ -360,6 +360,12 @@ function buildFrenchServersList(params: {
     onyxRes?: AnimeEnOnyxResolution | null | undefined;
   }): AnimeServerOption => {
     if (opts.onyxRes?.source?.url) {
+      const mergedOnyxSubs = [...opts.onyxRes.subtitles];
+      for (const ps of params.subtitles ?? []) {
+        if (isFrenchTrack(ps) && !mergedOnyxSubs.some((m) => m.url === ps.url)) {
+          mergedOnyxSubs.unshift(ps);
+        }
+      }
       return buildFrenchServerEntry({
         id: opts.id,
         label: opts.label,
@@ -374,8 +380,7 @@ function buildFrenchServersList(params: {
             ]
           : opts.embeds,
         directSources: [opts.onyxRes.source],
-        subtitles:
-          opts.onyxRes.subtitles.length > 0 ? opts.onyxRes.subtitles : (params.subtitles ?? []),
+        subtitles: mergedOnyxSubs.length > 0 ? mergedOnyxSubs : (params.subtitles ?? []),
       });
     }
     const hasOwnWorkingEmbed = opts.embeds.some((e) => e.available !== false);
@@ -2194,13 +2199,51 @@ export async function resolveAnimeStream(
     subtitles.sort((a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang));
     const hasFrenchSubtitles = subtitles.some(isFrenchTrack);
 
+    // Ensure every direct stream and English backup receives discovered French subtitles sorted first.
+    const frenchTracks = subtitles.filter(isFrenchTrack);
+    if (data.lang === "fr" && frenchTracks.length > 0) {
+      const mergeFrIntoSubs = (existing?: SubtitleTrack[]): SubtitleTrack[] => {
+        const combined = [...frenchTracks, ...(existing ?? [])];
+        const seenMerged = new Set<string>();
+        const deduped: SubtitleTrack[] = [];
+        for (const tr of combined) {
+          const k = canonicalSubtitleKey(tr.url);
+          if (seenMerged.has(k)) continue;
+          seenMerged.add(k);
+          deduped.push(tr);
+        }
+        deduped.sort((a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang));
+        return deduped;
+      };
+      for (const src of sources) {
+        if (!src.subtitles?.some(isFrenchTrack)) {
+          src.subtitles = mergeFrIntoSubs(src.subtitles);
+        } else {
+          src.subtitles.sort((a, b) => trackPriority(b, data.lang) - trackPriority(a, data.lang));
+        }
+      }
+      for (const backupRes of [
+        enBackups.animePahe,
+        enBackups.hianimeAllAnime,
+        enBackups.animeKai,
+        enBackups.auroraBackup,
+        enBackups.onyxBackup,
+      ]) {
+        if (!backupRes) continue;
+        backupRes.subtitles = mergeFrIntoSubs(backupRes.subtitles);
+        if (backupRes.source) {
+          backupRes.source.subtitles = mergeFrIntoSubs(backupRes.source.subtitles);
+        }
+      }
+    }
+
     const server1Sources = sources.filter((s) => s.serverId === "server-1");
     const server1Primary = server1Sources[0] ?? null;
     const server1HasWorkingEmbed = resolvedDefaultEmbeds.some((e) => e.available !== false);
 
     const frBackupDirectStreams = [
       ...frMirrorDirect,
-      ...(data.lang === "fr"
+      ...(data.lang === "fr" && hasFrenchSubtitles
         ? ([
             enBackups.animePahe?.source,
             enBackups.hianimeAllAnime?.source,
@@ -2212,7 +2255,15 @@ export async function resolveAnimeStream(
     const effectiveServer1Primary =
       server1Primary ?? (data.lang === "fr" ? (frBackupDirectStreams[0] ?? null) : null);
 
+    const server1HasFrenchSub = Boolean(effectiveServer1Primary?.subtitles?.some(isFrenchTrack));
     const hasWorkingVostfrEmbed = vostfrEmbeds.some((e) => e.available !== false);
+    const hasGenuineFrenchVostfr =
+      samaDirect.length > 0 ||
+      vostDirect.length > 0 ||
+      voirDirect.length > 0 ||
+      frenchAnimeDirect.length > 0 ||
+      frMirrorDirect.length > 0 ||
+      hasWorkingVostfrEmbed;
 
     const servers: AnimeServerOption[] = (
       data.lang === "fr"
@@ -2231,13 +2282,13 @@ export async function resolveAnimeStream(
                 effectiveServer1Primary?.downloadUrl ?? effectiveServer1Primary?.url ?? null,
               downloadType:
                 effectiveServer1Primary?.downloadType ?? effectiveServer1Primary?.type ?? "hls",
-              // In French VOSTFR, Server 1 counts as matching when French subtitles or EN-dub fallback apply,
-              // OR if no working dedicated French VOSTFR embed was found.
+              // In French VOSTFR, Serveur 1 is playable when it actually carries French subtitles
+              // OR when no dedicated French VOSTFR direct stream / working embed was found.
               available:
                 data.audio === "sub"
                   ? (Boolean(effectiveServer1Primary) &&
-                      (hasFrenchSubtitles || !hasWorkingVostfrEmbed)) ||
-                    (!hasWorkingVostfrEmbed && server1HasWorkingEmbed)
+                      (server1HasFrenchSub || !hasGenuineFrenchVostfr)) ||
+                    (!hasGenuineFrenchVostfr && server1HasWorkingEmbed)
                   : Boolean(effectiveServer1Primary) || server1HasWorkingEmbed,
             },
             frProviders,
@@ -2247,7 +2298,7 @@ export async function resolveAnimeStream(
             frenchAnimeDirect,
             frMirrorDirect: frBackupDirectStreams,
             onyxFr: enBackups.onyxBackup,
-            ...(data.audio === "sub" && (hasFrenchSubtitles || !hasWorkingVostfrEmbed)
+            ...(data.audio === "sub" && (hasFrenchSubtitles || !hasGenuineFrenchVostfr)
               ? { spareEmbeds: resolvedDefaultEmbeds.filter((e) => e.available !== false) }
               : {}),
             subtitles,

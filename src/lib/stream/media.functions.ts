@@ -1,7 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { setResponseHeader } from "@tanstack/react-start/server";
 import { z } from "zod";
-import { extractDirectStreamsFromEmbeds, fetchFrenchOpenSubtitles } from "./anime-fr";
+import {
+  extractDirectStreamsFromEmbeds,
+  fetchFrenchOpenSubtitles,
+  isDecoyOrSampleMediaUrl,
+} from "./anime-fr";
 import { filterAndRankEmbeds } from "./embed-probe";
 import { signMediaProxyUrl } from "./media-proxy";
 import type { StreamSource, StreamType, SubtitleTrack } from "./resolver";
@@ -12,7 +16,6 @@ const FREMBED_REST_ORIGIN = "https://frembed.rest";
 const FREMBED_COM_ORIGIN = "https://frembed.com";
 const FREMBED_PICS_ORIGIN = "https://frembed.pics";
 const FSAPI_ORIGIN = "https://fsapi.xyz";
-const NONTONGO_ORIGIN = "https://www.nontongo.win";
 const BINGEAPI_ORIGIN = "https://bingeapi.st";
 const PRIMESRC_ORIGIN = "https://primesrc.me";
 const VIDCORE_ORIGIN = "https://vidcore.io";
@@ -205,19 +208,13 @@ export function buildMediaEmbedFallbacks(params: {
           : `${FSAPI_ORIGIN}/tv-imdb/${params.imdbId}-${params.season}-${params.episode}`,
       );
     }
-    push(
-      "nontongo.win · VF/Multi",
-      params.mediaType === "movie"
-        ? `${NONTONGO_ORIGIN}/embed/movie/${mediaKey}`
-        : `${NONTONGO_ORIGIN}/embed/tv/${mediaKey}/${params.season}/${params.episode}`,
-    );
   }
 
   return out;
 }
 
 const FRENCH_EMBED_HOST_OR_LABEL_RE =
-  /\b(vf|vff|vfq|vostfr|french|fran[cç]ais)\b|frembed\.|fsapi\.|nontongo\./i;
+  /\b(vf|vff|vfq|vostfr|french|fran[cç]ais)\b|frembed\.|fsapi\./i;
 
 export function prioritizeEmbedsForLanguage<T extends { label: string; url: string }>(
   embeds: T[],
@@ -1086,7 +1083,7 @@ export async function extractDirectMediaFromEmbeds(
     .filter(
       (e) =>
         e.available !== false &&
-        /(vidcore\.io|bingeapi\.st|primesrc\.me|vidsrc\.pm|vidsrc\.su|vidnest\.fun|vidlink\.pro|ansembed\.net|nontongo\.win|frembed\.)/i.test(
+        /(vidcore\.io|bingeapi\.st|primesrc\.me|vidsrc\.pm|vidsrc\.su|vidnest\.fun|vidlink\.pro|ansembed\.net|frembed\.)/i.test(
           e.url,
         ),
     )
@@ -1114,7 +1111,7 @@ export async function extractDirectMediaFromEmbeds(
           body.match(/https?:\/\/[^"'\\\s<>]+?\.(?:m3u8|mp4)(?:\?[^"'\\\s<>]*)?/gi) ?? [];
         for (const rawUrl of matches.slice(0, 3)) {
           const clean = rawUrl.replace(/\\u002F/g, "/").replace(/\\\//g, "/");
-          if (seen.has(clean)) continue;
+          if (seen.has(clean) || isDecoyOrSampleMediaUrl(clean)) continue;
           seen.add(clean);
           const urlExplicitLang = detectExplicitServerLanguage(emb.label, undefined, clean);
           if (urlExplicitLang && !allowedLangs.has(urlExplicitLang)) continue;
@@ -1408,7 +1405,23 @@ export async function resolveMediaStream(
     };
   }
 
-  const embedProbePromise = filterAndRankEmbeds(rawEmbedFallbacks).then((ranked) =>
+  const vidsrcToKey = resolvedTmdb || resolvedImdb;
+  const probeEmbedInputs: EmbedFallback[] = [
+    ...rawEmbedFallbacks,
+    ...(vidsrcToKey
+      ? [
+          {
+            label: "vidsrc.to",
+            url:
+              data.mediaType === "movie"
+                ? `https://vidsrc.to/embed/movie/${vidsrcToKey}`
+                : `https://vidsrc.to/embed/tv/${vidsrcToKey}/${data.season}/${data.episode}`,
+          },
+        ]
+      : []),
+  ];
+
+  const embedProbePromise = filterAndRankEmbeds(probeEmbedInputs).then((ranked) =>
     prioritizeEmbedsForLanguage(ranked, data.lang),
   );
   const nativePromise = (async () => {
@@ -1438,7 +1451,11 @@ export async function resolveMediaStream(
         mergedEmbedList.push(frEmb);
       }
     }
-    const embedFallbacks = prioritizeEmbedsForLanguage(mergedEmbedList, data.lang);
+    const langRankedEmbeds = prioritizeEmbedsForLanguage(mergedEmbedList, data.lang);
+    const embedFallbacks = [
+      ...langRankedEmbeds.filter((e) => e.available !== false),
+      ...langRankedEmbeds.filter((e) => e.available === false),
+    ];
     const embedUrl = embedFallbacks[0]?.url ?? null;
 
     let nativeHit = initialNativeHit;

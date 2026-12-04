@@ -341,4 +341,188 @@ describe("French Anime Servers, Subtitle Matching, and French Movie Discovery & 
     expect(results[0]?.englishTitle).toBe("Open Season");
     expect(results[0]?.synonyms).toContain("Open Season");
   });
+
+  it("demotes HTTP 429 rate-limited bingeapi.st below HTTP 200 players and never returns nontongo.win", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("bingeapi.st")) {
+        return new Response("Rate limited", {
+          status: 429,
+          headers: { server: "cloudflare", "cf-ray": "999abc-CDG" },
+        });
+      }
+      if (url.includes("primesrc.me") || url.includes("vidsrc.to") || url.includes("vidlink.pro")) {
+        return new Response(
+          `<html><body><iframe src="https://cdn.example.com/e"></iframe>${"a".repeat(200)}</body></html>`,
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const res = await resolveMediaStream({
+      mediaType: "movie",
+      imdbId: "tt15239678",
+      tmdbId: "693134",
+      lang: "en",
+      season: 1,
+      episode: 1,
+    });
+
+    expect(res.embedUrl).toBe("https://primesrc.me/embed/movie?tmdb=693134");
+    expect(res.embedFallbacks?.[0]?.label).toBe("primesrc.me");
+    expect(res.embedFallbacks?.[0]?.available).toBe(true);
+    const bingeEntry = res.embedFallbacks?.find((e) => e.label === "bingeapi.st");
+    expect(bingeEntry?.available).toBe(false);
+    expect(res.embedFallbacks?.some((e) => e.url.includes("nontongo"))).toBe(false);
+    expect(res.embedFallbacks?.some((e) => e.label === "vidsrc.to" && e.available)).toBe(true);
+  });
+
+  it("filters Big Buck Bunny decoy videos during embed extraction and fixes french-anime.com VF vs VOSTFR matching", async () => {
+    const { extractDirectStreamsFromEmbeds, resolveFrenchAnimeSiteEmbeds } =
+      await import("@/lib/stream/anime-fr");
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url === "https://loritrainingstate.com/e/dandadan-ep1") {
+        return new Response(
+          `<video src="https://test-videos.co.uk/vids/bigbuckbunny/mp4/av1/1080/Big_Buck_Bunny_1080_10s_5MB.mp4"></video>
+           <script>sources:[{file:"https://cdn.example.fr/real-dandadan.m3u8"}]</script>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://cdn.example.fr/real-dandadan.m3u8") {
+        return new Response("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000\nseg.m3u8\n", {
+          status: 200,
+        });
+      }
+      if (url === "https://french-anime.com/") {
+        return new Response(
+          `<a href="https://french-anime.com/animes-vostfr/501-solo-leveling.html">Solo Leveling VOSTFR</a>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://french-anime.com/animes-vostfr/501-solo-leveling.html") {
+        return new Response(`<div class="eps">1!https://sibnet.ru/shell.php?videoid=987654</div>`, {
+          status: 200,
+        });
+      }
+      if (url.includes("sibnet.ru/shell.php")) {
+        return new Response(`<html><body><video></video>${"s".repeat(160)}</body></html>`, {
+          status: 200,
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const extracted = await extractDirectStreamsFromEmbeds(
+      [{ label: "VOSTFR · Lecteur 1", url: "https://loritrainingstate.com/e/dandadan-ep1" }],
+      { langLabel: "VOSTFR", streamLang: "ja", serverId: "anime-sama", provider: "Anime-Sama" },
+    );
+    expect(extracted).toHaveLength(1);
+    const extractedTok =
+      new URL(`https://local.test${extracted[0]?.url}`).searchParams.get("token") ?? "";
+    const extractedUp =
+      (
+        JSON.parse(Buffer.from(extractedTok.split(".")[0] ?? "", "base64url").toString("utf8")) as {
+          u?: string;
+        }
+      ).u ?? "";
+    expect(extractedUp).toContain("real-dandadan");
+    expect(extractedUp).not.toContain("Big_Buck_Bunny");
+
+    const vfSearchOnVostfrOnly = await resolveFrenchAnimeSiteEmbeds({
+      titles: ["Solo Leveling"],
+      episode: 1,
+      variant: "vf",
+    });
+    expect(vfSearchOnVostfrOnly).toEqual([]);
+
+    const vostfrSearch = await resolveFrenchAnimeSiteEmbeds({
+      titles: ["Solo Leveling"],
+      episode: 1,
+      variant: "vostfr",
+    });
+    expect(vostfrSearch).toHaveLength(1);
+    expect(vostfrSearch[0]?.url).toContain("sibnet.ru");
+  });
+
+  it("propagates French subtitles onto Serveur 1 and skips un-subtitled Serveur 1 when genuine Anime-Sama VOSTFR exists", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = requestUrl(input);
+      if (url.includes("api.ani.zip/mappings")) {
+        return new Response(
+          JSON.stringify({ mappings: { imdb_id: "tt1234567", mal_id: 999123 } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("anilast.xyz/api/anime/stream/")) {
+        return new Response(
+          JSON.stringify({
+            provider: "anikoto",
+            type: "hls",
+            url: "https://fetch.nexabloom.top/en-only/master.m3u8",
+            subtitles: [
+              { url: "https://subs.example.com/en-only.vtt", lang: "en", label: "English" },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("anime-sama.to/template-php/defaut/fetch.php")) {
+        return new Response(
+          `<a href="https://anime-sama.to/catalogue/frieren/"><h3>Frieren</h3></a>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://anime-sama.to/catalogue/frieren/") {
+        return new Response(`<script>panneauAnime("Saison 1", "saison1/vostfr");</script>`, {
+          status: 200,
+        });
+      }
+      if (url === "https://anime-sama.to/catalogue/frieren/saison1/vostfr/") {
+        return new Response(
+          `<script>var eps1 = ["https://video.sibnet.ru/shell.php?videoid=777111"];</script>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("video.sibnet.ru/shell.php?videoid=777111")) {
+        return new Response(
+          `<script>player.src([{src: "/v/real-frieren-vostfr.mp4", type: "video/mp4"}]);</script>${"x".repeat(160)}`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("real-frieren-vostfr.mp4")) {
+        return new Response(null, { status: 200, headers: { "content-type": "video/mp4" } });
+      }
+      if (url.includes("opensubtitles-v3.strem.io")) {
+        return new Response(JSON.stringify({ subtitles: [] }), { status: 200 });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    const noFrSubRes = await resolveAnimeStream({
+      anilistId: "154587",
+      malId: 999123,
+      episode: 1,
+      audio: "sub",
+      lang: "fr",
+      title: "Frieren",
+    });
+
+    expect(noFrSubRes.ok).toBe(true);
+    const srv1NoSub = noFrSubRes.servers?.find((s) => s.id === "server-1");
+    const samaSrv = noFrSubRes.servers?.find((s) => s.id === "anime-sama");
+    expect(srv1NoSub?.available).toBe(false);
+    expect(samaSrv?.available).toBe(true);
+    const samaTok =
+      new URL(`https://local.test${samaSrv?.streamUrl}`).searchParams.get("token") ?? "";
+    const samaUp =
+      (
+        JSON.parse(Buffer.from(samaTok.split(".")[0] ?? "", "base64url").toString("utf8")) as {
+          u?: string;
+        }
+      ).u ?? "";
+    expect(samaUp).toContain("real-frieren-vostfr.mp4");
+  });
 });

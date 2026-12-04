@@ -100,15 +100,15 @@ const CURATED_FRENCH_MOVIES: CuratedEntry[] = [
   { type: "movie", imdbId: "tt8613070" }, // Portrait de la jeune fille en feu
   { type: "movie", imdbId: "tt10199590" }, // Les Misérables
   { type: "movie", imdbId: "tt12672536" }, // Les Trois Mousquetaires : D'Artagnan
-  { type: "movie", imdbId: "tt12672538" }, // Les Trois Mousquetaires : Milady
+  { type: "movie", imdbId: "tt12672620" }, // Les Trois Mousquetaires : Milady
   { type: "movie", imdbId: "tt0113247" }, // La Haine
   { type: "movie", imdbId: "tt2800240" }, // Qu'est-ce qu'on a fait au Bon Dieu ?
   { type: "movie", imdbId: "tt0250223" }, // Astérix & Obélix : Mission Cléopâtre
   { type: "movie", imdbId: "tt1064932" }, // Bienvenue chez les Ch'tis
   { type: "movie", imdbId: "tt1793931" }, // Les Tuche
-  { type: "movie", imdbId: "tt16606590" }, // Le Règne animal
+  { type: "movie", imdbId: "tt16606592" }, // Le Règne animal
   { type: "movie", imdbId: "tt10404944" }, // BAC Nord
-  { type: "movie", imdbId: "tt11564570" }, // Balle perdue
+  { type: "movie", imdbId: "tt10456740" }, // Balle perdue
   { type: "movie", imdbId: "tt7458762" }, // Le Chant du Loup
   { type: "movie", imdbId: "tt0152930" }, // Taxi
   { type: "series", imdbId: "tt2531336" }, // Lupin
@@ -123,14 +123,14 @@ const FRENCH_LOCALIZED_TITLES: Record<string, string> = {
   tt17009710: "Anatomie d'une chute",
   tt27490099: "L'Amour ouf",
   tt12672536: "Les Trois Mousquetaires : D'Artagnan",
-  tt12672538: "Les Trois Mousquetaires : Milady",
+  tt12672620: "Les Trois Mousquetaires : Milady",
   tt0211915: "Le Fabuleux Destin d'Amélie Poulain",
   tt8613070: "Portrait de la jeune fille en feu",
   tt2800240: "Qu'est-ce qu'on a fait au Bon Dieu ?",
   tt0250223: "Astérix & Obélix : Mission Cléopâtre",
   tt1064932: "Bienvenue chez les Ch'tis",
-  tt16606590: "Le Règne animal",
-  tt11564570: "Balle perdue",
+  tt16606592: "Le Règne animal",
+  tt10456740: "Balle perdue",
   tt7458762: "Le Chant du Loup",
   tt4277922: "Dix pour cent",
   tt22022452: "Vice-Versa 2",
@@ -1149,10 +1149,14 @@ export async function searchLiveMediaCatalog(
     }
   }
 
+  const titleCached = cachedMatches.filter((m) => m.title.toLowerCase().includes(qLower));
+  const synonymCached = cachedMatches.filter((m) => !m.title.toLowerCase().includes(qLower));
+
   return dedupe([
-    ...cachedMatches,
+    ...titleCached,
     ...wikidataFrHits.map(localize),
     ...cinemetaItems,
     ...imdbHits.map(localize),
+    ...synonymCached,
   ]).slice(0, 60);
 }

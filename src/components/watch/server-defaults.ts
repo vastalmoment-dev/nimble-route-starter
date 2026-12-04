@@ -45,10 +45,7 @@ export function detectMediaServerLangTag(
   const raw = (hint ?? "").trim();
   if (/\bvostfr\b/i.test(raw)) return { tag: "VOSTFR", group: "fr" };
   if (/\bvf\b|\btruefrench\b|\bvf\/vostfr\b/i.test(raw)) return { tag: "VF", group: "fr" };
-  if (
-    /^(fr|fre|fra)\b/i.test(raw) ||
-    /\b(french|fran[cç]ais|frembed|fsapi|nontongo)\b/i.test(raw)
-  ) {
+  if (/^(fr|fre|fra)\b/i.test(raw) || /\b(french|fran[cç]ais|frembed|fsapi)\b/i.test(raw)) {
     return { tag: "FR", group: "fr" };
   }
   if (/\bmulti\b/i.test(raw)) return { tag: "Multi", group: "multi" };
