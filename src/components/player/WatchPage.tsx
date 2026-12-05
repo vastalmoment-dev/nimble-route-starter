@@ -729,17 +729,35 @@ export function WatchPage({
     retry: false,
   });
 
-  // Non-anime routing: switch to French server when lang=fr & native lacks FR audio,
-  // use native player when playable, otherwise fall back cleanly to embed mode so watchdog failover runs.
+  // Non-anime routing: switch to French server only when lang=fr & native lacks FR audio
+  // AND the server returned a verified French VF/VOSTFR embed (avoiding blind wrapper fallback over working VOSTFR native streams),
+  // otherwise use native player when playable, or fall back cleanly to embed mode so watchdog failover runs.
   useEffect(() => {
     if (useAnimePipeline || !mediaStream.data) return;
+    const hasNativeFrSub =
+      lang === "fr" &&
+      (mediaStream.data.subtitles?.some(
+        (tr) =>
+          /^(fr|fre|fra)\b/i.test(tr.lang.trim()) ||
+          /\b(french|fran[cç]ais|vostfr)\b/i.test(`${tr.lang} ${tr.label}`),
+      ) ??
+        false);
+    const hasVerifiedDirectVfEmbed =
+      mediaStream.data.embedFallbacks?.some(
+        (fb) =>
+          fb.available !== false &&
+          /\bvf\b/i.test(fb.label) &&
+          !/vf\/vostfr/i.test(fb.label) &&
+          !/frembed\.(?:one|com|pics)\//i.test(fb.url),
+      ) ?? false;
+    const hasAnyWorkingVfEmbed =
+      mediaStream.data.embedFallbacks?.some(
+        (fb) => fb.available !== false && fb.label.includes("VF"),
+      ) ?? false;
     if (
       lang === "fr" &&
       !mediaStream.data.hasFrenchAudio &&
-      (mediaStream.data.embedFallbacks?.some(
-        (fb) => fb.available !== false && fb.label.includes("VF"),
-      ) ??
-        false)
+      (hasVerifiedDirectVfEmbed || (!hasNativeFrSub && hasAnyWorkingVfEmbed))
     ) {
       setPlayerMode("embed");
     } else if (mediaStream.data.ok && mediaStream.data.streamUrl) {
@@ -761,6 +779,7 @@ export function WatchPage({
   }, [
     playerMode,
     iframeLoaded,
+    selectedServerId,
     embedIndex,
     failedEmbedUrls.length,
     aniStream.data,
@@ -1461,7 +1480,8 @@ export function WatchPage({
       effectiveAutoServer &&
       server1Entry &&
       activeServer &&
-      activeServer.id !== server1Entry.id
+      activeServer.id !== server1Entry.id &&
+      !(lang === "fr" && showAniNative)
         ? t("watch.serverAutoFallback")
             .replace("{from}", server1Entry.label)
             .replace("{to}", activeServer.label)
@@ -1991,15 +2011,17 @@ export function WatchPage({
     const rawEmbedFallbacks =
       mediaStream.data?.titleUnavailable || showMediaUnreleasedCountdown
         ? []
-        : prioritizeEmbedsForLanguage(
-            serverEmbeds.length > 0
-              ? [
-                  ...serverEmbeds,
-                  ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url)),
-                ]
-              : clientEmbedFallbacks,
-            lang,
-          );
+        : lang === "fr" && serverEmbeds.length > 0
+          ? serverEmbeds
+          : prioritizeEmbedsForLanguage(
+              serverEmbeds.length > 0
+                ? [
+                    ...serverEmbeds,
+                    ...clientEmbedFallbacks.filter((fb) => !seenEmbedUrls.has(fb.url)),
+                  ]
+                : clientEmbedFallbacks,
+              lang,
+            );
     const embedFallbacks = rawEmbedFallbacks.filter((fb) => !failedEmbedUrls.includes(fb.url));
 
     const mediaServerList = waitingDetailClassification
@@ -2023,15 +2045,17 @@ export function WatchPage({
       ? (mediaServerList.find((s) => s.id === selectedServerId) ?? null)
       : null;
     const effectiveAutoMediaServer = isAutoMediaServer || !manualMediaServer;
+    const isAutoEligibleMediaServer = (s: MediaServerOption) =>
+      s.available && !(lang === "fr" && failedServerIds.includes(s.id));
     const preferredAutoServer =
       playerMode === "embed"
-        ? (filteredMediaServers.find((s) => s.kind === "embed" && s.available) ??
-          filteredMediaServers.find((s) => s.available) ??
-          mediaServerList.find((s) => s.available) ??
+        ? (filteredMediaServers.find((s) => s.kind === "embed" && isAutoEligibleMediaServer(s)) ??
+          filteredMediaServers.find(isAutoEligibleMediaServer) ??
+          mediaServerList.find(isAutoEligibleMediaServer) ??
           null)
-        : (filteredMediaServers.find((s) => s.kind === "stream" && s.available) ??
-          filteredMediaServers.find((s) => s.available) ??
-          mediaServerList.find((s) => s.available) ??
+        : (filteredMediaServers.find((s) => s.kind === "stream" && isAutoEligibleMediaServer(s)) ??
+          filteredMediaServers.find(isAutoEligibleMediaServer) ??
+          mediaServerList.find(isAutoEligibleMediaServer) ??
           null);
     const activeMediaServer =
       manualMediaServer &&
@@ -2062,6 +2086,22 @@ export function WatchPage({
     };
     activeServerAdvanceRef.current = () => {
       if (!activeMediaServer) return false;
+      if (lang === "fr") {
+        const nextFailed = failedServerIds.includes(activeMediaServer.id)
+          ? failedServerIds
+          : [...failedServerIds, activeMediaServer.id];
+        const nextPlayable = mediaServerList.find(
+          (s) => s.id !== activeMediaServer.id && !nextFailed.includes(s.id) && s.available,
+        );
+        setFailedServerIds(nextFailed);
+        if (nextPlayable) {
+          setSelectedServerId(effectiveAutoMediaServer ? "auto" : nextPlayable.id);
+          setEmbedIndex(nextPlayable.embedIndex ?? 0);
+          setIframeLoaded(false);
+          setPlayerMode(nextPlayable.kind === "stream" ? "native" : "embed");
+          return true;
+        }
+      }
       setSelectedServerId("auto");
       setEmbedIndex(0);
       setIframeLoaded(false);

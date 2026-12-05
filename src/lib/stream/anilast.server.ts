@@ -161,6 +161,24 @@ function dedupeEmbeds(list: AnimeEmbedFallback[]): AnimeEmbedFallback[] {
   return out;
 }
 
+function orderFrenchEmbeds<T extends { url: string; available?: boolean | undefined }>(
+  list: T[],
+): T[] {
+  const cleanLive: T[] = [];
+  const uqloadLive: T[] = [];
+  const inactive: T[] = [];
+  for (const item of list) {
+    if (item.available === false) {
+      inactive.push(item);
+    } else if (/uqload\./i.test(item.url)) {
+      uqloadLive.push(item);
+    } else {
+      cleanLive.push(item);
+    }
+  }
+  return [...cleanLive, ...uqloadLive, ...inactive];
+}
+
 const MIN_FULL_MP4_BYTES = 2_000_000;
 
 function parseContentRangeTotal(header: string | null): number | null {
@@ -301,14 +319,16 @@ function buildFrenchServersList(params: {
     if (dList[0]?.url) usedDirectUrls.add(dList[0].url);
   }
 
-  const rawAllFrEmbeds = dedupeEmbeds([
-    ...params.frProviders.frMirror,
-    ...params.frProviders.animeSama,
-    ...params.frProviders.vostfree,
-    ...params.frProviders.voiranime,
-    ...params.frProviders.frenchAnime,
-    ...(params.spareEmbeds ?? []),
-  ]);
+  const rawAllFrEmbeds = orderFrenchEmbeds(
+    dedupeEmbeds([
+      ...params.frProviders.frMirror,
+      ...params.frProviders.animeSama,
+      ...params.frProviders.vostfree,
+      ...params.frProviders.voiranime,
+      ...params.frProviders.frenchAnime,
+      ...(params.spareEmbeds ?? []),
+    ]),
+  );
   const workingFrEmbeds = rawAllFrEmbeds.filter((e) => e.available !== false);
   const allFrEmbeds = workingFrEmbeds.length > 0 ? workingFrEmbeds : rawAllFrEmbeds;
 
@@ -885,13 +905,15 @@ async function resolveAnimeStreamCore(
         ]);
       const vfAniSkip = await vfAniSkipPromise;
 
-      let mergedVfEmbeds = dedupeEmbeds([
-        ...frProviders.animeSama,
-        ...frProviders.vostfree,
-        ...frProviders.voiranime,
-        ...frProviders.frenchAnime,
-        ...frProviders.frMirror,
-      ]);
+      let mergedVfEmbeds = orderFrenchEmbeds(
+        dedupeEmbeds([
+          ...frProviders.animeSama,
+          ...frProviders.vostfree,
+          ...frProviders.voiranime,
+          ...frProviders.frenchAnime,
+          ...frProviders.frMirror,
+        ]),
+      );
       let directVfSources = [
         ...samaDirect,
         ...vostDirect,
@@ -993,13 +1015,15 @@ async function resolveAnimeStreamCore(
                 maxCandidates: vfMaxCandidates,
               }),
             ]);
-          mergedVfEmbeds = dedupeEmbeds([
-            ...frProviders.animeSama,
-            ...frProviders.vostfree,
-            ...frProviders.voiranime,
-            ...frProviders.frenchAnime,
-            ...frProviders.frMirror,
-          ]);
+          mergedVfEmbeds = orderFrenchEmbeds(
+            dedupeEmbeds([
+              ...frProviders.animeSama,
+              ...frProviders.vostfree,
+              ...frProviders.voiranime,
+              ...frProviders.frenchAnime,
+              ...frProviders.frMirror,
+            ]),
+          );
           directVfSources = [
             ...samaDirect,
             ...vostDirect,
@@ -1387,13 +1411,18 @@ async function resolveAnimeStreamCore(
         ? [{ label: "Mirror Embed", url: upstreamEmbedUrl, available: true }]
         : [];
 
-    let vostfrEmbeds = dedupeEmbeds([
-      ...frProviders.animeSama,
-      ...frProviders.vostfree,
-      ...frProviders.voiranime,
-      ...frProviders.frenchAnime,
-      ...frProviders.frMirror,
-    ]);
+    let vostfrEmbeds =
+      data.lang === "fr"
+        ? orderFrenchEmbeds(
+            dedupeEmbeds([
+              ...frProviders.animeSama,
+              ...frProviders.vostfree,
+              ...frProviders.voiranime,
+              ...frProviders.frenchAnime,
+              ...frProviders.frMirror,
+            ]),
+          )
+        : [];
     const defaultServerEmbeds = dedupeEmbeds([...mirrorList, ...resolvedBaseEmbeds]);
     const embedFallbacks = dedupeEmbeds([...vostfrEmbeds, ...defaultServerEmbeds]);
     const primaryEmbed = embedFallbacks[0]?.url ?? null;
@@ -1873,13 +1902,15 @@ async function resolveAnimeStreamCore(
             ...compFr.frenchAnime,
           ]);
           frProviders.frMirror = dedupeEmbeds([...frProviders.frMirror, ...compFr.frMirror]);
-          vostfrEmbeds = dedupeEmbeds([
-            ...frProviders.animeSama,
-            ...frProviders.vostfree,
-            ...frProviders.voiranime,
-            ...frProviders.frenchAnime,
-            ...frProviders.frMirror,
-          ]);
+          vostfrEmbeds = orderFrenchEmbeds(
+            dedupeEmbeds([
+              ...frProviders.animeSama,
+              ...frProviders.vostfree,
+              ...frProviders.voiranime,
+              ...frProviders.frenchAnime,
+              ...frProviders.frMirror,
+            ]),
+          );
           resolvedEmbedFallbacks = dedupeEmbeds([...vostfrEmbeds, ...resolvedDefaultEmbeds]);
 
           const compFrLabel = data.audio === "dub" ? "VF" : "VOSTFR";

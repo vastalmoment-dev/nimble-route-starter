@@ -13,8 +13,11 @@ import {
 } from "@/lib/player/subtitles";
 import { handleAniLastProxyRequest } from "@/lib/stream/anilast-proxy";
 import { resolveAnimeStream } from "@/lib/stream/anilast.server";
-import { extractDirectStreamsAndSubsFromEmbeds } from "@/lib/stream/anime-fr";
-import { filterAvailableEmbeds } from "@/lib/stream/embed-probe";
+import {
+  extractDirectStreamsAndSubsFromEmbeds,
+  resolveAnimeSamaEmbeds,
+} from "@/lib/stream/anime-fr";
+import { filterAndRankEmbeds, filterAvailableEmbeds } from "@/lib/stream/embed-probe";
 import { handleMediaProxyRequest, signSubtitleProxyUrl } from "@/lib/stream/media-proxy";
 import { resolveMediaStream } from "@/lib/stream/media.functions";
 
@@ -527,5 +530,213 @@ describe("DownloadButton portal menu & non-overlapping mobile player UI", () => 
     expect(animeSelect.className).toContain("min-w-0");
     expect(animeSelect.className).toContain("max-w-full");
     expect(container.querySelectorAll('[data-testid="player-control-bar"]')).toHaveLength(2);
+  });
+});
+
+describe("French embed prioritization, extension/SAMEORIGIN filtering, and Wikidata fallback", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    siteLanguage.set("en");
+  });
+
+  it("drops French extension walls, deleted French files, and X-Frame-Options SAMEORIGIN embeds", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("extwall.example")) {
+        return new Response(
+          `<html><body>Veuillez télécharger l'extension de lecture pour voir la vidéo ${"x".repeat(160)}</body></html>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("deletedfr.example")) {
+        return new Response(
+          `<html><body>Désolé, ce fichier n'existe plus ou a été supprimé. ${"x".repeat(160)}</body></html>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("playmogo.com")) {
+        return new Response(`<html><body>Blocked embed ${"x".repeat(160)}</body></html>`, {
+          status: 200,
+          headers: { "x-frame-options": "SAMEORIGIN" },
+        });
+      }
+      if (url.includes("sibnet.ru")) {
+        return new Response(
+          `<html><title>Lecteur Sibnet</title><body><video src="https://cdn.example/ep1.mp4"></video>${"x".repeat(160)}</body></html>`,
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      const ranked = await filterAndRankEmbeds([
+        { label: "VF · Extension", url: "https://extwall.example/e/1" },
+        { label: "VF · Supprimé", url: "https://deletedfr.example/e/2" },
+        { label: "VF · Playmogo", url: "https://playmogo.com/e/3" },
+        { label: "VF · Sibnet", url: "https://video.sibnet.ru/shell.php?videoid=42" },
+      ]);
+
+      expect(ranked.map((r) => r.url)).toEqual(["https://video.sibnet.ru/shell.php?videoid=42"]);
+      expect(ranked[0]?.available).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("ranks clean frameable French anime hosts ahead of uqload even when WAF blocks clean probes", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("fetch.php")) {
+        return new Response(
+          `<a href="https://anime-sama.to/catalogue/my-hero-academia"><h3>My Hero Academia</h3></a>`,
+          { status: 200 },
+        );
+      }
+      if (url === "https://anime-sama.to/catalogue/my-hero-academia/") {
+        return new Response(`<div>panneauAnime("Saison 1 VF", "saison1/vf");</div>`, {
+          status: 200,
+        });
+      }
+      if (url === "https://anime-sama.to/catalogue/my-hero-academia/saison1/vf/") {
+        return new Response(`<html><script src="episodes.js"></script></html>`, {
+          status: 200,
+        });
+      }
+      if (url.includes("/saison1/vf/episodes.js")) {
+        return new Response(
+          [
+            `var eps1 = ['https://uqload.vc/embed-mha1.html'];`,
+            `var eps2 = ['https://video.sibnet.ru/shell.php?videoid=9988'];`,
+            `var eps3 = ['https://sendvid.com/embed/mha1send'];`,
+          ].join("\n"),
+          { status: 200 },
+        );
+      }
+      if (url.includes("uqload.vc")) {
+        return new Response(
+          `<html><body><video src="https://cdn.example/uqload-mha.mp4"></video>${"x".repeat(160)}</body></html>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("sibnet.ru") || url.includes("sendvid.com")) {
+        // Simulate server datacenter Cloudflare 403/timeout while browser iframe works fine
+        return new Response("Checking your browser cf-mitigated", {
+          status: 403,
+          headers: { "cf-mitigated": "challenge" },
+        });
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      const embeds = await resolveAnimeSamaEmbeds({
+        titles: ["My Hero Academia"],
+        episode: 1,
+        season: 1,
+        variant: "vf",
+      });
+
+      expect(embeds.length).toBeGreaterThanOrEqual(2);
+      expect(embeds[0]?.url).toBe("https://video.sibnet.ru/shell.php?videoid=9988");
+      expect(embeds.some((e) => e.url.includes("sendvid.com"))).toBe(true);
+      expect(embeds.some((e) => e.url.includes("uqload.vc"))).toBe(true);
+      expect(embeds[embeds.length - 1]?.url).toContain("uqload.vc");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("parses frembed.rest links[] objects, skips vo/SAMEORIGIN, prioritizes verified French hosts, and uses Wikidata TMDB fallback", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("v3-cinemeta.strem.io")) {
+        return new Response(JSON.stringify({ meta: { name: "Taxi" } }), { status: 200 });
+      }
+      if (url.includes("query.wikidata.org/sparql")) {
+        return new Response("Timeout", { status: 504 });
+      }
+      if (url.includes("action=wbsearchentities")) {
+        return new Response(JSON.stringify({ search: [{ id: "Q726242" }] }), { status: 200 });
+      }
+      if (url.includes("action=wbgetentities")) {
+        return new Response(
+          JSON.stringify({
+            entities: {
+              Q726242: {
+                claims: {
+                  P345: [{ mainsnak: { datavalue: { value: "tt0152930" } } }],
+                  P4947: [{ mainsnak: { datavalue: { value: "2330" } } }],
+                },
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("frembed.rest/api/films")) {
+        return new Response(
+          JSON.stringify({
+            tmdb: 2330,
+            links: [
+              { host: "vo-only", lang: "vo", label: "VO", url: "https://vo.example/e/taxi" },
+              { host: "playmogo", lang: "vf", label: "VF", url: "https://playmogo.com/e/taxi" },
+              {
+                host: "sibnet",
+                lang: "vf",
+                label: "VF",
+                url: "https://video.sibnet.ru/shell.php?videoid=2330",
+              },
+              {
+                host: "vidmoly",
+                lang: "vostfr",
+                label: "VOSTFR",
+                url: "https://vidmoly.to/embed-taxi2330.html",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("playmogo.com")) {
+        return new Response(`<html><body>Blocked ${"x".repeat(160)}</body></html>`, {
+          status: 200,
+          headers: { "x-frame-options": "SAMEORIGIN" },
+        });
+      }
+      if (url.includes("video.sibnet.ru")) {
+        return new Response(
+          `<html><title>Sibnet Taxi</title><body><video src="https://cdn.example/taxi-vf.mp4"></video>${"x".repeat(160)}</body></html>`,
+          { status: 200 },
+        );
+      }
+      if (url.includes("vidmoly.to")) {
+        return new Response(
+          `<html><title>Vidmoly Taxi</title><body><script>var player = { file: "https://cdn.example/taxi-vostfr.mp4" };</script>${"x".repeat(160)}</body></html>`,
+          { status: 200 },
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    });
+
+    try {
+      const res = await resolveMediaStream({
+        mediaType: "movie",
+        imdbId: "tt0152930",
+        title: "Taxi",
+        lang: "fr",
+      });
+
+      expect(res.titleUnavailable).toBe(false);
+      expect(res.hasFrenchAudio).toBe(true);
+      expect(res.embedUrl).toBe("https://video.sibnet.ru/shell.php?videoid=2330");
+      expect(res.embedFallbacks?.some((e) => e.url.includes("playmogo.com"))).toBe(false);
+      expect(res.embedFallbacks?.some((e) => e.url.includes("vo.example"))).toBe(false);
+      expect(res.embedFallbacks?.[0]?.url).toBe("https://video.sibnet.ru/shell.php?videoid=2330");
+      expect(res.embedFallbacks?.[0]?.label).toContain("VF");
+      expect(res.embedFallbacks?.some((e) => e.url.includes("vidmoly.to"))).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

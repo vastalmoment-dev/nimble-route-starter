@@ -928,6 +928,7 @@ async function resolveFromLookupId(
 async function resolveTmdbIdFromImdb(
   imdbId: string,
   mediaType: "movie" | "tv",
+  titleHint?: string | null,
 ): Promise<string | null> {
   const key = (process.env["TMDB_API_KEY"] || process.env["VITE_TMDB_API_KEY"])?.trim();
   if (key) {
@@ -963,9 +964,14 @@ async function resolveTmdbIdFromImdb(
         { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3000) },
       );
       if (cmRes.ok) {
-        const cmJson = (await cmRes.json()) as { meta?: { moviedb_id?: number | string | null } };
+        const cmJson = (await cmRes.json()) as {
+          meta?: { moviedb_id?: number | string | null; name?: string | null };
+        };
         if (cmJson.meta?.moviedb_id != null) {
           return String(cmJson.meta.moviedb_id);
+        }
+        if (!titleHint && cmJson.meta?.name) {
+          titleHint = cmJson.meta.name;
         }
       }
     } catch {
@@ -973,8 +979,8 @@ async function resolveTmdbIdFromImdb(
     }
   }
 
+  const prop = mediaType === "movie" ? "wdt:P4947" : "wdt:P4983";
   try {
-    const prop = mediaType === "movie" ? "wdt:P4947" : "wdt:P4983";
     const sparql = `SELECT ?tmdb WHERE { ?item wdt:P345 "${imdbId}"; ${prop} ?tmdb. } LIMIT 1`;
     const wdRes = await fetch(
       `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
@@ -994,7 +1000,50 @@ async function resolveTmdbIdFromImdb(
       if (tmdbVal && /^\d+$/.test(tmdbVal)) return tmdbVal;
     }
   } catch {
-    /* TMDB lookup optional */
+    /* try Wikidata wbsearchentities fallback when SPARQL times out */
+  }
+
+  if (titleHint && titleHint.trim().length >= 2) {
+    try {
+      const claimProp = mediaType === "movie" ? "P4947" : "P4983";
+      for (const wdLang of ["fr", "en"]) {
+        const srRes = await fetch(
+          `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(titleHint.trim())}&language=${wdLang}&limit=5&format=json&origin=*`,
+          { signal: AbortSignal.timeout(2500) },
+        );
+        if (!srRes.ok) continue;
+        const srJson = (await srRes.json()) as { search?: { id?: string }[] };
+        const qids = (srJson.search ?? [])
+          .map((s) => s.id)
+          .filter((x): x is string => Boolean(x && /^Q\d+$/.test(x)));
+        if (!qids.length) continue;
+        const entRes = await fetch(
+          `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${qids.join("|")}&props=claims&format=json&origin=*`,
+          { signal: AbortSignal.timeout(2500) },
+        );
+        if (!entRes.ok) continue;
+        const entJson = (await entRes.json()) as {
+          entities?: Record<
+            string,
+            {
+              claims?: Record<string, { mainsnak?: { datavalue?: { value?: unknown } } }[]>;
+            }
+          >;
+        };
+        for (const qid of qids) {
+          const claims = entJson.entities?.[qid]?.claims;
+          const p345 = String(claims?.["P345"]?.[0]?.mainsnak?.datavalue?.value ?? "").trim();
+          const tmdbClaim = String(
+            claims?.[claimProp]?.[0]?.mainsnak?.datavalue?.value ?? "",
+          ).trim();
+          if (p345 === imdbId && /^\d+$/.test(tmdbClaim)) {
+            return tmdbClaim;
+          }
+        }
+      }
+    } catch {
+      /* TMDB lookup optional */
+    }
   }
   return null;
 }
@@ -1216,15 +1265,41 @@ async function resolveFrembedRestSources(params: {
     const tmdbVal = json["tmdb"];
     const tmdbStr = tmdbVal != null && /^\d{1,10}$/.test(String(tmdbVal)) ? String(tmdbVal) : null;
 
-    const linkEntries: { rel: string; variant: "VF" | "VOSTFR" }[] = [];
+    const linkEntries: { rel: string; variant: "VF" | "VOSTFR"; hostHint?: string }[] = [];
     const seenRel = new Set<string>();
+    const inferLinkVariant = (
+      rawLang: unknown,
+      fallback: "VF" | "VOSTFR",
+    ): "VF" | "VOSTFR" | null => {
+      if (typeof rawLang !== "string") return fallback;
+      const lower = rawLang.trim().toLowerCase();
+      if (!lower) return fallback;
+      if (lower.includes("vostfr")) return "VOSTFR";
+      if (/^(?:vf|vff|vfq|truefrench|french|fr)\b/i.test(lower)) return "VF";
+      if (/^vo$/i.test(lower)) return null;
+      return fallback;
+    };
     const addRel = (raw: unknown, variant: "VF" | "VOSTFR") => {
-      if (typeof raw !== "string") return;
-      const trimmed = raw.trim();
-      if (!trimmed || seenRel.has(trimmed)) return;
-      if (!trimmed.startsWith("/api/stream") && !/^https?:\/\//i.test(trimmed)) return;
-      seenRel.add(trimmed);
-      linkEntries.push({ rel: trimmed, variant });
+      let urlStr: string | null = null;
+      let resolvedVariant: "VF" | "VOSTFR" | null = variant;
+      let hostHint: string | undefined;
+      if (typeof raw === "string") {
+        urlStr = raw.trim();
+      } else if (raw && typeof raw === "object") {
+        const obj = raw as { url?: unknown; lang?: unknown; label?: unknown; host?: unknown };
+        if (typeof obj.url === "string") urlStr = obj.url.trim();
+        resolvedVariant = inferLinkVariant(obj.lang, variant);
+        if (typeof obj.label === "string" && obj.label.trim()) hostHint = obj.label.trim();
+        else if (typeof obj.host === "string" && obj.host.trim()) hostHint = obj.host.trim();
+      }
+      if (!urlStr || !resolvedVariant || seenRel.has(urlStr)) return;
+      if (!urlStr.startsWith("/api/stream") && !/^https?:\/\//i.test(urlStr)) return;
+      seenRel.add(urlStr);
+      linkEntries.push({
+        rel: urlStr,
+        variant: resolvedVariant,
+        ...(hostHint ? { hostHint } : {}),
+      });
     };
 
     for (const k of ["link", "link1", "link2", "link3", "link4", "link5", "link6", "link7"]) {
@@ -1251,14 +1326,43 @@ async function resolveFrembedRestSources(params: {
       return { tmdbId: tmdbStr, embeds: [], directSources: [] };
     }
 
+    const scoreFrenchHostHint = (hint: string): number => {
+      if (
+        /voe|loritrainingstate|teresapoliticallearn|caseyseemavoid|derricknationtop|sibnet|sendvid|vidmoly|vidara|filemoon|streamwish|vidhide|callistanise|minochinos/i.test(
+          hint,
+        )
+      ) {
+        return 30;
+      }
+      if (/netu|frembed/i.test(hint)) return 20;
+      if (/uqload/i.test(hint)) return 10;
+      if (/dood|do0od|playmogo|streamtales/i.test(hint)) return 0;
+      return 15;
+    };
+
+    linkEntries.sort((a, b) => {
+      const vDiff = (a.variant === "VF" ? 0 : 1) - (b.variant === "VF" ? 0 : 1);
+      if (vDiff !== 0) return vDiff;
+      return (
+        scoreFrenchHostHint(`${b.hostHint ?? ""} ${b.rel}`) -
+        scoreFrenchHostHint(`${a.hostHint ?? ""} ${a.rel}`)
+      );
+    });
+
     const numericTmdbForStream =
       tmdbStr ?? (params.tmdbId && /^\d+$/.test(params.tmdbId) ? params.tmdbId : null);
 
     const resolvedEmbedsRaw = await Promise.all(
       linkEntries.slice(0, 12).map(async (entry): Promise<EmbedFallback | null> => {
         if (/^https?:\/\//i.test(entry.rel)) {
+          let directHost = "frembed.rest";
+          try {
+            directHost = new URL(entry.rel).hostname.replace(/^www\./i, "");
+          } catch {
+            /* keep default */
+          }
           return {
-            label: `frembed.rest · ${entry.variant}`,
+            label: `${/\.frembed\.|netu\./i.test(entry.rel) ? "frembed.rest" : directHost} · ${entry.variant}`,
             url: entry.rel,
             available: true,
           };
@@ -1309,12 +1413,24 @@ async function resolveFrembedRestSources(params: {
     );
 
     const seenUrls = new Set<string>();
-    const embeds: EmbedFallback[] = [];
+    const rawEmbeds: EmbedFallback[] = [];
     for (const emb of resolvedEmbedsRaw) {
       if (!emb || seenUrls.has(emb.url)) continue;
       seenUrls.add(emb.url);
-      embeds.push(emb);
+      rawEmbeds.push(emb);
     }
+
+    // Probe resolved Frembed player hosts to drop X-Frame-Options: SAMEORIGIN (playmogo, do0od),
+    // deleted embeds, or unreachable ports before extracting direct streams or presenting embed pills.
+    const probedEmbeds = rawEmbeds.length > 0 ? await filterAndRankEmbeds(rawEmbeds, 10) : [];
+    const embeds = [...probedEmbeds].sort((a, b) => {
+      const availDiff = Number(b.available !== false) - Number(a.available !== false);
+      if (availDiff !== 0) return availDiff;
+      const aVf = a.label.includes("VF") && !a.label.includes("VOSTFR") ? 1 : 0;
+      const bVf = b.label.includes("VF") && !b.label.includes("VOSTFR") ? 1 : 0;
+      if (bVf !== aVf) return bVf - aVf;
+      return scoreFrenchHostHint(b.url) - scoreFrenchHostHint(a.url);
+    });
 
     const vfEmbeds = embeds.filter((e) => e.label.includes("VF") && !e.label.includes("VOSTFR"));
     const vostEmbeds = embeds.filter((e) => e.label.includes("VOSTFR"));
@@ -1323,7 +1439,7 @@ async function resolveFrembedRestSources(params: {
         ? extractDirectStreamsFromEmbeds(vfEmbeds, {
             langLabel: "VF",
             streamLang: "fr",
-            maxCandidates: 4,
+            maxCandidates: 5,
           }).catch(() => [])
         : Promise.resolve([]),
       vostEmbeds.length > 0
@@ -1382,7 +1498,7 @@ export async function resolveMediaStream(
 
   if (!resolvedTmdb && resolvedImdb) {
     const [tmdbFromImdb, frRestEarly] = await Promise.all([
-      resolveTmdbIdFromImdb(resolvedImdb, data.mediaType),
+      resolveTmdbIdFromImdb(resolvedImdb, data.mediaType, lookupTitle),
       frembedRestPromise,
     ]);
     resolvedTmdb = tmdbFromImdb ?? frRestEarly.tmdbId;
@@ -1476,10 +1592,36 @@ export async function resolveMediaStream(
       }
     }
     const langRankedEmbeds = prioritizeEmbedsForLanguage(mergedEmbedList, data.lang);
-    const embedFallbacks = [
-      ...langRankedEmbeds.filter((e) => e.available !== false),
-      ...langRankedEmbeds.filter((e) => e.available === false),
-    ];
+    const cleanedLangEmbeds =
+      data.lang === "fr"
+        ? langRankedEmbeds.filter(
+            (e) => e.available !== false || !/frembed\.(?:com|pics)\//i.test(e.url),
+          )
+        : langRankedEmbeds;
+    const rankFrEmbedItem = (emb: EmbedFallback): number => {
+      if (data.lang !== "fr") return 0;
+      const isAvail = emb.available !== false;
+      const isLegacyWrapper = /frembed\.(?:one|com|pics)\//i.test(emb.url);
+      const isDirectFr =
+        FRENCH_EMBED_HOST_OR_LABEL_RE.test(`${emb.label} ${emb.url}`) && !isLegacyWrapper;
+      const isVf = /\bvf\b/i.test(emb.label) && !/vostfr/i.test(emb.label);
+      const isUqload = /uqload\./i.test(emb.url);
+      if (isAvail && isDirectFr && isVf && !isUqload) return 60;
+      if (isAvail && isDirectFr && isVf && isUqload) return 55;
+      if (isAvail && isDirectFr && !isUqload) return 50;
+      if (isAvail && isDirectFr && isUqload) return 45;
+      if (isAvail && /frembed\.one\//i.test(emb.url)) return 35;
+      if (isAvail && FRENCH_EMBED_HOST_OR_LABEL_RE.test(`${emb.label} ${emb.url}`)) return 30;
+      if (isAvail) return 20;
+      return isDirectFr ? 10 : 0;
+    };
+    const embedFallbacks =
+      data.lang === "fr"
+        ? [...cleanedLangEmbeds].sort((a, b) => rankFrEmbedItem(b) - rankFrEmbedItem(a))
+        : [
+            ...cleanedLangEmbeds.filter((e) => e.available !== false),
+            ...cleanedLangEmbeds.filter((e) => e.available === false),
+          ];
     const embedUrl = embedFallbacks[0]?.url ?? null;
 
     let nativeHit = initialNativeHit;

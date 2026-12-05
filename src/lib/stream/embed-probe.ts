@@ -52,6 +52,14 @@ function looksPermanentlyUnavailableHtml(text: string): boolean {
     lower.includes("cette vidéo n'est plus disponible") ||
     lower.includes("vidéo supprimée") ||
     lower.includes("vidéo indisponible") ||
+    lower.includes("vidéo introuvable") ||
+    lower.includes("video introuvable") ||
+    lower.includes("ce fichier n'existe plus") ||
+    lower.includes("cette ressource n'est plus disponible") ||
+    lower.includes("fichier supprimé") ||
+    lower.includes("fichier supprime") ||
+    lower.includes("télécharger l'extension de lecture") ||
+    lower.includes("telecharger l'extension de lecture") ||
     lower.includes("removed due to a copyright violation") ||
     lower.includes("removed due to copyright") ||
     lower.includes("file was deleted") ||
@@ -60,6 +68,8 @@ function looksPermanentlyUnavailableHtml(text: string): boolean {
     lower.includes("embedding has been disabled") ||
     lower.includes("video has been removed") ||
     lower.includes("this video has been deleted") ||
+    lower.includes("error code: <span>404") ||
+    lower.includes("error code: 404") ||
     lower.includes("error code: <span>410") ||
     lower.includes("error code: 410")
   ) {

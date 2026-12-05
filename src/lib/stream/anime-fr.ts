@@ -313,7 +313,16 @@ async function verifyEmbedCandidates(
   const liveSet = new Set(
     nonDead.filter((c) => c.status === "ok" || c.status === "cf_reachable").map((c) => c.url),
   );
-  // If Cloudflare/datacenter timeouts blocked probing on known streaming hosts, keep them usable in browser iframes.
+  // Keep clean frameable streaming hosts (sibnet, sendvid, vidmoly, voe, vidara, callistanise, ansembed, etc.)
+  // usable when server probes hit datacenter WAF/timeouts — especially ahead of uqload.*, which enforces domain Referer checks in browsers.
+  const hasCleanLiveHost = nonDead.some((c) => liveSet.has(c.url) && !/uqload\./i.test(c.url));
+  if (!hasCleanLiveHost) {
+    for (const c of nonDead) {
+      if (!/uqload\./i.test(c.url) && KNOWN_WORKING_EMBED_HOSTS_RE.test(c.url)) {
+        liveSet.add(c.url);
+      }
+    }
+  }
   if (liveSet.size === 0) {
     for (const c of nonDead) {
       if (KNOWN_WORKING_EMBED_HOSTS_RE.test(c.url)) {
@@ -321,9 +330,13 @@ async function verifyEmbedCandidates(
       }
     }
   }
+  const cleanLive = nonDead.filter((c) => liveSet.has(c.url) && !/uqload\./i.test(c.url));
+  const uqloadLive = nonDead.filter((c) => liveSet.has(c.url) && /uqload\./i.test(c.url));
+  const otherNonDead = nonDead.filter((c) => !liveSet.has(c.url));
   const ordered = [
-    ...nonDead.filter((c) => liveSet.has(c.url)).map((c) => c.url),
-    ...nonDead.filter((c) => !liveSet.has(c.url)).map((c) => c.url),
+    ...cleanLive.map((c) => c.url),
+    ...uqloadLive.map((c) => c.url),
+    ...otherNonDead.map((c) => c.url),
   ];
   return {
     urls: ordered,
@@ -468,11 +481,10 @@ const HOST_PRIORITY_PATTERNS: RegExp[] = [
   /sendvid\.com/i,
   /vidmoly\./i,
   /ok\.ru/i,
-  /uqload\./i,
   /vidara\./i,
   /lplaygo\./i,
   /callistanise\.|minochinos\.|vidhide\./i,
-  /voe\.|loritrainingstate\.|caseyseemavoid\.|teresapoliticallearn\.|megankiddifference\.|derricknationtop\.|jeremyparticipantanything\.|claireguessthousand\.|ashleyhardat\.|arianathankspecial\.|shanelocaldog\.|jamespatterncamera\./i,
+  /voe\.|loritrainingstate\.|caseyseemavoid\.|teresapoliticallearn\.|megankiddifference\.|derricknationtop\.|jeremyparticipantanything\.|claireguessthousand\.|ashleyhardat\.|arianathankspecial\.|shanelocaldog\.|jamespatterncamera\.|christopherneedleave\.|cherylway\./i,
   /filemoon\.|streamwish\.|luluvdo\.|smoothpre\.|movearnpre\.|dingtezuni\.|savefiles\.|hgcloud\./i,
   /vk\.com/i,
   /iframedream\./i,
@@ -480,6 +492,7 @@ const HOST_PRIORITY_PATTERNS: RegExp[] = [
   /oneupload\./i,
   /streamtape\./i,
   /ansembed\.net|voembed\.net|mfw09\.org/i,
+  /uqload\./i,
   /myvi\./i,
 ];
 
@@ -619,10 +632,11 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
       const arrMatch = new RegExp(`var eps${srv}\\s*=\\s*\\[([^\\]]+)\\]`).exec(html);
       if (!arrMatch?.[1]) continue;
       const items = [...arrMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
-      const entry =
+      const entryRaw =
         items[epIdx] ??
         (epIdx >= items.length && hasEpisodeZero ? items[panel.localEpisode - 1] : undefined);
-      if (!entry) continue;
+      if (!entryRaw) continue;
+      const entry = decodeHtmlEntities(entryRaw).trim();
       const lienMatch = /^lien:(\d+)$/.exec(entry);
       if (lienMatch?.[1]) {
         out.push(lienMatch[1]);
@@ -666,7 +680,7 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
   const origin = new URL(hitUrl).origin;
   const resolvedUrls = await Promise.all(
     lienIds.map(async (item) => {
-      if (/^https?:\/\//i.test(item)) return item;
+      if (/^https?:\/\//i.test(item)) return decodeHtmlEntities(item).trim();
       try {
         const lr = await fetch(
           `${origin}/api/lien.php?j=${encodeURIComponent(jeton)}&l=${encodeURIComponent(item)}`,
@@ -681,7 +695,8 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
         );
         if (!lr.ok) return null;
         const json = (await lr.json()) as { u?: string };
-        return json.u && /^https?:\/\//i.test(json.u) ? json.u : null;
+        const cleanU = json.u ? decodeHtmlEntities(json.u).trim() : null;
+        return cleanU && /^https?:\/\//i.test(cleanU) ? cleanU : null;
       } catch {
         return null;
       }
@@ -758,15 +773,13 @@ export async function resolveAnimeSamaEmbeds(params: {
 
       const verified = await verifyEmbedCandidates(sortedCandidates, 8);
       const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
-      if (workingUrls.length > 0) {
-        return workingUrls.map((u, idx) => ({
+      if (workingUrls.length > 0 || verified.urls.length > 0) {
+        const outUrls = verified.urls.length > 0 ? verified.urls : workingUrls;
+        return outUrls.map((u, idx) => ({
           label: `${prefix} · Lecteur ${idx + 1}`,
           url: u,
-          available: true,
+          available: verified.workingSet.has(u),
         }));
-      }
-      if (verified.urls.length > 0) {
-        fallbackUrls = verified.urls;
       }
     }
 
@@ -968,7 +981,7 @@ export async function resolveVostfreeEmbeds(params: {
       const contentVal = contentMap.get(pm[1]!);
       if (!contentVal) continue;
       const built = buildVostfreePlayerUrl(pm[2]!, contentVal);
-      if (built) rawUrls.push(built);
+      if (built) rawUrls.push(decodeHtmlEntities(built).trim());
     }
 
     const uniqueUrls = [...new Set(rawUrls)].sort((a, b) => scoreEmbedHost(b) - scoreEmbedHost(a));
@@ -976,12 +989,7 @@ export async function resolveVostfreeEmbeds(params: {
 
     const verified = await verifyEmbedCandidates(uniqueUrls, 8);
     const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
-    const finalUrls =
-      workingUrls.length > 0
-        ? workingUrls
-        : verified.urls.length > 0
-          ? verified.urls.slice(0, 4)
-          : uniqueUrls.slice(0, 4);
+    const finalUrls = verified.urls.length > 0 ? verified.urls : uniqueUrls.slice(0, 4);
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
 
     return finalUrls.map((u, idx) => ({
@@ -1150,7 +1158,7 @@ export async function resolveVoiranimeEmbeds(params: {
         for (const iframeHtml of Object.values(tcsObj)) {
           if (typeof iframeHtml !== "string") continue;
           const srcM = /(?:src|data-src)=["']([^"']+)["']/i.exec(iframeHtml);
-          const candidate = srcM?.[1]?.trim();
+          const candidate = srcM?.[1] ? decodeHtmlEntities(srcM[1]).trim() : undefined;
           if (
             candidate &&
             /^https?:\/\//i.test(candidate) &&
@@ -1162,14 +1170,14 @@ export async function resolveVoiranimeEmbeds(params: {
       } catch {
         for (const m of tcsMatch[1].replace(/\\\//g, "/").matchAll(/https?:\/\/[^"'\\\s<>]+/gi)) {
           if (KNOWN_WORKING_EMBED_HOSTS_RE.test(m[0]) || /myvi\./i.test(m[0])) {
-            foundUrls.push(m[0]);
+            foundUrls.push(decodeHtmlEntities(m[0]).trim());
           }
         }
       }
     }
 
     for (const m of epHtml.matchAll(/(?:src|data-src)=["'](https?:\/\/[^"'<>]+)["']/gi)) {
-      const candidate = m[1]!.trim();
+      const candidate = decodeHtmlEntities(m[1]!).trim();
       if (KNOWN_WORKING_EMBED_HOSTS_RE.test(candidate) || /myvi\./i.test(candidate)) {
         foundUrls.push(candidate);
       }
@@ -1182,12 +1190,7 @@ export async function resolveVoiranimeEmbeds(params: {
 
     const verified = await verifyEmbedCandidates(uniqueUrls, 6);
     const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
-    const finalUrls =
-      workingUrls.length > 0
-        ? workingUrls
-        : verified.urls.length > 0
-          ? verified.urls.slice(0, 4)
-          : uniqueUrls.slice(0, 4);
+    const finalUrls = verified.urls.length > 0 ? verified.urls : uniqueUrls.slice(0, 4);
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
 
     return finalUrls.map((u, idx) => ({
@@ -1327,7 +1330,7 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
         if (!lineMatch) continue;
         if (Number(lineMatch[1]) === params.episode) {
           for (const raw of lineMatch[2]!.split(/[,\s]+/)) {
-            const u = raw.trim();
+            const u = decodeHtmlEntities(raw).trim();
             if (/^https?:\/\//i.test(u)) foundUrls.push(u);
           }
           break;
@@ -1337,7 +1340,7 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
 
     if (foundUrls.length === 0) {
       for (const m of html.matchAll(/(?:src|data-src)=["'](https?:\/\/[^"'<>]+)["']/gi)) {
-        const u = m[1]!.trim();
+        const u = decodeHtmlEntities(m[1]!).trim();
         if (KNOWN_WORKING_EMBED_HOSTS_RE.test(u)) {
           foundUrls.push(u);
         }
@@ -1351,12 +1354,7 @@ export async function resolveFrenchAnimeSiteEmbeds(params: {
 
     const verified = await verifyEmbedCandidates(uniqueUrls, 6);
     const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
-    const finalUrls =
-      workingUrls.length > 0
-        ? workingUrls
-        : verified.urls.length > 0
-          ? verified.urls.slice(0, 4)
-          : uniqueUrls.slice(0, 4);
+    const finalUrls = verified.urls.length > 0 ? verified.urls : uniqueUrls.slice(0, 4);
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
 
     return finalUrls.map((u, idx) => ({
@@ -1485,7 +1483,7 @@ export async function resolveNekoSamaFrEmbeds(params: {
       epList.find((e) => Number(e.num) === params.episode) ??
       (params.isMovie && params.episode === 1 && epList.length === 1 ? epList[0] : undefined);
     const rawUrls = (epEntry?.players ?? [])
-      .map((p) => p.src?.trim() ?? "")
+      .map((p) => (p.src ? decodeHtmlEntities(p.src).trim() : ""))
       .filter((u) => /^https?:\/\//i.test(u));
 
     const uniqueUrls = [...new Set(rawUrls)].sort((a, b) => scoreEmbedHost(b) - scoreEmbedHost(a));
@@ -1493,12 +1491,7 @@ export async function resolveNekoSamaFrEmbeds(params: {
 
     const verified = await verifyEmbedCandidates(uniqueUrls, 6);
     const workingUrls = verified.urls.filter((u) => verified.workingSet.has(u));
-    const finalUrls =
-      workingUrls.length > 0
-        ? workingUrls
-        : verified.urls.length > 0
-          ? verified.urls.slice(0, 4)
-          : uniqueUrls.slice(0, 4);
+    const finalUrls = verified.urls.length > 0 ? verified.urls : uniqueUrls.slice(0, 4);
     const prefix = params.variant === "vf" ? "VF" : "VOSTFR";
 
     return finalUrls.map((u, idx) => ({
@@ -2310,20 +2303,24 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
 
         if (matches.length === 0) {
           const nestedIframe = /<iframe[^>]+src=["']([^"']+)["']/i.exec(body)?.[1];
-          const jsRedirect = /(?:window\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']/i.exec(
-            body,
-          )?.[1];
+          const jsRedirect =
+            /(?:window\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']|(?:window\.)?location\.replace\(\s*["']([^"']+)["']\s*\)/i.exec(
+              body,
+            );
+          const jsRedirectUrl = jsRedirect?.[1] ?? jsRedirect?.[2];
           const followCandidate = /ansembed\.net|iframedream\.|voembed\.net/i.test(activeFetchUrl)
             ? nestedIframe
-            : jsRedirect && /^https?:\/\//i.test(jsRedirect)
-              ? jsRedirect
+            : jsRedirectUrl && /^https?:\/\//i.test(jsRedirectUrl)
+              ? jsRedirectUrl
               : undefined;
           const nestedUrl = normalizeCandidateMediaUrl(followCandidate, activeOrigin);
           if (nestedUrl && nestedUrl !== activeFetchUrl) {
+            const nestedOrigin = new URL(nestedUrl).origin;
+            const nestedReferer = resolveRefererForUrl(nestedUrl, nestedOrigin);
             const nestedRes = await fetch(nestedUrl, {
               headers: {
                 "User-Agent": BROWSER_UA,
-                Referer: activeFetchUrl,
+                ...(nestedReferer ? { Referer: nestedReferer } : { Referer: `${activeOrigin}/` }),
                 Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
               },
               redirect: "follow",
