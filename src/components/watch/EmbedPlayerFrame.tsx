@@ -9,7 +9,7 @@ export function EmbedPlayerFrame({
   title,
   onLoad,
   onError,
-  referrerPolicy = "origin",
+  referrerPolicy = "no-referrer",
   persistScope,
   className,
 }: {
@@ -42,7 +42,7 @@ export function EmbedPlayerFrame({
       )}
     >
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-1.5 backdrop-blur-md">
-        <span className="min-w-0 truncate text-[11px] font-medium text-muted-foreground">
+        <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-muted-foreground">
           {title}
         </span>
         <div className="flex shrink-0 items-center gap-1.5">
@@ -54,7 +54,7 @@ export function EmbedPlayerFrame({
             aria-pressed={isLandscape}
             title={isLandscape ? t("player.exitLandscape") : t("player.rotateLandscape")}
             className={cn(
-              "inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold shadow-sm transition sm:min-h-[32px]",
+              "inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-xs font-semibold shadow-sm transition sm:min-h-[32px] sm:px-2.5",
               isLandscape
                 ? "border-cerulean bg-cerulean/20 text-foreground"
                 : "border-foreground/20 bg-surface/90 text-foreground hover:border-cerulean hover:bg-scrim",
@@ -66,14 +66,16 @@ export function EmbedPlayerFrame({
                 isLandscape && "-rotate-90 text-cerulean",
               )}
             />
-            <span>{isLandscape ? t("player.portraitShort") : t("player.landscapeShort")}</span>
+            <span className="hidden sm:inline">
+              {isLandscape ? t("player.portraitShort") : t("player.landscapeShort")}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => void toggleFullscreen()}
             aria-label={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
             title={fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}
-            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-foreground/20 bg-surface/90 px-3 py-1 text-xs font-semibold text-foreground shadow-sm transition hover:border-cerulean hover:bg-scrim sm:min-h-[32px]"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-full border border-foreground/20 bg-surface/90 px-2.5 py-1 text-[11px] font-semibold text-foreground shadow-sm transition hover:border-cerulean hover:bg-scrim sm:min-h-[32px] sm:px-3 sm:text-xs"
           >
             {fullscreen ? <Minimize className="size-3.5" /> : <Maximize className="size-3.5" />}
             <span>{fullscreen ? t("player.exitFullScreen") : t("watch.expandLandscape")}</span>

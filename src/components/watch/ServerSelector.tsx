@@ -95,10 +95,10 @@ export function AnimeControlBar({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 lg:justify-end">
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:flex-initial">
           <label
             htmlFor="anime-server-select"
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-muted-foreground"
+            className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-muted-foreground"
           >
             <Server className="size-3.5 text-cerulean" aria-hidden="true" />
             <span>{t("watch.serverLabel")}</span>
@@ -108,7 +108,7 @@ export function AnimeControlBar({
             data-testid="server-select"
             value={effectiveAutoServer ? "auto" : (activeServer?.id ?? "auto")}
             onChange={(e) => onSelectServer(e.target.value)}
-            className="min-h-[40px] max-w-[230px] rounded-lg border border-foreground/15 bg-scrim px-3 py-1.5 text-xs font-semibold text-foreground outline-none transition hover:border-cerulean/50 focus:border-cerulean sm:min-h-[36px] sm:max-w-[280px]"
+            className="min-h-[40px] min-w-0 flex-1 max-w-full rounded-lg border border-foreground/15 bg-scrim px-3 py-1.5 text-xs font-semibold text-foreground outline-none transition hover:border-cerulean/50 focus:border-cerulean sm:min-h-[36px] sm:flex-initial sm:max-w-[280px]"
           >
             <option value="auto">
               {t("watch.serverAuto")}
@@ -126,7 +126,7 @@ export function AnimeControlBar({
           </select>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="watch-download-subs-toggle"
@@ -462,7 +462,7 @@ export function MediaControlBar({
           })}
         </div>
 
-        <div className="flex shrink-0 items-center justify-end gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
             data-testid="watch-download-subs-toggle"

@@ -271,7 +271,7 @@ export function PlayerUpNextOverlay({
   return (
     <div
       onClick={(e) => e.stopPropagation()}
-      className="absolute bottom-14 right-3 z-20 w-56 rounded-xl border border-foreground/15 bg-popover/95 p-3 shadow-card backdrop-blur-xl sm:bottom-20 sm:right-5 sm:w-64 sm:p-3.5 [@media(max-height:500px)]:bottom-14 [@media(max-height:500px)]:right-3 [@media(max-height:500px)]:w-56 [@media(max-height:500px)]:p-2.5"
+      className="absolute bottom-[4.5rem] right-2.5 z-20 w-56 max-w-[calc(100%-1.25rem)] rounded-xl border border-foreground/15 bg-popover/95 p-2.5 shadow-card backdrop-blur-xl sm:bottom-20 sm:right-5 sm:w-64 sm:p-3.5 [@media(max-height:500px)]:bottom-14 [@media(max-height:500px)]:right-3 [@media(max-height:500px)]:w-56 [@media(max-height:500px)]:p-2.5"
     >
       <p className="text-[11px] font-bold uppercase tracking-wider text-cerulean">
         {upNextIn !== null ? `${t("player.upNextIn")} ${upNextIn}s` : t("player.episodeFinished")}

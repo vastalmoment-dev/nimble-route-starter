@@ -1,5 +1,6 @@
 import { Captions, Check, Download, FileVideo, Loader2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
 import { isAnimeItem } from "@/lib/catalog/anime-bridge";
 import type { MediaItem } from "@/lib/catalog/types";
@@ -114,7 +115,13 @@ export function DownloadButton({
   const jobs = useDownloads();
   const offlineEntries = useOfflineLibrary();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuCoords, setMenuCoords] = useState<{ top: number; left: number }>({
+    top: 8,
+    left: 8,
+  });
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const trackAudio: AudioOption = audio ?? "sub";
   const includeSubs = Boolean(includeSubtitles);
@@ -170,23 +177,56 @@ export function DownloadButton({
       streamAvailable !== true &&
       !hasDirectMediaStreamUrl(preferredStream));
 
+  const updateMenuPosition = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const anchor = buttonRef.current ?? wrapperRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const menuWidth = Math.min(256, Math.max(200, vw - 16));
+    const estHeight = menuRef.current?.offsetHeight || 190;
+    const preferRight = compact || rect.left + menuWidth > vw - 8;
+    const rawLeft = preferRight ? rect.right - menuWidth : rect.left;
+    const left = Math.max(8, Math.min(rawLeft, Math.max(8, vw - menuWidth - 8)));
+    const placeAbove = rect.bottom + 8 + estHeight > vh - 8 && rect.top > estHeight + 16;
+    const rawTop = placeAbove ? rect.top - estHeight - 8 : rect.bottom + 8;
+    const top = Math.max(8, Math.min(rawTop, Math.max(8, vh - estHeight - 8)));
+    setMenuCoords({ top, left });
+  }, [compact]);
+
+  useLayoutEffect(() => {
+    if (!menuOpen) return;
+    updateMenuPosition();
+  }, [menuOpen, updateMenuPosition]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const handlePointerDown = (event: PointerEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(event.target as Node)) {
-        setMenuOpen(false);
+      const target = event.target as Node | null;
+      if (
+        (wrapperRef.current && target && wrapperRef.current.contains(target)) ||
+        (menuRef.current && target && menuRef.current.contains(target))
+      ) {
+        return;
       }
+      setMenuOpen(false);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setMenuOpen(false);
     };
+    const handleReposition = () => updateMenuPosition();
     document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("scroll", handleReposition, true);
+    window.addEventListener("resize", handleReposition);
     return () => {
       document.removeEventListener("pointerdown", handlePointerDown);
       document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener("scroll", handleReposition, true);
+      window.removeEventListener("resize", handleReposition);
     };
-  }, [menuOpen]);
+  }, [menuOpen, updateMenuPosition]);
 
   const audioShort =
     lang === "fr" ? (trackAudio === "dub" ? "VF" : "VOSTFR") : trackAudio.toUpperCase();
@@ -239,9 +279,61 @@ export function DownloadButton({
     });
   };
 
+  const menuNode = menuOpen && (
+    <div
+      ref={menuRef}
+      role="menu"
+      data-testid="download-options-menu"
+      aria-label={t("download.chooseOption")}
+      onClick={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+      style={{ top: menuCoords.top, left: menuCoords.left }}
+      className="fixed z-[120] w-64 max-w-[calc(100vw-1rem)] rounded-xl border border-foreground/15 bg-popover/95 p-1.5 text-popover-foreground shadow-card backdrop-blur-xl"
+    >
+      <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+        {t("download.chooseOption")}
+      </p>
+      <button
+        type="button"
+        role="menuitem"
+        data-testid="download-option-sub-subs"
+        onClick={() => startDownload("sub-subs")}
+        className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-cerulean/15 focus-visible:bg-cerulean/15 focus-visible:outline-none"
+      >
+        <Captions className="mt-0.5 size-4 shrink-0 text-cerulean" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-xs font-semibold text-foreground">
+            {isAnime ? t("download.optionSubSubs") : t("download.optionMediaSubs")}
+          </span>
+          <span className="block text-[11px] text-muted-foreground">
+            {isAnime ? t("download.optionSubSubsDesc") : t("download.optionMediaSubsDesc")}
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        data-testid="download-option-standard"
+        onClick={() => startDownload("standard")}
+        className="mt-0.5 flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
+      >
+        <FileVideo className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+        <span className="min-w-0 flex-1">
+          <span className="block text-xs font-semibold text-foreground">
+            {trackAudio === "dub" ? t("download.optionStandardDub") : t("download.optionStandard")}
+          </span>
+          <span className="block text-[11px] text-muted-foreground">
+            {t("download.optionStandardDesc")}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+
   return (
     <div ref={wrapperRef} className="relative inline-flex" onClick={(e) => e.stopPropagation()}>
       <Button
+        ref={buttonRef}
         type="button"
         variant={variant}
         size={compact ? "round" : "xl"}
@@ -275,57 +367,8 @@ export function DownloadButton({
         {!compact && <span>{label}</span>}
       </Button>
 
-      {menuOpen && (
-        <div
-          role="menu"
-          data-testid="download-options-menu"
-          aria-label={t("download.chooseOption")}
-          className={cn(
-            "absolute top-full z-50 mt-2 w-64 rounded-xl border border-foreground/15 bg-popover/95 p-1.5 text-popover-foreground shadow-card backdrop-blur-xl",
-            compact ? "right-0" : "left-0",
-          )}
-        >
-          <p className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            {t("download.chooseOption")}
-          </p>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="download-option-sub-subs"
-            onClick={() => startDownload("sub-subs")}
-            className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-cerulean/15 focus-visible:bg-cerulean/15 focus-visible:outline-none"
-          >
-            <Captions className="mt-0.5 size-4 shrink-0 text-cerulean" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-semibold text-foreground">
-                {isAnime ? t("download.optionSubSubs") : t("download.optionMediaSubs")}
-              </span>
-              <span className="block text-[11px] text-muted-foreground">
-                {isAnime ? t("download.optionSubSubsDesc") : t("download.optionMediaSubsDesc")}
-              </span>
-            </span>
-          </button>
-          <button
-            type="button"
-            role="menuitem"
-            data-testid="download-option-standard"
-            onClick={() => startDownload("standard")}
-            className="mt-0.5 flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-accent focus-visible:bg-accent focus-visible:outline-none"
-          >
-            <FileVideo className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-            <span className="min-w-0 flex-1">
-              <span className="block text-xs font-semibold text-foreground">
-                {trackAudio === "dub"
-                  ? t("download.optionStandardDub")
-                  : t("download.optionStandard")}
-              </span>
-              <span className="block text-[11px] text-muted-foreground">
-                {t("download.optionStandardDesc")}
-              </span>
-            </span>
-          </button>
-        </div>
-      )}
+      {menuNode &&
+        (typeof document !== "undefined" ? createPortal(menuNode, document.body) : menuNode)}
     </div>
   );
 }

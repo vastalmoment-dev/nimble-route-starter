@@ -262,7 +262,7 @@ export function PlayerControls({
               style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as CSSProperties}
             />
           </div>
-          <span className="ml-0.5 text-[11px] tabular-nums text-foreground/85 sm:ml-1 sm:text-sm">
+          <span className="ml-0.5 shrink-0 whitespace-nowrap text-[11px] tabular-nums text-foreground/85 sm:ml-1 sm:text-sm">
             {formatTime(current)}{" "}
             <span className="text-muted-foreground">/ {formatTime(duration)}</span>
           </span>
@@ -388,7 +388,7 @@ export function PlayerControls({
             <Smartphone
               className={cn("transition-transform", isLandscape && "-rotate-90 text-cerulean")}
             />
-            <span className="whitespace-nowrap text-[11px] font-semibold leading-none sm:text-xs">
+            <span className="hidden whitespace-nowrap text-[11px] font-semibold leading-none sm:inline sm:text-xs">
               {isLandscape ? t("player.portraitShort") : t("player.landscapeShort")}
             </span>
           </CtrlButton>

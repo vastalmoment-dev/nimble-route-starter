@@ -1018,7 +1018,7 @@ export async function resolveVoiranimeEmbeds(params: {
               Referer: `${origin}/`,
               Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             },
-            signal: AbortSignal.timeout(2500),
+            signal: AbortSignal.timeout(4000),
           });
           if (!res.ok) return [];
           const html = await res.text();
@@ -1082,7 +1082,7 @@ export async function resolveVoiranimeEmbeds(params: {
     const topOrigin = new URL(top.url).origin;
     const animeRes = await fetch(top.url, {
       headers: { "User-Agent": BROWSER_UA, Referer: `${topOrigin}/` },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(4000),
     });
     if (!animeRes.ok) return [];
     const animeHtml = await animeRes.text();
@@ -1126,7 +1126,7 @@ export async function resolveVoiranimeEmbeds(params: {
 
     const epRes = await fetch(epTarget.url, {
       headers: { "User-Agent": BROWSER_UA, Referer: top.url },
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(4000),
     });
     if (!epRes.ok) return [];
     const epHtml = await epRes.text();
@@ -1866,17 +1866,17 @@ export function isDecoyOrSampleMediaUrl(url: string): boolean {
 
 async function verifyDirectMediaUrl(
   rawUrl: string,
-  referer: string,
-  origin: string,
+  referer?: string,
+  origin?: string,
 ): Promise<{ ok: boolean; isMp4: boolean }> {
   if (isDecoyOrSampleMediaUrl(rawUrl)) return { ok: false, isMp4: /\.mp4(\?|$)/i.test(rawUrl) };
   const isMp4 = /\.mp4(\?|$)/i.test(rawUrl);
   const headers: Record<string, string> = {
     "User-Agent": BROWSER_UA,
-    Referer: referer,
-    Origin: origin,
     Accept: "*/*",
   };
+  if (referer) headers["Referer"] = referer;
+  if (origin) headers["Origin"] = origin;
   try {
     let check = await fetch(rawUrl, {
       method: isMp4 ? "HEAD" : "GET",
@@ -1896,6 +1896,19 @@ async function verifyDirectMediaUrl(
     if (!isMp4) {
       const manifest = await check.text();
       if (!manifest.includes("#EXTM3U")) return { ok: false, isMp4 };
+      // Reject short promo/demo media playlists (<35s total duration when segments are listed directly).
+      if (!/#EXT-X-STREAM-INF/i.test(manifest)) {
+        const extInfMatches = [...manifest.matchAll(/#EXTINF:\s*([\d.]+)/gi)];
+        if (extInfMatches.length > 0) {
+          const totalDuration = extInfMatches.reduce(
+            (sum, m) => sum + (Number.parseFloat(m[1] ?? "0") || 0),
+            0,
+          );
+          if (totalDuration > 0 && totalDuration < 35) {
+            return { ok: false, isMp4 };
+          }
+        }
+      }
     } else {
       void check.body?.cancel().catch(() => {});
       const ct = (check.headers.get("content-type") ?? "").toLowerCase();
@@ -2212,13 +2225,20 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
         }
 
         const resolveRefererForUrl = (targetUrl: string, fallbackOrigin: string): string =>
-          /sibnet\.ru/i.test(targetUrl)
-            ? "https://video.sibnet.ru/"
-            : /sendvid\.com/i.test(targetUrl)
-              ? "https://sendvid.com/"
-              : /mp4upload\.com/i.test(targetUrl)
-                ? "https://www.mp4upload.com/"
-                : `${fallbackOrigin}/`;
+          /uqload\./i.test(targetUrl)
+            ? ""
+            : /sibnet\.ru/i.test(targetUrl)
+              ? "https://video.sibnet.ru/"
+              : /sendvid\.com/i.test(targetUrl)
+                ? "https://sendvid.com/"
+                : /mp4upload\.com/i.test(targetUrl)
+                  ? "https://www.mp4upload.com/"
+                  : `${fallbackOrigin}/`;
+
+        const isRestrictedOrDeletedHtml = (html: string): boolean =>
+          /restricted for this domain|video embed restricted|embed restricted|domaine non autoris|file was deleted|file is no longer available|expired or has been deleted/i.test(
+            html.slice(0, 12000),
+          );
 
         let fetchUrl = emb.url.replace(/vidmoly\.(?:to|org)/gi, "vidmoly.net");
         let origin = new URL(fetchUrl).origin;
@@ -2227,13 +2247,28 @@ export async function extractDirectStreamsAndSubsFromEmbeds(
         let res = await fetch(fetchUrl, {
           headers: {
             "User-Agent": BROWSER_UA,
-            Referer: referer,
+            ...(referer ? { Referer: referer } : {}),
             Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
           },
           redirect: "follow",
           signal: AbortSignal.timeout(3500),
         });
         let body = res.ok ? await res.text() : "";
+
+        if (isRestrictedOrDeletedHtml(body)) {
+          if (referer) {
+            res = await fetch(fetchUrl, {
+              headers: {
+                "User-Agent": BROWSER_UA,
+                Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+              },
+              redirect: "follow",
+              signal: AbortSignal.timeout(3500),
+            });
+            body = res.ok ? await res.text() : "";
+          }
+          if (isRestrictedOrDeletedHtml(body)) return;
+        }
 
         // VOE primary domains (e.g. voe.sx) often serve DDoS-Guard 403s to servers;
         // replay the same /e/<id> path against a clean VOE mirror when challenged.

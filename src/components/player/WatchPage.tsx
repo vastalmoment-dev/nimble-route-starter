@@ -732,7 +732,10 @@ export function WatchPage({
     if (
       lang === "fr" &&
       !mediaStream.data.hasFrenchAudio &&
-      (mediaStream.data.embedFallbacks?.some((fb) => fb.label.includes("VF")) ?? false)
+      (mediaStream.data.embedFallbacks?.some(
+        (fb) => fb.available !== false && fb.label.includes("VF"),
+      ) ??
+        false)
     ) {
       setPlayerMode("embed");
     } else if (mediaStream.data.ok && mediaStream.data.streamUrl) {
@@ -1551,7 +1554,7 @@ export function WatchPage({
     return (
       <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-2 backdrop-blur-md sm:gap-3 sm:px-5 sm:py-3">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <Button
               variant="glass"
               size="round"
@@ -1568,7 +1571,7 @@ export function WatchPage({
               <p className="truncate text-xs text-muted-foreground">{subtitleLabel}</p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             <LanguageToggle compact />
             <div className="flex shrink-0 items-center gap-1">
               <Button
@@ -2238,7 +2241,7 @@ export function WatchPage({
     return (
       <div className="fixed inset-0 z-50 flex flex-col overflow-y-auto overflow-x-hidden bg-scrim">
         <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-foreground/10 bg-scrim/95 px-2.5 py-2 backdrop-blur-md sm:gap-3 sm:px-5 sm:py-3 [@media(max-height:500px)]:py-1.5">
-          <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3">
             <Button
               variant="glass"
               size="round"
@@ -2255,7 +2258,7 @@ export function WatchPage({
               <p className="truncate text-xs text-muted-foreground">{mediaSubtitleLabel}</p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5 sm:gap-2">
             <LanguageToggle compact />
             {!isMovie && (
               <>
@@ -2572,7 +2575,7 @@ export function WatchPage({
                 title={title}
                 persistScope="watch"
                 className="h-full w-full flex-1 self-stretch border-0 rounded-none"
-                referrerPolicy="strict-origin-when-cross-origin"
+                referrerPolicy="no-referrer"
               />
             </>
           ) : (

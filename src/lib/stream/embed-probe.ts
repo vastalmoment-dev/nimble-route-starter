@@ -41,6 +41,12 @@ function looksPermanentlyUnavailableHtml(text: string): boolean {
   if (
     lower.includes("video is restricted") ||
     lower.includes("this video is restricted") ||
+    lower.includes("restricted for this domain") ||
+    lower.includes("video embed restricted") ||
+    lower.includes("embed restricted") ||
+    lower.includes("domaine non autoris") ||
+    lower.includes("file is no longer available") ||
+    lower.includes("expired or has been deleted") ||
     lower.includes("cette vidéo a été supprimée") ||
     lower.includes("cette video a ete supprimee") ||
     lower.includes("cette vidéo n'est plus disponible") ||
@@ -56,6 +62,17 @@ function looksPermanentlyUnavailableHtml(text: string): boolean {
     lower.includes("this video has been deleted") ||
     lower.includes("error code: <span>410") ||
     lower.includes("error code: 410")
+  ) {
+    return true;
+  }
+  // Frembed legacy domains (frembed.one / frembed.com / frembed.pics) serve HTTP 200 migration notices pointing to frembed.rest.
+  if (
+    lower.includes("frembed.rest") &&
+    (lower.includes("changé d'adresse") ||
+      lower.includes("change d'adresse") ||
+      lower.includes("nouvelle adresse") ||
+      lower.includes("new domain") ||
+      lower.includes("moved to"))
   ) {
     return true;
   }
@@ -78,6 +95,9 @@ function looksLikeUnavailableHtml(text: string): boolean {
 function getProbeReferer(rawUrl: string): string | undefined {
   try {
     const parsed = new URL(rawUrl);
+    if (/uqload\./i.test(parsed.hostname)) {
+      return undefined;
+    }
     if (/(^|\.)megaplay\.buzz$/i.test(parsed.hostname)) {
       return "https://anilast.xyz/";
     }

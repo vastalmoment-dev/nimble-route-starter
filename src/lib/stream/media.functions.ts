@@ -1227,7 +1227,7 @@ async function resolveFrembedRestSources(params: {
       linkEntries.push({ rel: trimmed, variant });
     };
 
-    for (const k of ["link1", "link2", "link3", "link4", "link5", "link6", "link7"]) {
+    for (const k of ["link", "link1", "link2", "link3", "link4", "link5", "link6", "link7"]) {
       addRel(json[k], "VF");
     }
     const extraLinks = json["links"];
@@ -1235,6 +1235,7 @@ async function resolveFrembedRestSources(params: {
       for (const l of extraLinks) addRel(l, "VF");
     }
     for (const k of [
+      "link_vostfr",
       "link1vostfr",
       "link2vostfr",
       "link3vostfr",
@@ -1250,8 +1251,11 @@ async function resolveFrembedRestSources(params: {
       return { tmdbId: tmdbStr, embeds: [], directSources: [] };
     }
 
+    const numericTmdbForStream =
+      tmdbStr ?? (params.tmdbId && /^\d+$/.test(params.tmdbId) ? params.tmdbId : null);
+
     const resolvedEmbedsRaw = await Promise.all(
-      linkEntries.slice(0, 6).map(async (entry): Promise<EmbedFallback | null> => {
+      linkEntries.slice(0, 12).map(async (entry): Promise<EmbedFallback | null> => {
         if (/^https?:\/\//i.test(entry.rel)) {
           return {
             label: `frembed.rest · ${entry.variant}`,
@@ -1260,18 +1264,27 @@ async function resolveFrembedRestSources(params: {
           };
         }
         try {
-          const streamRedirectUrl = `${FREMBED_REST_ORIGIN}${entry.rel}`;
+          const normalizedRel = numericTmdbForStream
+            ? entry.rel.replace(/([?&]tmdb=)tt\d+/i, `$1${numericTmdbForStream}`)
+            : entry.rel;
+          const streamRedirectUrl = `${FREMBED_REST_ORIGIN}${normalizedRel}`;
           const r = await fetch(streamRedirectUrl, {
             method: "GET",
             redirect: "manual",
             headers: {
               "User-Agent": STREAM_HEADERS["User-Agent"],
-              Referer: tmdbStr ? `${FREMBED_REST_ORIGIN}/${endpoint}?id=${tmdbStr}` : pageReferer,
+              Referer: numericTmdbForStream
+                ? `${FREMBED_REST_ORIGIN}/${endpoint}?id=${numericTmdbForStream}`
+                : pageReferer,
             },
-            signal: AbortSignal.timeout(2500),
+            signal: AbortSignal.timeout(2800),
           });
           const loc = r.headers.get("location");
-          if (loc && /^https?:\/\//i.test(loc) && !/\.frembed\.|netu\./i.test(loc)) {
+          if (!loc || !/^https?:\/\//i.test(loc)) return null;
+          if (/\/player\/frvod\.php\/?$/i.test(loc) || /[?&]url=(?:&|$)/i.test(loc)) {
+            return null;
+          }
+          if (!/\.frembed\.|netu\./i.test(loc)) {
             let host = "frembed.rest";
             try {
               host = new URL(loc).hostname.replace(/^www\./i, "");
@@ -1284,14 +1297,11 @@ async function resolveFrembedRestSources(params: {
               available: true,
             };
           }
-          if (loc && /^https?:\/\//i.test(loc)) {
-            return {
-              label: `frembed.rest · ${entry.variant}`,
-              url: loc,
-              available: true,
-            };
-          }
-          return null;
+          return {
+            label: `frembed.rest · ${entry.variant}`,
+            url: loc,
+            available: true,
+          };
         } catch {
           return null;
         }
@@ -1359,7 +1369,7 @@ export async function resolveMediaStream(
   }
 
   let resolvedTmdb = data.tmdbId ?? null;
-  const frembedRestPromise: Promise<FrembedRestResolution> =
+  let frembedRestPromise: Promise<FrembedRestResolution> =
     data.lang === "fr" && (resolvedTmdb || resolvedImdb)
       ? resolveFrembedRestSources({
           mediaType: data.mediaType,
@@ -1376,6 +1386,20 @@ export async function resolveMediaStream(
       frembedRestPromise,
     ]);
     resolvedTmdb = tmdbFromImdb ?? frRestEarly.tmdbId;
+    if (
+      data.lang === "fr" &&
+      tmdbFromImdb &&
+      frRestEarly.embeds.length === 0 &&
+      frRestEarly.directSources.length === 0
+    ) {
+      frembedRestPromise = resolveFrembedRestSources({
+        mediaType: data.mediaType,
+        imdbId: resolvedImdb,
+        tmdbId: tmdbFromImdb,
+        season: data.season,
+        episode: data.episode,
+      });
+    }
   }
 
   const rawEmbedFallbacks = prioritizeEmbedsForLanguage(
@@ -1525,7 +1549,9 @@ export async function resolveMediaStream(
       subtitles: [],
       embedUrl: hasReachableEmbed ? embedUrl : null,
       embedFallbacks: hasReachableEmbed ? embedFallbacks : [],
-      hasFrenchAudio: data.lang === "fr" && embedFallbacks.some((e) => e.label.includes("VF")),
+      hasFrenchAudio:
+        data.lang === "fr" &&
+        embedFallbacks.some((e) => e.available !== false && e.label.includes("VF")),
       titleUnavailable: !hasReachableEmbed,
       error: hasReachableEmbed
         ? "Using alternate player for this title."

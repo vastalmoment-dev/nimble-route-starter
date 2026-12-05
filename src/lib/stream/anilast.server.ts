@@ -21,7 +21,7 @@ import type { AnimeEnOnyxResolution, AnimeEnServerResolution } from "./anime-en"
 import { fetchAnimoTvSlashSources, resolveAnimoTvSlashOrgMirrors } from "./animotvslash";
 import { filterAndRankEmbeds, probeSingleEmbed, type ProbeableEmbed } from "./embed-probe";
 import { resolveImdbByTitle, resolveMediaStream } from "./media.functions";
-import { signMediaProxyUrl } from "./media-proxy";
+import { signMediaProxyUrl, signSubtitleProxyUrl } from "./media-proxy";
 import { inferStreamType, type StreamSource, type SubtitleTrack } from "./resolver";
 import { fetchAniSkipSegments, mergeSkipSegments, type SkipSegments } from "./skip-times";
 
@@ -71,7 +71,9 @@ function rewriteAnimeProxyPath(raw: string, kind: "hls" | "subtitle" | "stream")
     return raw.replace(`${ANILAST_ORIGIN}/api/proxy/${effectiveKind}`, target);
   }
   if (/^https?:\/\//i.test(raw)) {
-    return signMediaProxyUrl(raw, `${ANILAST_ORIGIN}/`);
+    return effectiveKind === "subtitle"
+      ? signSubtitleProxyUrl(raw, `${ANILAST_ORIGIN}/`)
+      : signMediaProxyUrl(raw, `${ANILAST_ORIGIN}/`);
   }
   return raw;
 }
@@ -208,6 +210,13 @@ function canonicalUpstreamPathKey(rawUrl: string): string {
   const decoded = decodeSafe(rawUrl);
   const hashPair = /\/([a-f0-9]{32}\/[a-f0-9]{32})\//i.exec(decoded)?.[1]?.toLowerCase();
   if (hashPair) return `hash:${hashPair}`;
+  const nested = /[?&]url=([^&]+)/i.exec(decoded)?.[1];
+  const inner = nested ? decodeSafe(nested) : decoded;
+  return inner.split("?")[0]!.toLowerCase();
+}
+
+function canonicalSubtitlePathKey(rawUrl: string): string {
+  const decoded = decodeSafe(rawUrl);
   const nested = /[?&]url=([^&]+)/i.exec(decoded)?.[1];
   const inner = nested ? decodeSafe(nested) : decoded;
   return inner.split("?")[0]!.toLowerCase();
@@ -351,6 +360,8 @@ function buildFrenchServersList(params: {
     return [rot];
   };
 
+  const frSubsOnly = (params.subtitles ?? []).filter(isFrenchTrack);
+
   const slotOrBackfill = (opts: {
     id: string;
     label: string;
@@ -361,8 +372,8 @@ function buildFrenchServersList(params: {
   }): AnimeServerOption => {
     if (opts.onyxRes?.source?.url) {
       const mergedOnyxSubs = [...opts.onyxRes.subtitles];
-      for (const ps of params.subtitles ?? []) {
-        if (isFrenchTrack(ps) && !mergedOnyxSubs.some((m) => m.url === ps.url)) {
+      for (const ps of frSubsOnly) {
+        if (!mergedOnyxSubs.some((m) => m.url === ps.url)) {
           mergedOnyxSubs.unshift(ps);
         }
       }
@@ -375,9 +386,10 @@ function buildFrenchServersList(params: {
           provider: opts.provider,
           embeds: allFrEmbeds,
           directSources: spareFr,
-          ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+          ...(frSubsOnly.length ? { subtitles: frSubsOnly } : {}),
         });
       }
+      const onyxFinalSubs = mergedOnyxSubs.filter(isFrenchTrack);
       return buildFrenchServerEntry({
         id: opts.id,
         label: opts.label,
@@ -392,7 +404,7 @@ function buildFrenchServersList(params: {
             ]
           : opts.embeds,
         directSources: [opts.onyxRes.source],
-        subtitles: mergedOnyxSubs.length > 0 ? mergedOnyxSubs : (params.subtitles ?? []),
+        ...(onyxFinalSubs.length > 0 ? { subtitles: onyxFinalSubs } : {}),
       });
     }
     const hasOwnWorkingEmbed = opts.embeds.some((e) => e.available !== false);
@@ -403,7 +415,7 @@ function buildFrenchServersList(params: {
         provider: opts.provider,
         embeds: opts.embeds,
         directSources: opts.directSources,
-        ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+        ...(frSubsOnly.length ? { subtitles: frSubsOnly } : {}),
       });
     }
     const spareDirect = takeSpareFrDirect();
@@ -414,7 +426,7 @@ function buildFrenchServersList(params: {
         provider: opts.provider,
         embeds: opts.embeds,
         directSources: spareDirect,
-        ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+        ...(frSubsOnly.length ? { subtitles: frSubsOnly } : {}),
       });
     }
     if (workingFrEmbeds.length > 0) {
@@ -424,7 +436,7 @@ function buildFrenchServersList(params: {
         provider: opts.provider,
         embeds: takeSpareFrEmbeds(),
         directSources: rotateWorkingFrDirect(),
-        ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+        ...(frSubsOnly.length ? { subtitles: frSubsOnly } : {}),
       });
     }
     const fallbackDirect = rotateWorkingFrDirect();
@@ -434,7 +446,7 @@ function buildFrenchServersList(params: {
       provider: opts.provider,
       embeds: opts.embeds.length > 0 ? opts.embeds : allFrEmbeds,
       directSources: fallbackDirect,
-      ...(params.subtitles?.length ? { subtitles: params.subtitles } : {}),
+      ...(frSubsOnly.length ? { subtitles: frSubsOnly } : {}),
     });
   };
 
@@ -971,6 +983,43 @@ export async function resolveAnimeStream(
         }
       }
 
+      if (
+        isVfMovie &&
+        directVfSources.length === 0 &&
+        !mergedVfEmbeds.some((e) => e.available !== false) &&
+        (ext.imdbId || ext.tmdbId)
+      ) {
+        const movieVf = await resolveMediaStream({
+          mediaType: "movie",
+          imdbId: ext.imdbId,
+          tmdbId: ext.tmdbId,
+          title: data.title ?? ext.enTitle ?? ext.frTitle ?? null,
+          season: 1,
+          episode: 1,
+          lang: "fr",
+          section: "anime",
+        }).catch(() => null);
+        if (movieVf) {
+          const vfMovieSources = (movieVf.sources ?? []).filter(
+            (s) => s.lang === "fr" || s.lang === "multi" || /\bvf\b/i.test(s.label),
+          );
+          const vfMovieEmbeds = (movieVf.embedFallbacks ?? []).filter(
+            (e) => e.available !== false && /\bvf\b/i.test(e.label) && !/vostfr/i.test(e.label),
+          );
+          if (vfMovieSources.length > 0) {
+            directVfSources = vfMovieSources;
+            frMirrorDirect = vfMovieSources;
+          }
+          if (vfMovieEmbeds.length > 0) {
+            mergedVfEmbeds = dedupeEmbeds([...mergedVfEmbeds, ...vfMovieEmbeds]);
+            frProviders = {
+              ...frProviders,
+              frMirror: dedupeEmbeds([...frProviders.frMirror, ...vfMovieEmbeds]),
+            };
+          }
+        }
+      }
+
       if (directVfSources.length > 0 || mergedVfEmbeds.some((e) => e.available !== false)) {
         const primaryVf = directVfSources[0] ?? null;
         const workingVfEmbeds = mergedVfEmbeds.filter((e) => e.available !== false);
@@ -1322,7 +1371,10 @@ export async function resolveAnimeStream(
     const primaryEmbed = embedFallbacks[0]?.url ?? null;
 
     const canonicalSubtitleKey = (rawUrl: string): string => {
-      if (rawUrl.startsWith("/api/media/sub?token=")) {
+      if (
+        rawUrl.startsWith("/api/media/sub?token=") ||
+        rawUrl.startsWith("/api/media/segment?token=")
+      ) {
         try {
           const tok = new URL(rawUrl, "http://localhost").searchParams.get("token");
           const body = tok?.split(".")[0];
@@ -1330,13 +1382,13 @@ export async function resolveAnimeStream(
             const parsed = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as {
               u?: string;
             };
-            if (parsed.u) return canonicalUpstreamPathKey(parsed.u);
+            if (parsed.u) return canonicalSubtitlePathKey(parsed.u);
           }
         } catch {
           /* fall back to URL key */
         }
       }
-      return canonicalUpstreamPathKey(rawUrl);
+      return canonicalSubtitlePathKey(rawUrl);
     };
 
     const normalizeSourceSubs = (
@@ -1448,8 +1500,7 @@ export async function resolveAnimeStream(
     if (rawSources.length < 2 || data.forDownload) {
       const [fallbackExtracted, animoOrgMirrors] = await Promise.all([
         extractDirectStreamsAndSubsFromEmbeds(defaultServerEmbeds, {
-          langLabel:
-            data.lang === "fr" && data.audio === "sub" ? "VOSTFR" : data.audio.toUpperCase(),
+          langLabel: data.audio.toUpperCase(),
           streamLang: data.audio === "dub" ? "en" : "ja",
           requestedAudio: data.audio,
           serverId: "server-1",
@@ -1486,8 +1537,7 @@ export async function resolveAnimeStream(
         resolvedDefaultEmbeds = dedupeEmbeds([...defaultServerEmbeds, ...animoOrgMirrors]);
         resolvedEmbedFallbacks = dedupeEmbeds([...vostfrEmbeds, ...resolvedDefaultEmbeds]);
         const animoOrgExtracted = await extractDirectStreamsAndSubsFromEmbeds(animoOrgMirrors, {
-          langLabel:
-            data.lang === "fr" && data.audio === "sub" ? "VOSTFR" : data.audio.toUpperCase(),
+          langLabel: data.audio.toUpperCase(),
           streamLang: data.audio === "dub" ? "en" : "ja",
           requestedAudio: data.audio,
           serverId: "server-1",
@@ -2249,6 +2299,24 @@ export async function resolveAnimeStream(
       }
     }
 
+    const frProviderIds = new Set([
+      "anime-sama",
+      "vostfree",
+      "voiranime",
+      "french-anime",
+      "fr-mirror",
+    ]);
+    if (data.lang === "fr" && data.audio === "sub" && sources.length > 1) {
+      const firstFrReady = sources.findIndex(
+        (s) => s.subtitles?.some(isFrenchTrack) || frProviderIds.has(s.serverId ?? ""),
+      );
+      if (firstFrReady > 0) {
+        const [picked] = sources.splice(firstFrReady, 1);
+        if (picked) sources.unshift(picked);
+      }
+    }
+    const effectivePrimarySource = sources[0] ?? primarySource;
+
     const server1Sources = sources.filter((s) => s.serverId === "server-1");
     const server1Primary = server1Sources[0] ?? null;
     const server1HasWorkingEmbed = resolvedDefaultEmbeds.some((e) => e.available !== false);
@@ -2333,8 +2401,8 @@ export async function resolveAnimeStream(
 
     return {
       ok: true,
-      streamUrl: primarySource.url,
-      type: primarySource.type,
+      streamUrl: effectivePrimarySource.url,
+      type: effectivePrimarySource.type,
       provider: "SHADOW Stream",
       quality: primaryQuality,
       subtitles,

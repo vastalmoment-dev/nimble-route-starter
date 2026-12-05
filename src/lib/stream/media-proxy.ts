@@ -1,5 +1,9 @@
 import crypto from "node:crypto";
-import { convertSubtitleToVtt } from "@/lib/player/subtitles";
+import {
+  convertSubtitleToVtt,
+  decodeSubtitleBytes,
+  isValidSubtitlePayload,
+} from "@/lib/player/subtitles";
 export { convertSubtitleToVtt };
 
 const UPSTREAM_ORIGIN = "https://vidsrc.buzz";
@@ -903,13 +907,21 @@ export async function handleMediaProxyRequest(request: Request): Promise<Respons
     }
 
     if (isSub) {
-      const rawText = await upstream.text();
+      const rawBuf = new Uint8Array(await upstream.arrayBuffer());
+      const rawText = decodeSubtitleBytes(rawBuf);
       if (isHtmlOrChallengeBody(rawText, contentType)) {
         return proxyJsonError(
           "Upstream subtitle host returned an HTML challenge instead of subtitles",
           upstream.status,
           502,
           { blocked: true },
+        );
+      }
+      if (!isValidSubtitlePayload(rawText)) {
+        return proxyJsonError(
+          "Upstream subtitle host returned an invalid or empty subtitle payload",
+          upstream.status,
+          502,
         );
       }
       const vttBody = convertSubtitleToVtt(rawText);

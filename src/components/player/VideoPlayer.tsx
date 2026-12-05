@@ -133,6 +133,13 @@ export function pickPreferredAudioTrack(
   return tracks[0]?.id ?? -1;
 }
 
+function isFrenchSubTrack(track: SubtitleTrack): boolean {
+  return (
+    /^(fr|fre|fra)\b/i.test((track.lang ?? "").trim()) ||
+    /\b(french|fran[cç]ais|vostfr|vf)\b/i.test(track.label ?? "")
+  );
+}
+
 function pickPreferredSubTrack(
   subtitles: SubtitleTrack[],
   lang: SiteLanguage,
@@ -140,20 +147,14 @@ function pickPreferredSubTrack(
 ): number {
   if (!preferSubtitles || subtitles.length === 0) return -1;
   if (lang === "fr") {
-    const frIdx = subtitles.findIndex(
-      (s) =>
-        /^(fr|fre|fra)\b/i.test((s.lang ?? "").trim()) ||
-        /\b(french|fran[cç]ais)\b/i.test(s.label ?? ""),
-    );
-    if (frIdx >= 0) return frIdx;
-  } else {
-    const enIdx = subtitles.findIndex(
-      (s) =>
-        /^(en|eng)\b/i.test((s.lang ?? "").trim()) || /\b(english|anglais)\b/i.test(s.label ?? ""),
-    );
-    if (enIdx >= 0) return enIdx;
+    const frIdx = subtitles.findIndex(isFrenchSubTrack);
+    return frIdx >= 0 ? frIdx : -1;
   }
-  return 0;
+  const enIdx = subtitles.findIndex(
+    (s) =>
+      /^(en|eng)\b/i.test((s.lang ?? "").trim()) || /\b(english|anglais)\b/i.test(s.label ?? ""),
+  );
+  return enIdx >= 0 ? enIdx : 0;
 }
 
 export async function raceSecondarySources(
@@ -455,6 +456,7 @@ export default function VideoPlayer({
   const [subTrack, setSubTrack] = useState<number>(() =>
     pickPreferredSubTrack(subtitles, lang, preferSubtitles),
   );
+  const failedSubtitleUrlsRef = useRef<Set<string>>(new Set());
 
   const streamResetKey = `${stream.url}::${sourcesSignature}`;
   const resetIdentityRef = useRef({
@@ -545,6 +547,7 @@ export default function VideoPlayer({
   }, [streamResetKey, selectedSourceIndex, activeSources.length]);
 
   useEffect(() => {
+    failedSubtitleUrlsRef.current.clear();
     setSubTrack(pickPreferredSubTrack(subtitles, lang, preferSubtitles));
     setSubOffset(0);
   }, [streamResetKey, subtitles, lang, preferSubtitles]);
@@ -698,13 +701,36 @@ export default function VideoPlayer({
     fetch(active.url, { signal: ctrl.signal })
       .then((r) => (r.ok ? r.text() : ""))
       .then((text) => {
-        if (!ctrl.signal.aborted) setVttCues(text ? parseVtt(text) : []);
+        if (ctrl.signal.aborted) return;
+        const parsed = text ? parseVtt(text) : [];
+        if (parsed.length > 0) {
+          setVttCues(parsed);
+          return;
+        }
+        setVttCues([]);
+        if (lang === "fr" && isFrenchSubTrack(active)) {
+          failedSubtitleUrlsRef.current.add(active.url);
+          const nextFr = subtitles.findIndex(
+            (s, idx) =>
+              idx !== subTrack && !failedSubtitleUrlsRef.current.has(s.url) && isFrenchSubTrack(s),
+          );
+          setSubTrack(nextFr >= 0 ? nextFr : -1);
+        }
       })
       .catch(() => {
-        if (!ctrl.signal.aborted) setVttCues([]);
+        if (ctrl.signal.aborted) return;
+        setVttCues([]);
+        if (lang === "fr" && isFrenchSubTrack(active)) {
+          failedSubtitleUrlsRef.current.add(active.url);
+          const nextFr = subtitles.findIndex(
+            (s, idx) =>
+              idx !== subTrack && !failedSubtitleUrlsRef.current.has(s.url) && isFrenchSubTrack(s),
+          );
+          setSubTrack(nextFr >= 0 ? nextFr : -1);
+        }
       });
     return () => ctrl.abort();
-  }, [subTrack, subtitles]);
+  }, [subTrack, subtitles, lang]);
 
   // Frame-accurate subtitle cue synchronization using requestAnimationFrame (avoids 250-500ms onTimeUpdate lag).
   useEffect(() => {

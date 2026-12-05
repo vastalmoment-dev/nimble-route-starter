@@ -1,3 +1,4 @@
+import { decodeSubtitleBytes, isValidSubtitlePayload } from "@/lib/player/subtitles";
 import { convertSubtitleToVtt, findMpegTsOffset, signMediaProxyUrl } from "./media-proxy";
 
 const ANILAST_ORIGIN = "https://anilast.xyz";
@@ -453,7 +454,8 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
     }
 
     if (isSub) {
-      const rawText = await upstream.text();
+      const rawBuf = new Uint8Array(await upstream.arrayBuffer());
+      const rawText = decodeSubtitleBytes(rawBuf);
       const head = rawText.slice(0, 600).toLowerCase();
       if (
         head.includes("<!doctype") ||
@@ -466,6 +468,12 @@ export async function handleAniLastProxyRequest(request: Request): Promise<Respo
           "Upstream subtitle host returned an HTML challenge instead of subtitles",
           upstream.status,
           { blocked: true },
+        );
+      }
+      if (!isValidSubtitlePayload(rawText)) {
+        return proxyJsonError(
+          "Upstream subtitle host returned an invalid or empty subtitle payload",
+          upstream.status,
         );
       }
       const vttBody = convertSubtitleToVtt(rawText);
