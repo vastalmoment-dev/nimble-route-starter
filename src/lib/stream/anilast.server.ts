@@ -44,6 +44,7 @@ export const StreamInputSchema = z.object({
   malId: z.number().int().positive().nullable().optional(),
   episode: z.number().int().min(1).max(5000),
   season: z.number().int().min(1).max(100).optional(),
+  continuousEpisode: z.number().int().min(1).max(5000).optional(),
   audio: z.enum(["sub", "dub"]).default("sub"),
   lang: z.enum(["en", "fr"]).default("en"),
   isMovie: z.boolean().optional(),
@@ -753,6 +754,33 @@ export async function resolveAnimeStream(
   rawInput: z.input<typeof StreamInputSchema>,
 ): Promise<AniLastStreamResult> {
   const parsed = StreamInputSchema.parse(rawInput);
+  const primary = await resolveAnimeStreamCore(parsed);
+  const canRetryContinuous =
+    !parsed.isMovie &&
+    typeof parsed.continuousEpisode === "number" &&
+    parsed.continuousEpisode > parsed.episode &&
+    !primary.ok &&
+    !primary.dubNotAvailable &&
+    !primary.embedUrl &&
+    !primary.servers.some((s) => s.available);
+
+  if (canRetryContinuous) {
+    const retry = await resolveAnimeStreamCore({
+      ...parsed,
+      episode: parsed.continuousEpisode!,
+      season: 1,
+      continuousEpisode: undefined,
+    }).catch(() => null);
+    if (retry && (retry.ok || retry.embedUrl || retry.servers.some((s) => s.available))) {
+      return retry;
+    }
+  }
+  return primary;
+}
+
+async function resolveAnimeStreamCore(
+  parsed: z.infer<typeof StreamInputSchema>,
+): Promise<AniLastStreamResult> {
   const effectiveEpisode = parsed.isMovie ? 1 : parsed.episode;
   const data =
     effectiveEpisode === parsed.episode ? parsed : { ...parsed, episode: effectiveEpisode };

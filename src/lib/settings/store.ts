@@ -11,6 +11,7 @@ export interface UserSettings {
   autoShowSubtitles: boolean;
   downloadIncludeSubtitles: boolean;
   skipIntroSeconds: SkipIntroSeconds;
+  autoSkipIntro: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "shadow:settings:v1";
@@ -23,6 +24,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   autoShowSubtitles: true,
   downloadIncludeSubtitles: false,
   skipIntroSeconds: 85,
+  autoSkipIntro: true,
 };
 
 const listeners = new Set<() => void>();
@@ -67,6 +69,10 @@ function readFromStorage(): UserSettings {
           ? parsed.downloadIncludeSubtitles
           : DEFAULT_USER_SETTINGS.downloadIncludeSubtitles,
       skipIntroSeconds: normalizeSkipSeconds(parsed?.skipIntroSeconds),
+      autoSkipIntro:
+        typeof parsed?.autoSkipIntro === "boolean"
+          ? parsed.autoSkipIntro
+          : DEFAULT_USER_SETTINGS.autoSkipIntro,
     };
 
     cachedKey = cacheSignature;
@@ -146,6 +152,8 @@ export const userSettings = {
         patch.skipIntroSeconds !== undefined
           ? normalizeSkipSeconds(patch.skipIntroSeconds)
           : current.skipIntroSeconds,
+      autoSkipIntro:
+        typeof patch.autoSkipIntro === "boolean" ? patch.autoSkipIntro : current.autoSkipIntro,
     };
 
     writeToStorage(next);

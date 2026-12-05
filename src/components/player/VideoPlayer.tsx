@@ -315,6 +315,7 @@ export default function VideoPlayer({
   const [buffered, setBuffered] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
+  const lastNonZeroVolumeRef = useRef(1);
   const [levels, setLevels] = useState<Level[]>([]);
   const [level, setLevel] = useState(-1);
   const [activeLevel, setActiveLevel] = useState(-1);
@@ -347,6 +348,11 @@ export default function VideoPlayer({
   const [fetchedSkipSegments, setFetchedSkipSegments] = useState<SkipSegments | null>(null);
   const [aniSkipLookupPending, setAniSkipLookupPending] = useState(false);
   const [autoNext, setAutoNext] = useState<boolean>(readAutoNextPref);
+  const [autoSkipIntro, setAutoSkipIntro] = useState<boolean>(
+    () => userSettings.get().autoSkipIntro,
+  );
+  const autoSkippedIntroKeyRef = useRef<string | null>(null);
+  const autoSkippedOutroKeyRef = useRef<string | null>(null);
   const [upNextIn, setUpNextIn] = useState<number | null>(null);
   const [endedManual, setEndedManual] = useState(false);
   const [videoAspect, setVideoAspect] = useState(16 / 9);
@@ -485,6 +491,8 @@ export default function VideoPlayer({
           /* ignore */
         }
       }
+      autoSkippedIntroKeyRef.current = null;
+      autoSkippedOutroKeyRef.current = null;
     }
     setIntroDismissed(false);
     setOutroDismissed(false);
@@ -492,6 +500,13 @@ export default function VideoPlayer({
     setEndedManual(false);
     appliedSeekUrlRef.current = null;
   }, [streamResetKey, title, subtitle, initialTime]);
+
+  useEffect(() => {
+    setAutoSkipIntro(userSettings.get().autoSkipIntro);
+    return userSettings.subscribe(() => {
+      setAutoSkipIntro(userSettings.get().autoSkipIntro);
+    });
+  }, []);
 
   const lookupMalId = skipLookup?.malId ?? null;
   const lookupEpisode = skipLookup?.episode ?? null;
@@ -1267,12 +1282,36 @@ export default function VideoPlayer({
   const toggleMute = useCallback(() => {
     const v = videoRef.current;
     if (!v) return;
-    const nextMuted = !v.muted;
-    v.muted = nextMuted;
-    setMuted(nextMuted);
-    announce(
-      nextMuted ? t("player.muted") : `${t("player.volume")} ${Math.round((v.volume || 1) * 100)}%`,
-    );
+    const currentlyMuted = v.muted || v.volume <= 0.001;
+    if (currentlyMuted) {
+      const restored =
+        v.volume > 0.001
+          ? v.volume
+          : lastNonZeroVolumeRef.current > 0.05
+            ? lastNonZeroVolumeRef.current
+            : 1;
+      v.volume = restored;
+      v.muted = false;
+      setVolume(restored);
+      setMuted(false);
+      announce(`${t("player.volume")} ${Math.round(restored * 100)}%`);
+    } else {
+      if (v.volume > 0.05) {
+        lastNonZeroVolumeRef.current = v.volume;
+      }
+      v.muted = true;
+      setMuted(true);
+      announce(t("player.muted"));
+    }
+  }, [announce, t]);
+
+  const toggleAutoSkipIntro = useCallback(() => {
+    setAutoSkipIntro((prev) => {
+      const next = !prev;
+      userSettings.update({ autoSkipIntro: next });
+      announce(`${t("player.autoSkipIntro")}: ${next ? t("settings.on") : t("settings.off")}`);
+      return next;
+    });
   }, [announce, t]);
 
   const cycleSubtitles = useCallback(() => {
@@ -1355,6 +1394,13 @@ export default function VideoPlayer({
         current < skipIntroSeconds - 0.75 &&
         (duration === 0 || duration > current + 15));
 
+  const introSegmentKey = activeIntro
+    ? `${streamResetKey}::${title}::${subtitle ?? ""}::intro:${activeIntro.start}-${activeIntro.end}`
+    : null;
+  const outroSegmentKey = activeOutro
+    ? `${streamResetKey}::${title}::${subtitle ?? ""}::outro:${activeOutro.start}-${activeOutro.end}`
+    : null;
+
   const skipIntro = useCallback(() => {
     const v = videoRef.current;
     if (!v || skipIntroSeconds <= 0) return;
@@ -1366,32 +1412,105 @@ export default function VideoPlayer({
       const maxTarget = Number.isFinite(v.duration) && v.duration > 5 ? v.duration - 2 : Infinity;
       next = Math.min(maxTarget, v.currentTime + skipIntroSeconds);
     }
+    if (introSegmentKey) {
+      autoSkippedIntroKeyRef.current = introSegmentKey;
+    }
     v.currentTime = next;
     setCurrent(next);
     syncSubtitlesAt(next);
     setIntroDismissed(true);
     announce(t("player.skippedIntro"));
-  }, [activeIntro, skipIntroSeconds, announce, syncSubtitlesAt, t]);
+    if (!v.paused && v.readyState >= 2) {
+      void v.play?.().catch?.(() => {});
+    }
+  }, [activeIntro, introSegmentKey, skipIntroSeconds, announce, syncSubtitlesAt, t]);
 
-  const skipOutro = useCallback(() => {
-    const v = videoRef.current;
-    if (!v || !activeOutro) return;
-    const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-    const outroReachesEnd = dur > 0 && activeOutro.end >= dur - 4;
-    if (outroReachesEnd && onNext) {
+  const performSkipOutro = useCallback(
+    (isAuto: boolean) => {
+      const v = videoRef.current;
+      if (!v || !activeOutro) return;
+      if (outroSegmentKey) {
+        autoSkippedOutroKeyRef.current = outroSegmentKey;
+      }
+      const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
+      const outroReachesEnd = dur > 0 && activeOutro.end >= dur - 4;
+      if (outroReachesEnd && onNext && (!isAuto || autoNext)) {
+        setOutroDismissed(true);
+        announce(t("player.skippedOutro"));
+        onNext();
+        return;
+      }
+      const maxTarget = dur > 1 ? dur - 0.5 : Infinity;
+      const next = Math.min(maxTarget, activeOutro.end);
+      v.currentTime = next;
+      setCurrent(next);
+      syncSubtitlesAt(next);
       setOutroDismissed(true);
       announce(t("player.skippedOutro"));
-      onNext();
-      return;
+      if (!v.paused && v.readyState >= 2) {
+        void v.play?.().catch?.(() => {});
+      }
+    },
+    [activeOutro, outroSegmentKey, onNext, autoNext, announce, syncSubtitlesAt, t],
+  );
+
+  const skipOutro = useCallback(() => {
+    performSkipOutro(false);
+  }, [performSkipOutro]);
+
+  const inAutoIntroWindow = Boolean(
+    autoSkipIntro &&
+    playing &&
+    canRenderSkipControls &&
+    activeIntro &&
+    introSegmentKey &&
+    !introDismissed &&
+    current >= activeIntro.start &&
+    current < activeIntro.end - 0.75 &&
+    (duration === 0 || duration > current + 4),
+  );
+
+  const inAutoOutroWindow = Boolean(
+    autoSkipIntro &&
+    playing &&
+    canRenderSkipControls &&
+    activeOutro &&
+    outroSegmentKey &&
+    !outroDismissed &&
+    current >= activeOutro.start &&
+    current < activeOutro.end - 0.75 &&
+    (duration === 0 || current < duration - 1.5),
+  );
+
+  useEffect(() => {
+    if (inAutoIntroWindow && introSegmentKey) {
+      if (autoSkippedIntroKeyRef.current === introSegmentKey) return;
+      const timer = setTimeout(() => {
+        const vid = videoRef.current;
+        if (!vid || vid.paused) return;
+        if (autoSkippedIntroKeyRef.current === introSegmentKey) return;
+        skipIntro();
+      }, 650);
+      return () => clearTimeout(timer);
     }
-    const maxTarget = dur > 1 ? dur - 0.5 : Infinity;
-    const next = Math.min(maxTarget, activeOutro.end);
-    v.currentTime = next;
-    setCurrent(next);
-    syncSubtitlesAt(next);
-    setOutroDismissed(true);
-    announce(t("player.skippedOutro"));
-  }, [activeOutro, onNext, announce, syncSubtitlesAt, t]);
+    if (inAutoOutroWindow && outroSegmentKey) {
+      if (autoSkippedOutroKeyRef.current === outroSegmentKey) return;
+      const timer = setTimeout(() => {
+        const vid = videoRef.current;
+        if (!vid || vid.paused) return;
+        if (autoSkippedOutroKeyRef.current === outroSegmentKey) return;
+        performSkipOutro(true);
+      }, 650);
+      return () => clearTimeout(timer);
+    }
+  }, [
+    inAutoIntroWindow,
+    introSegmentKey,
+    inAutoOutroWindow,
+    outroSegmentKey,
+    skipIntro,
+    performSkipOutro,
+  ]);
 
   useEffect(() => {
     if (upNextIn === null) return;
@@ -1467,7 +1586,9 @@ export default function VideoPlayer({
           break;
         case "ArrowUp": {
           e.preventDefault();
-          const nextVol = Math.min(1, Math.round((v.volume + 0.1) * 10) / 10);
+          const baseVol = v.muted && v.volume <= 0.001 ? 0 : v.volume;
+          const nextVol = Math.min(1, Math.round((baseVol + 0.1) * 10) / 10);
+          if (nextVol > 0.05) lastNonZeroVolumeRef.current = nextVol;
           v.volume = nextVol;
           if (nextVol > 0 && v.muted) v.muted = false;
           setVolume(nextVol);
@@ -1477,13 +1598,15 @@ export default function VideoPlayer({
         }
         case "ArrowDown": {
           e.preventDefault();
+          if (v.volume > 0.05) lastNonZeroVolumeRef.current = v.volume;
           const nextVol = Math.max(0, Math.round((v.volume - 0.1) * 10) / 10);
+          if (nextVol > 0.05) lastNonZeroVolumeRef.current = nextVol;
           v.volume = nextVol;
-          v.muted = nextVol === 0;
+          v.muted = nextVol <= 0.001;
           setVolume(nextVol);
           setMuted(v.muted);
           announce(
-            nextVol === 0
+            nextVol <= 0.001
               ? t("player.muted")
               : `${t("player.volume")} ${Math.round(nextVol * 100)}%`,
           );
@@ -1791,6 +1914,11 @@ export default function VideoPlayer({
                 setAudioTrackIndex(chosen);
               }
             }
+            if (!v.muted && v.volume > 0.05) {
+              lastNonZeroVolumeRef.current = v.volume;
+            }
+            setVolume(v.volume);
+            setMuted(v.muted);
             applyInitialSeek(v);
             reportBufferAndState(v);
           }}
@@ -1894,8 +2022,12 @@ export default function VideoPlayer({
             reportBufferAndState(e.currentTarget);
           }}
           onVolumeChange={(e) => {
-            setVolume(e.currentTarget.volume);
-            setMuted(e.currentTarget.muted);
+            const v = e.currentTarget;
+            if (!v.muted && v.volume > 0.05) {
+              lastNonZeroVolumeRef.current = v.volume;
+            }
+            setVolume(v.volume);
+            setMuted(v.muted);
           }}
           onEnded={(e) => {
             setPlaying(false);
@@ -2054,6 +2186,7 @@ export default function VideoPlayer({
           fullscreen={fullscreen}
           isLandscape={isLandscape}
           autoNext={autoNext}
+          autoSkipIntro={autoSkipIntro}
           showSkipIntro={showSkipIntro}
           showSkipOutro={showSkipOutro}
           menu={menu}
@@ -2108,10 +2241,19 @@ export default function VideoPlayer({
           onVolumeChange={(nextVol) => {
             const v = videoRef.current;
             if (!v) return;
-            v.volume = nextVol;
-            v.muted = nextVol === 0;
+            const clamped = Math.max(0, Math.min(1, nextVol));
+            if (clamped <= 0.001 && v.volume > 0.05) {
+              lastNonZeroVolumeRef.current = v.volume;
+            } else if (clamped > 0.05) {
+              lastNonZeroVolumeRef.current = clamped;
+            }
+            v.volume = clamped;
+            v.muted = clamped <= 0.001;
+            setVolume(clamped);
+            setMuted(clamped <= 0.001);
           }}
           onToggleAutoNext={toggleAutoNext}
+          onToggleAutoSkipIntro={toggleAutoSkipIntro}
           onTogglePip={() => void togglePip()}
           onToggleOrientation={() => void toggleOrientation()}
           onToggleFullscreen={() => void toggleFullscreen()}

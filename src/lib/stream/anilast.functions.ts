@@ -171,6 +171,7 @@ const StreamInputSchema = z.object({
   malId: z.number().int().positive().nullable().optional(),
   episode: z.number().int().min(1).max(5000),
   season: z.number().int().min(1).max(100).optional(),
+  continuousEpisode: z.number().int().min(1).max(5000).optional(),
   audio: z.enum(["sub", "dub"]).default("sub"),
   lang: z.enum(["en", "fr"]).default("en"),
   isMovie: z.boolean().optional(),

@@ -1,7 +1,7 @@
 import { QueryClientContext } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Info, Play, Star } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { ChevronLeft, ChevronRight, Info, Play, Star } from "lucide-react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { SECTION_META, type MediaItem } from "@/lib/catalog/types";
 import { getSectionMeta, useT } from "@/lib/i18n";
@@ -62,29 +62,121 @@ function HeroWatchLink({ item }: { item: MediaItem }) {
   );
 }
 
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(target.closest("a, button, input, select, textarea, [role='button']"));
+}
+
 export function HeroCarousel({ items }: { items: MediaItem[] }) {
   const { lang, t } = useT();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pointerDragRef = useRef<{ id: number; x: number; y: number } | null>(null);
   const { open } = useMediaModal();
+
+  const safeIndex = items.length ? Math.min(index, items.length - 1) : 0;
+
+  useEffect(() => {
+    if (items.length > 0 && index >= items.length) {
+      setIndex(0);
+    }
+  }, [index, items.length]);
+
+  const goToPrev = useCallback(() => {
+    if (items.length < 2) return;
+    setIndex((i) => (i - 1 + items.length) % items.length);
+  }, [items.length]);
+
+  const goToNext = useCallback(() => {
+    if (items.length < 2) return;
+    setIndex((i) => (i + 1) % items.length);
+  }, [items.length]);
 
   useEffect(() => {
     if (paused || items.length < 2) return;
-    const t = setInterval(() => setIndex((i) => (i + 1) % items.length), 8000);
-    return () => clearInterval(t);
-  }, [paused, items.length]);
+    const timer = setTimeout(() => setIndex((i) => (i + 1) % items.length), 8000);
+    return () => clearTimeout(timer);
+  }, [paused, items.length, safeIndex]);
 
   if (!items.length) return <div className="h-28" />;
 
   return (
     <section
-      className="relative h-[72vh] min-h-[470px] w-full overflow-hidden sm:h-[78vh] sm:min-h-[540px]"
+      tabIndex={0}
+      className="relative h-[72vh] min-h-[470px] w-full touch-pan-y select-none overflow-hidden focus:outline-none sm:h-[78vh] sm:min-h-[540px]"
       onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
+      onMouseLeave={() => {
+        setPaused(false);
+        pointerDragRef.current = null;
+      }}
+      onKeyDown={(e) => {
+        if (items.length < 2) return;
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          goToPrev();
+        } else if (e.key === "ArrowRight") {
+          e.preventDefault();
+          goToNext();
+        }
+      }}
+      onTouchStart={(e) => {
+        if (items.length < 2 || isInteractiveTarget(e.target)) {
+          touchStartRef.current = null;
+          return;
+        }
+        const touch = e.touches[0];
+        if (!touch) return;
+        touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+      }}
+      onTouchEnd={(e) => {
+        const start = touchStartRef.current;
+        touchStartRef.current = null;
+        if (!start || items.length < 2) return;
+        const touch = e.changedTouches[0];
+        if (!touch) return;
+        const dx = touch.clientX - start.x;
+        const dy = touch.clientY - start.y;
+        if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (dx < 0) goToNext();
+          else goToPrev();
+        }
+      }}
+      onTouchCancel={() => {
+        touchStartRef.current = null;
+      }}
+      onPointerDown={(e) => {
+        if (
+          items.length < 2 ||
+          e.pointerType === "touch" ||
+          e.button !== 0 ||
+          isInteractiveTarget(e.target)
+        ) {
+          pointerDragRef.current = null;
+          return;
+        }
+        pointerDragRef.current = { id: e.pointerId, x: e.clientX, y: e.clientY };
+      }}
+      onPointerUp={(e) => {
+        const start = pointerDragRef.current;
+        pointerDragRef.current = null;
+        if (!start || e.pointerId !== start.id || items.length < 2) return;
+        const dx = e.clientX - start.x;
+        const dy = e.clientY - start.y;
+        if (Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (dx < 0) goToNext();
+          else goToPrev();
+        }
+      }}
+      onPointerCancel={() => {
+        pointerDragRef.current = null;
+      }}
       aria-roledescription="carousel"
     >
       {items.map((item, i) => {
-        const active = i === index;
+        const active = i === safeIndex;
         const meta = SECTION_META[item.section];
         const localizedMeta = getSectionMeta(item.section, lang);
         return (
@@ -93,7 +185,7 @@ export function HeroCarousel({ items }: { items: MediaItem[] }) {
             aria-hidden={!active}
             className={cn(
               "absolute inset-0 transition-opacity duration-1000",
-              active ? "opacity-100" : "pointer-events-none opacity-0",
+              active ? "z-10 opacity-100" : "pointer-events-none z-0 opacity-0",
             )}
           >
             <MediaImage
@@ -153,26 +245,49 @@ export function HeroCarousel({ items }: { items: MediaItem[] }) {
           </div>
         );
       })}
-      <div className="absolute bottom-6 right-4 flex gap-1.5 sm:bottom-8 sm:right-8 sm:gap-2 lg:right-12">
-        {items.map((item, i) => (
+      {items.length > 1 && (
+        <div className="absolute bottom-5 right-3 z-20 flex items-center gap-1.5 sm:bottom-8 sm:right-8 sm:gap-2 lg:right-12">
           <button
-            key={item.key}
             type="button"
-            aria-label={`Show ${item.title}`}
-            onClick={() => setIndex(i)}
-            className="flex min-h-[44px] items-center px-1 sm:min-h-6 sm:px-0"
+            data-testid="hero-prev-button"
+            aria-label={t("hero.prevSlide")}
+            onClick={goToPrev}
+            className="inline-flex size-9 items-center justify-center rounded-full border border-foreground/15 bg-scrim/70 text-foreground/85 backdrop-blur-md transition hover:border-cerulean/60 hover:text-foreground"
           >
-            <span
-              className={cn(
-                "block h-1.5 rounded-full transition-all",
-                i === index
-                  ? "w-8 bg-brand-gradient"
-                  : "w-3 bg-foreground/30 hover:bg-foreground/60",
-              )}
-            />
+            <ChevronLeft className="size-4" />
           </button>
-        ))}
-      </div>
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            {items.map((item, i) => (
+              <button
+                key={item.key}
+                type="button"
+                aria-label={`Show ${item.title}`}
+                aria-current={i === safeIndex ? "true" : undefined}
+                onClick={() => setIndex(i)}
+                className="flex min-h-[44px] items-center px-1 sm:min-h-6 sm:px-0"
+              >
+                <span
+                  className={cn(
+                    "block h-1.5 rounded-full transition-all",
+                    i === safeIndex
+                      ? "w-8 bg-brand-gradient"
+                      : "w-3 bg-foreground/30 hover:bg-foreground/60",
+                  )}
+                />
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            data-testid="hero-next-button"
+            aria-label={t("hero.nextSlide")}
+            onClick={goToNext}
+            className="inline-flex size-9 items-center justify-center rounded-full border border-foreground/15 bg-scrim/70 text-foreground/85 backdrop-blur-md transition hover:border-cerulean/60 hover:text-foreground"
+          >
+            <ChevronRight className="size-4" />
+          </button>
+        </div>
+      )}
     </section>
   );
 }

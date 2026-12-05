@@ -1107,7 +1107,7 @@ export async function resolveAllAnimeServer(params: {
         if (!show._id || seenShows.has(show._id)) continue;
         seenShows.add(show._id);
         const availCount = show.availableEpisodes?.[mode] ?? 0;
-        if (availCount < (params.isMovie ? 1 : params.episode)) continue;
+        if (availCount + 1 < (params.isMovie ? 1 : params.episode)) continue;
         let score = scoreTitleMatch([show.name, show.englishName, show.nativeName], queries);
         const isMovieHit = /\b(movie|film|encounter)\b/i.test(
           `${show.name ?? ""} ${show.englishName ?? ""}`,
@@ -1129,41 +1129,45 @@ export async function resolveAllAnimeServer(params: {
       }
     }`;
 
-    const epRes = await fetch(ALLANIME_API, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": BROWSER_UA,
-        Referer: `${ALLANIME_REFERER}/`,
-      },
-      body: JSON.stringify({
-        query: epQuery,
-        variables: {
-          showId: best.id,
-          translationType: mode,
-          episodeString: String(params.episode),
+    const fetchAllAnimeEp = async (epStr: string) => {
+      const epRes = await fetch(ALLANIME_API, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "User-Agent": BROWSER_UA,
+          Referer: `${ALLANIME_REFERER}/`,
         },
-      }),
-      signal: AbortSignal.timeout(4000),
-    });
-    if (!epRes.ok) return null;
-
-    const epJson = (await epRes.json()) as {
-      data?: {
-        episode?: {
-          sourceUrls?: {
-            sourceUrl?: string;
-            sourceName?: string;
-            priority?: number;
-            type?: string;
-          }[];
+        body: JSON.stringify({
+          query: epQuery,
+          variables: {
+            showId: best.id,
+            translationType: mode,
+            episodeString: epStr,
+          },
+        }),
+        signal: AbortSignal.timeout(4000),
+      });
+      if (!epRes.ok) return [];
+      const epJson = (await epRes.json()) as {
+        data?: {
+          episode?: {
+            sourceUrls?: {
+              sourceUrl?: string;
+              sourceName?: string;
+              priority?: number;
+              type?: string;
+            }[];
+          };
         };
       };
+      return [...(epJson.data?.episode?.sourceUrls ?? [])];
     };
 
-    const sourceUrls = [...(epJson.data?.episode?.sourceUrls ?? [])].sort(
-      (a, b) => (b.priority ?? 0) - (a.priority ?? 0),
-    );
+    let rawSourceUrls = await fetchAllAnimeEp(String(params.episode));
+    if (rawSourceUrls.length === 0 && params.episode < 10) {
+      rawSourceUrls = await fetchAllAnimeEp(String(params.episode).padStart(2, "0"));
+    }
+    const sourceUrls = rawSourceUrls.sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 
     for (const item of sourceUrls) {
       if (!item.sourceUrl) continue;
@@ -1785,9 +1789,29 @@ export async function resolveOnyxServer(params: {
     if (best9 && best9.score >= 160) {
       const epUrls9 = [
         `${origin9}/${best9.slug}-episode-${params.episode}/`,
+        `${origin9}/${best9.slug}-ep-${params.episode}/`,
         ...(params.isMovie ? [`${origin9}/${best9.slug}/`, `${origin9}/${best9.slug}-movie/`] : []),
       ];
-      for (const epUrl9 of epUrls9) {
+      try {
+        const showPageRes = await fetch(`${origin9}/anime/${best9.slug}/`, {
+          headers: { "User-Agent": BROWSER_UA, Referer: `${origin9}/` },
+          signal: AbortSignal.timeout(3500),
+        }).catch(() => null);
+        if (showPageRes?.ok) {
+          const showHtml = await showPageRes.text();
+          const epLinkRe = new RegExp(
+            `href=["'](https://9anime\\.org\\.lv/[^"']*?(?:episode|ep)[-_]?0*${params.episode}(?:[-_/]|$)[^"']*)["']`,
+            "gi",
+          );
+          for (const lm of showHtml.matchAll(epLinkRe)) {
+            const href = lm[1];
+            if (href && !epUrls9.includes(href)) epUrls9.push(href);
+          }
+        }
+      } catch {
+        /* continue with guessed episode URLs */
+      }
+      for (const epUrl9 of epUrls9.slice(0, 6)) {
         const epRes = await fetch(epUrl9, {
           headers: { "User-Agent": BROWSER_UA, Referer: `${origin9}/anime/${best9.slug}/` },
           signal: AbortSignal.timeout(4000),

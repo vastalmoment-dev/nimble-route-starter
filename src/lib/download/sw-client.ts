@@ -68,12 +68,39 @@ function canUseServiceWorker(): boolean {
   );
 }
 
+function isDevPreviewEnvironment(): boolean {
+  if (import.meta.env.DEV) return true;
+  if (typeof window === "undefined") return false;
+  const host = window.location?.hostname || "";
+  return host === "localhost" || host === "127.0.0.1" || host.startsWith("ais-dev-");
+}
+
 export function registerDownloadServiceWorker(): Promise<ServiceWorkerRegistration | null> {
   if (!canUseServiceWorker()) return Promise.resolve(null);
+  if (isDevPreviewEnvironment()) {
+    void navigator.serviceWorker
+      .getRegistrations?.()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    if (typeof caches !== "undefined") {
+      void caches
+        .keys()
+        .then((keys) =>
+          Promise.all(
+            keys.filter((k) => k.startsWith("shadow-app-shell-")).map((k) => caches.delete(k)),
+          ),
+        )
+        .catch(() => {});
+    }
+    return Promise.resolve(null);
+  }
   if (regPromise) return regPromise;
   regPromise = navigator.serviceWorker
     .register("/download-sw.js", { scope: "/" })
-    .then(() => navigator.serviceWorker.ready)
+    .then(async (reg) => {
+      void reg.update().catch(() => {});
+      return navigator.serviceWorker.ready;
+    })
     .catch(() => null);
   return regPromise;
 }

@@ -99,6 +99,8 @@ export function SubtitleSettingsMenu({
   hasNext,
   autoNext,
   onToggleAutoNext,
+  autoSkipIntro,
+  onToggleAutoSkipIntro,
   isLandscape,
   onToggleOrientation,
   shortcutsOpen,
@@ -130,6 +132,8 @@ export function SubtitleSettingsMenu({
   hasNext: boolean;
   autoNext: boolean;
   onToggleAutoNext: () => void;
+  autoSkipIntro?: boolean | undefined;
+  onToggleAutoSkipIntro?: (() => void) | undefined;
   isLandscape: boolean;
   onToggleOrientation: () => void;
   shortcutsOpen: boolean;
@@ -288,6 +292,14 @@ export function SubtitleSettingsMenu({
           <div className="my-1.5 h-px bg-foreground/10" />
           <MenuItem active={autoNext} onClick={onToggleAutoNext}>
             <span>{t("player.autoPlayNextMenu")}</span>
+          </MenuItem>
+        </>
+      )}
+      {onToggleAutoSkipIntro && (
+        <>
+          <div className="my-1.5 h-px bg-foreground/10" />
+          <MenuItem active={Boolean(autoSkipIntro)} onClick={onToggleAutoSkipIntro}>
+            <span>{t("player.autoSkipIntro")}</span>
           </MenuItem>
         </>
       )}

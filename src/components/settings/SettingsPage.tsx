@@ -333,6 +333,15 @@ export function SettingsPage() {
             </div>
           </div>
 
+          <SettingSwitch
+            checked={settings.autoSkipIntro}
+            label={t("settings.autoSkipIntro")}
+            description={t("settings.autoSkipIntroDesc")}
+            onToggle={() => userSettings.update({ autoSkipIntro: !settings.autoSkipIntro })}
+            onLabel={t("settings.on")}
+            offLabel={t("settings.off")}
+          />
+
           {/* Language Switch */}
           <div className="flex flex-col justify-between gap-4 pt-5 sm:flex-row sm:items-center">
             <div className="max-w-xl">

@@ -500,7 +500,7 @@ function expandPanelVariantPaths(rawPath: string, variant: "vf" | "vostfr"): str
   return [`${base}/vostfr`, `${base}/vostfr1`];
 }
 
-function listCandidatePanels(
+export function listCandidatePanels(
   catalogueHtml: string,
   seasonHint: number,
   episode: number,
@@ -531,23 +531,34 @@ function listCandidatePanels(
     }
   }
 
-  // Handle long-running series split by episode ranges like "[Episode 62 à 143]"
-  for (const p of panels) {
-    const rangeMatch = /\[Episode\s*(\d+)\s*[àa-]\s*(\d+)\]/i.exec(p.label);
-    if (rangeMatch?.[1] && rangeMatch?.[2]) {
-      const start = Number(rangeMatch[1]);
-      const end = Number(rangeMatch[2]);
-      if (episode >= start && episode <= end) {
-        push(p.path, episode - start + 1);
+  const hasMultiSeasonPanels = panels.some(
+    (p) =>
+      /^saison\d+(?:hs)?(?:\/|$)/i.test(p.path) ||
+      /\b(?:saison|partie|part|cour)\s*\d+\b/i.test(p.label),
+  );
+  const seasonPatternPath = new RegExp(`^saison${seasonHint}(?:hs)?(?:/|$)`, "i");
+  const seasonPatternLabel = new RegExp(`\\b(?:saison|partie|part|cour)\\s*${seasonHint}\\b`, "i");
+
+  if (seasonHint > 1) {
+    for (const p of panels) {
+      if (seasonPatternPath.test(p.path) || seasonPatternLabel.test(p.label)) {
+        push(p.path, episode);
       }
     }
   }
 
-  const hasMultiSeasonPanels = panels.some(
-    (p) => /^saison\d+(?:hs)?(?:\/|$)/i.test(p.path) || /\bsaison\s*\d+\b/i.test(p.label),
-  );
-  const seasonPatternPath = new RegExp(`^saison${seasonHint}(?:hs)?(?:/|$)`, "i");
-  const seasonPatternLabel = new RegExp(`\\bsaison\\s*${seasonHint}\\b`, "i");
+  // Handle long-running series split by episode ranges like "[Episode 62 à 143]" or "(62-143)"
+  for (const p of panels) {
+    const rangeMatch = /(?:[ée]pisode|ep\.?)\s*(\d+)\s*(?:à|a|-|–)\s*(\d+)/i.exec(p.label);
+    if (rangeMatch?.[1] && rangeMatch?.[2]) {
+      const start = Number(rangeMatch[1]);
+      const end = Number(rangeMatch[2]);
+      if (episode >= start && episode <= end) {
+        if (seasonHint > 1 && /^saison1(?:hs)?(?:\/|$)/i.test(p.path)) continue;
+        push(p.path, episode - start + 1);
+      }
+    }
+  }
 
   for (const p of panels) {
     if (seasonPatternPath.test(p.path) || seasonPatternLabel.test(p.label)) {
@@ -604,7 +615,7 @@ async function resolveAnimeSamaPanelUrls(hitUrl: string, panel: PanelSelection):
 
   const extractArrayItems = (html: string): string[] => {
     const out: string[] = [];
-    for (let srv = 1; srv <= 8; srv++) {
+    for (let srv = 1; srv <= 12; srv++) {
       const arrMatch = new RegExp(`var eps${srv}\\s*=\\s*\\[([^\\]]+)\\]`).exec(html);
       if (!arrMatch?.[1]) continue;
       const items = [...arrMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
@@ -1098,7 +1109,7 @@ export async function resolveVoiranimeEmbeds(params: {
         .trim(),
     }));
 
-    const epPattern = new RegExp(`(?:^|[-_/\\s])0*${params.episode}(?:[-_/\\s]|$)`, "i");
+    const epPattern = new RegExp(`(?:^|[-_/\\s])0*${params.episode}(?:[-_/\\s.]|$)`, "i");
     const matchingEpLinks = epLinks.filter((link) => {
       if (link.url === top.url) return false;
       const hay = `${link.url} ${link.label}`.toLowerCase();

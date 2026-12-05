@@ -3,7 +3,7 @@ const DB_NAME = "shadow-offline-library";
 const DB_VERSION = 3;
 const EPISODES_STORE = "episodes";
 const QUEUE_STORE = "queue";
-const APP_SHELL_CACHE = "shadow-app-shell-v1";
+const APP_SHELL_CACHE = "shadow-app-shell-v3";
 const APP_SHELL_ASSETS = [
   "/",
   "/watchlist",
@@ -14,8 +14,18 @@ const APP_SHELL_ASSETS = [
   "/apple-touch-icon.png",
 ];
 
+function isDevPreviewHost() {
+  try {
+    const host = (self.location && self.location.hostname) || "";
+    return host === "localhost" || host === "127.0.0.1" || host.startsWith("ais-dev-");
+  } catch {
+    return false;
+  }
+}
+
 function isCacheableAppRequest(request) {
   if (!request || request.method !== "GET") return false;
+  if (request.cache === "only-if-cached" && request.mode !== "same-origin") return false;
   if (request.headers && request.headers.has("range")) return false;
   let url;
   try {
@@ -29,10 +39,26 @@ function isCacheableAppRequest(request) {
     path.startsWith("/api/") ||
     path.startsWith("/_serverFn/") ||
     path.startsWith("/__l5e/") ||
-    path === "/download-sw.js"
+    path.startsWith("/__aistudio") ||
+    path.startsWith("/_aistudio") ||
+    path.startsWith("/__cookie_check") ||
+    path.startsWith("/@") ||
+    path.startsWith("/node_modules/") ||
+    path.startsWith("/src/") ||
+    path === "/download-sw.js" ||
+    url.searchParams.has("__aistudio_auth_token") ||
+    url.searchParams.has("__storage_access_granted") ||
+    url.searchParams.has("__session_index")
   ) {
     return false;
   }
+  return true;
+}
+
+function isCacheableResponse(response) {
+  if (!response || !response.ok || response.type !== "basic") return false;
+  const cacheControl = (response.headers?.get?.("cache-control") || "").toLowerCase();
+  if (cacheControl.includes("no-store") || cacheControl.includes("private")) return false;
   return true;
 }
 
@@ -46,11 +72,13 @@ function isStaticAssetPath(pathname) {
 self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
-      try {
-        const cache = await caches.open(APP_SHELL_CACHE);
-        await Promise.allSettled(APP_SHELL_ASSETS.map((asset) => cache.add(asset)));
-      } catch {
-        /* ignore offline/precache failure during install */
+      if (!isDevPreviewHost()) {
+        try {
+          const cache = await caches.open(APP_SHELL_CACHE);
+          await Promise.allSettled(APP_SHELL_ASSETS.map((asset) => cache.add(asset)));
+        } catch {
+          /* ignore offline/precache failure during install */
+        }
       }
       await self.skipWaiting();
     })(),
@@ -62,9 +90,13 @@ self.addEventListener("activate", (event) => {
     (async () => {
       try {
         const keys = await caches.keys();
+        const deleteAll = isDevPreviewHost();
         await Promise.all(
           keys
-            .filter((key) => key.startsWith("shadow-app-shell-") && key !== APP_SHELL_CACHE)
+            .filter(
+              (key) =>
+                key.startsWith("shadow-app-shell-") && (deleteAll || key !== APP_SHELL_CACHE),
+            )
             .map((key) => caches.delete(key)),
         );
       } catch {
@@ -76,16 +108,21 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
+  if (isDevPreviewHost()) return;
   const { request } = event;
   if (!isCacheableAppRequest(request)) return;
   const url = new URL(request.url);
 
   if (request.mode === "navigate") {
+    // Only intercept document navigations when offline so 302 auth/session redirects work natively.
+    if (typeof self.navigator !== "undefined" && self.navigator.onLine !== false) {
+      return;
+    }
     event.respondWith(
       (async () => {
         try {
           const networkRes = await fetch(request);
-          if (networkRes && networkRes.ok && networkRes.type === "basic") {
+          if (isCacheableResponse(networkRes)) {
             const cache = await caches.open(APP_SHELL_CACHE);
             void cache.put(request, networkRes.clone());
           }
@@ -117,7 +154,7 @@ self.addEventListener("fetch", (event) => {
         const cached = await cache.match(request);
         const networkPromise = fetch(request)
           .then((res) => {
-            if (res && res.ok && res.type === "basic") {
+            if (isCacheableResponse(res)) {
               void cache.put(request, res.clone());
             }
             return res;

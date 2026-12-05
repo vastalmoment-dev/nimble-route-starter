@@ -552,6 +552,7 @@ export function WatchPage({
       targetMalId,
       season,
       animeEpNumber,
+      continuousEp,
       audio,
       lang,
       effectiveDetailItem?.mediaType ?? null,
@@ -564,6 +565,9 @@ export function WatchPage({
           anilistId: targetAnilistId ?? null,
           malId: targetMalId,
           ...(source !== "anilist" && season > 1 ? { season } : {}),
+          ...(source !== "anilist" && season > 1 && continuousEp > animeEpNumber
+            ? { continuousEpisode: continuousEp }
+            : {}),
           episode: animeEpNumber,
           audio,
           lang,

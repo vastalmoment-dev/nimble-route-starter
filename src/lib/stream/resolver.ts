@@ -182,6 +182,7 @@ export const aniLastResolver: StreamResolver = {
     if (!validAnilistId && !req.title && !req.englishTitle && !req.romajiTitle) return null;
 
     let resolvedEpisode = req.episode;
+    let continuousEpisode = req.episode;
     let resolvedAnilistId = validAnilistId;
     let malId = req.malId ?? null;
     let resolvedTitle = req.title;
@@ -189,7 +190,7 @@ export const aniLastResolver: StreamResolver = {
     let romajiTitle = req.romajiTitle ?? null;
 
     if (resolvedAnilistId) {
-      const continuousEpisode = await resolveContinuousAnimeEpisode(req);
+      continuousEpisode = await resolveContinuousAnimeEpisode(req);
       const { resolveAnimeSeasonTarget } = await import("@/lib/catalog/anime-bridge");
       const target = await resolveAnimeSeasonTarget({
         source: req.source,
@@ -226,10 +227,16 @@ export const aniLastResolver: StreamResolver = {
     }
 
     const { getAniLastAnimeStream } = await import("@/lib/stream/anilast.functions");
-    const result = await getAniLastAnimeStream({
+    const seasonParam =
+      req.source !== "anilist" && (req.season ?? 1) > 1 ? { season: req.season } : {};
+    const continuousParam =
+      req.mediaType !== "movie" && continuousEpisode > resolvedEpisode ? { continuousEpisode } : {};
+    let result = await getAniLastAnimeStream({
       data: {
         anilistId: resolvedAnilistId,
         malId,
+        ...seasonParam,
+        ...continuousParam,
         episode: resolvedEpisode,
         audio: req.audio ?? "sub",
         lang: req.lang ?? siteLanguage.get(),
@@ -240,6 +247,32 @@ export const aniLastResolver: StreamResolver = {
         romajiTitle,
       },
     });
+    if (
+      !result.ok &&
+      !result.dubNotAvailable &&
+      !result.streamUrl &&
+      !result.sources?.length &&
+      req.mediaType !== "movie" &&
+      continuousEpisode > resolvedEpisode
+    ) {
+      const retryResult = await getAniLastAnimeStream({
+        data: {
+          anilistId: resolvedAnilistId,
+          malId,
+          episode: continuousEpisode,
+          audio: req.audio ?? "sub",
+          lang: req.lang ?? siteLanguage.get(),
+          isMovie: false,
+          ...(req.forDownload ? { forDownload: true } : {}),
+          title: resolvedTitle,
+          englishTitle,
+          romajiTitle,
+        },
+      }).catch(() => null);
+      if (retryResult && (retryResult.ok || retryResult.streamUrl || retryResult.sources?.length)) {
+        result = retryResult;
+      }
+    }
     if (result.dubNotAvailable) return null;
 
     const rawSources: StreamSource[] = [...(result.sources ?? [])];

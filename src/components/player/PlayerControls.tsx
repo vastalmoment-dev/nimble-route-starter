@@ -41,6 +41,7 @@ export function PlayerControls({
   fullscreen,
   isLandscape,
   autoNext,
+  autoSkipIntro,
   showSkipIntro,
   showSkipOutro,
   menu,
@@ -79,6 +80,7 @@ export function PlayerControls({
   onToggleMute,
   onVolumeChange,
   onToggleAutoNext,
+  onToggleAutoSkipIntro,
   onTogglePip,
   onToggleOrientation,
   onToggleFullscreen,
@@ -98,6 +100,7 @@ export function PlayerControls({
   fullscreen: boolean;
   isLandscape: boolean;
   autoNext: boolean;
+  autoSkipIntro?: boolean | undefined;
   showSkipIntro: boolean;
   showSkipOutro: boolean;
   menu: null | "settings" | "servers";
@@ -138,12 +141,14 @@ export function PlayerControls({
   onToggleMute: () => void;
   onVolumeChange: (nextVolume: number) => void;
   onToggleAutoNext: () => void;
+  onToggleAutoSkipIntro?: (() => void) | undefined;
   onTogglePip: () => void;
   onToggleOrientation: () => void;
   onToggleFullscreen: () => void;
 }) {
   const { t } = useT();
-  const VolumeIcon = muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
+  const effectiveMuted = muted || volume <= 0.001;
+  const VolumeIcon = effectiveMuted ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
 
   return (
     <div
@@ -243,9 +248,11 @@ export function PlayerControls({
           )}
           <div className="group/vol flex items-center">
             <CtrlButton
-              label={muted ? t("player.unmute") : t("player.mute")}
-              shortcutHint={`${muted ? t("player.unmute") : t("player.mute")} (M)`}
+              testId="player-mute-toggle"
+              label={effectiveMuted ? t("player.unmute") : t("player.mute")}
+              shortcutHint={`${effectiveMuted ? t("player.unmute") : t("player.mute")} (M)`}
               keyShortcuts="m"
+              ariaPressed={effectiveMuted}
               onClick={onToggleMute}
             >
               <VolumeIcon />
@@ -255,11 +262,11 @@ export function PlayerControls({
               min={0}
               max={1}
               step={0.02}
-              value={muted ? 0 : volume}
+              value={effectiveMuted ? 0 : volume}
               aria-label={t("player.volume")}
               onChange={(e) => onVolumeChange(Number(e.target.value))}
-              className="range-brand hidden w-0 transition-all duration-300 group-hover/vol:w-24 sm:block"
-              style={{ "--fill": `${(muted ? 0 : volume) * 100}%` } as CSSProperties}
+              className="range-brand hidden w-0 transition-all duration-300 group-hover/vol:w-24 group-focus-within/vol:w-24 focus:w-24 sm:block"
+              style={{ "--fill": `${(effectiveMuted ? 0 : volume) * 100}%` } as CSSProperties}
             />
           </div>
           <span className="ml-0.5 shrink-0 whitespace-nowrap text-[11px] tabular-nums text-foreground/85 sm:ml-1 sm:text-sm">
@@ -363,6 +370,8 @@ export function PlayerControls({
                 hasNext={Boolean(onNext)}
                 autoNext={autoNext}
                 onToggleAutoNext={onToggleAutoNext}
+                autoSkipIntro={autoSkipIntro}
+                onToggleAutoSkipIntro={onToggleAutoSkipIntro}
                 isLandscape={isLandscape}
                 onToggleOrientation={onToggleOrientation}
                 shortcutsOpen={shortcutsOpen}
